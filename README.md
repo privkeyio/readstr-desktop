@@ -6,7 +6,7 @@ A native desktop Readstr for [Omarchy](https://omarchy.org): one window,
 keyboard first, following the Omarchy theme and language live, and installed
 as an Arch package so it shows up in the app launcher. It is built with C++
 and Qt Quick, following the Omarchy app conventions. See
-[`docs/OMARCHY_APP_PLAN.md`](../docs/OMARCHY_APP_PLAN.md) for the plan.
+[`docs/OMARCHY_APP_PLAN.md`](https://github.com/privkeyio/readstr/blob/main/docs/OMARCHY_APP_PLAN.md) for the plan.
 When a theme's text or accent colour sits too close to its background, the
 window lightens or darkens it just enough to reach WCAG AA contrast (4.5:1).
 Dimmed secondary text, such as feed names, dates, and hints, is not adjusted
@@ -20,6 +20,10 @@ headless from the command line. It syncs your subscriptions, read articles,
 and saved views with the Readstr web app over Nostr: it pulls them, and
 with your signing key in the desktop keyring, or through a remote signer app
 such as Amber, it publishes its own.
+
+The web app, the Chrome extension, and the sync protocol live in
+[privkeyio/readstr](https://github.com/privkeyio/readstr); this app shares
+data with them only through Nostr relays.
 
 ## Build, test, install
 

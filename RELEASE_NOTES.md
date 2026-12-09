@@ -1,8 +1,9 @@
-# desktop-v0.1.0
+# v0.1.0
 
 The first release of Readstr for Omarchy, a native desktop feed reader built
 with C++ and Qt Quick. It keeps its library on your machine and syncs with the
-Readstr web app over Nostr when you give it an npub.
+Readstr web app over Nostr when you give it an npub. It was first published as
+desktop-v0.1.0 in privkeyio/readstr, with the same code.
 
 ## What it does
 
@@ -41,7 +42,7 @@ Readstr web app over Nostr when you give it an npub.
 - Ships a bar widget for the Omarchy shell that shows the unread count and
   opens Readstr when clicked.
 
-See [desktop/README.md](https://github.com/privkeyio/readstr/blob/desktop-v0.1.0/desktop/README.md)
+See [README.md](https://github.com/privkeyio/readstr-desktop/blob/v0.1.0/README.md)
 for the details and the limits of each feature.
 
 ## Requirements
@@ -67,11 +68,12 @@ for the details and the limits of each feature.
 
 Readstr is not in the Omarchy package repository yet, so
 `omarchy pkg add readstr` does not work for this release. Build and install
-the package from the release's "Source code (tar.gz)" download with makepkg:
+the package from the release's source code with makepkg:
 
 ```sh
-tar -xzf readstr-desktop-v0.1.0.tar.gz
-cd readstr-desktop-v0.1.0/desktop/pkgbuild
+curl -L -o readstr-desktop-0.1.0.tar.gz https://github.com/privkeyio/readstr-desktop/archive/refs/tags/v0.1.0.tar.gz
+tar -xzf readstr-desktop-0.1.0.tar.gz
+cd readstr-desktop-0.1.0/pkgbuild
 makepkg -si
 ```
 

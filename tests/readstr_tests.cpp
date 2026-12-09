@@ -7502,10 +7502,10 @@ private slots:
         }
     }
 
-    // The README's shortcut tables list the keys the ? overlay lists, in
+    // The README's shortcut table lists the keys the ? overlay lists, in
     // its order, each with the overlay's words for what it does, which the
-    // desktop README may follow with more detail.
-    void readmesListTheOverlaysShortcuts()
+    // README may follow with more detail.
+    void readmeListsTheOverlaysShortcuts()
     {
         QTemporaryDir dir;
         const EnvironmentGuard guard({"READSTR_HOME"});
@@ -7520,30 +7520,28 @@ private slots:
         }
         QVERIFY(keys.size() > 20);
 
-        // From the sources, as the build directory has its own ../../README.md.
-        const QDir desktop(QFileInfo(QFINDTESTDATA("../src/backend.cpp")).absolutePath() + "/..");
-        for (const auto &[file, heading] : {std::pair(QString("README.md"), QString("## Shortcuts")),
-                                            std::pair(QString("../README.md"), QString("### Keyboard"))}) {
-            QFile readme(desktop.filePath(file));
-            QVERIFY2(readme.open(QIODevice::ReadOnly), qPrintable(file));
-            const QStringList lines = QString::fromUtf8(readme.readAll()).split('\n');
-            qsizetype line = lines.indexOf(heading);
-            QVERIFY2(line >= 0, qPrintable(file + ": " + heading));
-            while (++line < lines.size() && !lines[line].startsWith("|---"))
-                ;
-            static const QRegularExpression row(R"(^\|\s*(.+?)\s*\|\s*(.+?)\s*\|$)");
-            QStringList listedKeys;
-            while (++line < lines.size() && lines[line].startsWith('|')) {
-                const auto match = row.match(lines[line]);
-                QVERIFY2(match.hasMatch(), qPrintable(lines[line]));
-                const qsizetype index = listedKeys.size();
-                listedKeys << match.captured(1);
-                const QString action = match.captured(2), expected = actions.value(index);
-                QVERIFY2(action == expected || action.startsWith(expected + " (") || action.startsWith(expected + ": "),
-                         qPrintable(QString("%1: %2 is \"%3\", not \"%4\"").arg(file, match.captured(1), action, expected)));
-            }
-            QCOMPARE(listedKeys, keys);
+        // From the sources, not the build directory, which has no README.
+        const QDir root(QFileInfo(QFINDTESTDATA("../src/backend.cpp")).absolutePath() + "/..");
+        const QString file = "README.md", heading = "## Shortcuts";
+        QFile readme(root.filePath(file));
+        QVERIFY2(readme.open(QIODevice::ReadOnly), qPrintable(file));
+        const QStringList lines = QString::fromUtf8(readme.readAll()).split('\n');
+        qsizetype line = lines.indexOf(heading);
+        QVERIFY2(line >= 0, qPrintable(file + ": " + heading));
+        while (++line < lines.size() && !lines[line].startsWith("|---"))
+            ;
+        static const QRegularExpression row(R"(^\|\s*(.+?)\s*\|\s*(.+?)\s*\|$)");
+        QStringList listedKeys;
+        while (++line < lines.size() && lines[line].startsWith('|')) {
+            const auto match = row.match(lines[line]);
+            QVERIFY2(match.hasMatch(), qPrintable(lines[line]));
+            const qsizetype index = listedKeys.size();
+            listedKeys << match.captured(1);
+            const QString action = match.captured(2), expected = actions.value(index);
+            QVERIFY2(action == expected || action.startsWith(expected + " (") || action.startsWith(expected + ": "),
+                     qPrintable(QString("%1: %2 is \"%3\", not \"%4\"").arg(file, match.captured(1), action, expected)));
         }
+        QCOMPARE(listedKeys, keys);
     }
 
     // The menus are as wide as their widest item, so no label is elided in
@@ -31439,7 +31437,7 @@ private:
         return data;
     }
 
-    // The source files, desktop/src/*.cpp and *.qml, found by name, so a new
+    // The source files, src/*.cpp and *.qml, found by name, so a new
     // file is scanned without being listed here.
     static QFileInfoList translatedSourceFiles()
     {
