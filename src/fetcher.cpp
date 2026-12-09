@@ -58,13 +58,15 @@ bool isPermanentRedirect(int status) { return status == 301 || status == 308; }
 
 // The permanentUrl of a fetch that went on to `rest` after one redirect,
 // `permanent` or not: rest's own final URL when that redirect and every
-// one rest took after it were permanent and rest succeeded.
+// one rest took after it were permanent and rest succeeded. A rest that
+// followed redirects without a permanentUrl took a temporary one, even
+// when it ended up back where it started.
 QUrl permanentAfter(bool permanent, const FetchResult &rest) {
     if (!permanent || !rest.ok())
         return {};
     if (!rest.permanentUrl.isEmpty())
         return rest.permanentUrl;
-    return rest.finalUrl == rest.url ? rest.finalUrl : QUrl();
+    return rest.redirected ? QUrl() : rest.finalUrl;
 }
 
 // What the Host header names for `url`: its host, in brackets when it is an
@@ -584,6 +586,7 @@ void Fetcher::send(const FetchRequest &request, std::function<void(const FetchRe
             fetchWithin({next, {}, {}}, [url = result.url, received = result.received, status,
                                          done](FetchResult hop) {
                 hop.permanentUrl = permanentAfter(isPermanentRedirect(status), hop);
+                hop.redirected = true;
                 hop.url = url;
                 hop.etag.clear();
                 hop.lastModified.clear();
@@ -608,6 +611,7 @@ void Fetcher::send(const FetchRequest &request, std::function<void(const FetchRe
                         [url = result.url, received = result.received, permanent = state->permanent,
                          done](FetchResult restarted) {
                 restarted.permanentUrl = permanentAfter(permanent, restarted);
+                restarted.redirected = true;
                 restarted.url = url;
                 restarted.etag.clear();
                 restarted.lastModified.clear();
@@ -623,6 +627,7 @@ void Fetcher::send(const FetchRequest &request, std::function<void(const FetchRe
         }
         result.received = state->body.size();
         result.finalUrl = pinning ? state->current : reply->url();
+        result.redirected = state->hops > 0;
         result.status = status;
         result.etag = QString::fromLatin1(reply->rawHeader("ETag"));
         result.lastModified = QString::fromLatin1(reply->rawHeader("Last-Modified"));

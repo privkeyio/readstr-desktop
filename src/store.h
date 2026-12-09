@@ -433,8 +433,12 @@ public:
     // pull never removes a feed, so every device would end up with both.
     bool moveFeed(qint64 id, const QString &url);
     // Fetches the feed from its own URL again, dropping its validators when
-    // it had moved, as they were the moved URL's.
-    bool clearFeedMove(qint64 id);
+    // it had moved, as they were the moved URL's. Only a move still to `url`,
+    // the URL the fetch that undoes it asked for, is cleared: one another
+    // process stored since, to somewhere else, is newer news and stays. Must
+    // run inside a transaction (transaction()), with the recordFetch() that
+    // follows it, so no other writer comes between the two statements.
+    bool clearFeedMove(qint64 id, const QString &url);
     // Records a fetch attempt: validators on success, the reason on failure.
     bool recordFetch(qint64 id, const QString &etag, const QString &lastModified, const QString &error);
     // Adds new items and refreshes existing ones (same guid in the same feed)

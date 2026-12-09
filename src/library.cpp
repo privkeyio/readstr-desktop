@@ -225,13 +225,19 @@ Refresh apply(Store &store, const Feed &feed, const FetchResult &fetched) {
         // Moved only now that the new URL gave a feed, not an error page or
         // something else that a broken server redirected everything to. A
         // move back to the feed's own URL, spelled as movedUrl() spells
-        // one, undoes the one before.
+        // one, undoes the one before. The move and the validators are kept
+        // together or not at all, so a move never stays with the validators
+        // of the URL before it.
         const QString moved = movedUrl(fetched);
         const QString home = QUrl(feed.url).adjusted(QUrl::RemoveFragment).toString(QUrl::FullyEncoded);
-        if (row.added < 0 || !store.updateFeedDetails(feed.id, *parsed)
-            || (!moved.isEmpty()
-                && !(moved == home ? store.clearFeedMove(feed.id) : store.moveFeed(feed.id, moved)))
-            || !store.recordFetch(feed.id, fetched.etag, fetched.lastModified, {}))
+        const auto keep = [&] {
+            return store.updateFeedDetails(feed.id, *parsed)
+                   && (moved.isEmpty()
+                       || (moved == home ? store.clearFeedMove(feed.id, feed.fetchUrl)
+                                         : store.moveFeed(feed.id, moved)))
+                   && store.recordFetch(feed.id, fetched.etag, fetched.lastModified, {});
+        };
+        if (row.added < 0 || !store.transaction(keep))
             row.error = store.lastError();
         if (const auto updated = store.feed(feed.id))
             row.title = updated->title;
@@ -243,10 +249,16 @@ Refresh apply(Store &store, const Feed &feed, const FetchResult &fetched) {
         row.added = 0;
         // A feed moved somewhere that no longer gives one goes back to its
         // own URL, which, if it still redirects, moves it again. One that
-        // only failed for a while stays where it moved.
-        if (noFeed && !feed.fetchUrl.isEmpty() && feed.fetchUrl != feed.url)
-            store.clearFeedMove(feed.id);
-        store.recordFetch(feed.id, {}, {}, row.error);
+        // only failed for a while stays where it moved, as does one moved
+        // on elsewhere since this fetch asked.
+        const bool moveBack = noFeed && !feed.fetchUrl.isEmpty() && feed.fetchUrl != feed.url;
+        // Should that fail, the error is still recorded on its own, which
+        // leaves the validators alone, so the feed shows why it failed.
+        if (!store.transaction([&] {
+                return (!moveBack || store.clearFeedMove(feed.id, feed.fetchUrl))
+                       && store.recordFetch(feed.id, {}, {}, row.error);
+            }))
+            store.recordFetch(feed.id, {}, {}, row.error);
     }
     return row;
 }

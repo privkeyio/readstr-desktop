@@ -5222,9 +5222,24 @@ private slots:
         server.redirect("/303", "/feed", 303);
         server.redirect("/307", "/feed", 307);
         server.redirect("/gone", "/missing", 301);
+        // A chain that comes back to where its first permanent redirect
+        // went, by way of a temporary one: /back 301 /b 302 /c 301 /b.
+        server.redirect("/back", "/b", 301);
+        server.redirect("/c", "/b", 301);
+        int bRequests = 0;
+        server.route("/b", [&bRequests](const FakeHttpServer::Request &) {
+            if (bRequests++ % 2 == 0)
+                return FakeHttpServer::Response{302, {{"Location", "/c"}}, {}};
+            return FakeHttpServer::Response{200, {{"Content-Type", "application/rss+xml"}}, "ok"};
+        });
         Fetcher fetcher;
         for (const QString &etag : {QString(), QString("\"v1\"")}) {
-            FetchResult result = fetcher.get({server.url("/p1"), etag, {}});
+            FetchResult result = fetcher.get({server.url("/back"), etag, {}});
+            QVERIFY2(result.ok(), qPrintable(result.error));
+            QCOMPARE(result.finalUrl, server.url("/b"));
+            QVERIFY(result.permanentUrl.isEmpty());
+
+            result = fetcher.get({server.url("/p1"), etag, {}});
             QVERIFY2(result.ok(), qPrintable(result.error));
             QCOMPARE(result.finalUrl, server.url("/feed"));
             QCOMPARE(result.permanentUrl, server.url("/feed"));
@@ -5458,6 +5473,95 @@ private slots:
                  QString("updated"));
         QCOMPARE(store.feed(third)->fetchUrl, stored);
         QCOMPARE(rawCount(path, "SELECT COUNT(*) FROM feed_moves"), 1);
+    }
+
+    // A move and the validators that go with it are kept together or not
+    // at all: when the fetch can't be recorded, the feed keeps the move it
+    // had and the validators from where it fetched before.
+    void refreshKeepsNoMoveItCannotRecord()
+    {
+        QTemporaryDir dir;
+        const QString path = dir.path() + "/readstr.db";
+        Store store;
+        QVERIFY(store.open(path));
+        const QString home = "https://a.invalid/feed", away = "https://b.invalid/feed";
+        const qint64 id = store.addFeed(home, {});
+        QVERIFY(store.recordFetch(id, "\"a1\"", "Mon, 01 Jan 2024 00:00:00 GMT", {}));
+        QCOMPARE(rawExec(path, "CREATE TRIGGER no_success BEFORE UPDATE OF last_fetched_at ON feeds"
+                               " WHEN NEW.last_error IS NULL BEGIN SELECT RAISE(ABORT, 'disk full'); END"),
+                 QString());
+
+        Library::Refresh row = Library::apply(store, *store.feed(id), movedFetch(home, away));
+        QCOMPARE(row.status, QString("error"));
+        QVERIFY2(row.error.contains("disk full"), qPrintable(row.error));
+        Feed feed = *store.feed(id);
+        QCOMPARE(feed.fetchUrl, home);
+        QCOMPARE(feed.etag, QString("\"a1\""));
+        QCOMPARE(feed.lastModified, QString("Mon, 01 Jan 2024 00:00:00 GMT"));
+        QCOMPARE(feed.lastError, row.error);
+        QCOMPARE(rawCount(path, "SELECT COUNT(*) FROM feed_moves"), 0);
+
+        // Nor is a move undone, back home, without its fetch recorded.
+        QVERIFY(store.moveFeed(id, away));
+        QCOMPARE(rawExec(path, "UPDATE feeds SET etag = '\"b1\"'"), QString());
+        row = Library::apply(store, *store.feed(id), movedFetch(away, home));
+        QCOMPARE(row.status, QString("error"));
+        feed = *store.feed(id);
+        QCOMPARE(feed.fetchUrl, away);
+        QCOMPARE(feed.etag, QString("\"b1\""));
+        QCOMPARE(rawCount(path, "SELECT COUNT(*) FROM feed_moves"), 1);
+
+        QCOMPARE(rawExec(path, "DROP TRIGGER no_success"), QString());
+        QCOMPARE(Library::apply(store, *store.feed(id), movedFetch(away, home)).status, QString("updated"));
+        QCOMPARE(store.feed(id)->fetchUrl, home);
+        QCOMPARE(rawCount(path, "SELECT COUNT(*) FROM feed_moves"), 0);
+    }
+
+    // A failure, or a redirect back home, at a URL the feed has since moved
+    // on from (another process refreshed it meanwhile) leaves the newer
+    // move be; one at the URL it is still moved to undoes it.
+    void staleFetchKeepsANewerMove()
+    {
+        QTemporaryDir dir;
+        const QString path = dir.path() + "/readstr.db";
+        Store store;
+        QVERIFY(store.open(path));
+        const QString home = "https://a.invalid/feed", away = "https://b.invalid/feed",
+                      later = "https://c.invalid/feed";
+        const qint64 id = store.addFeed(home, {});
+        QVERIFY(store.moveFeed(id, away));
+        const Feed seen = *store.feed(id);
+        QCOMPARE(seen.fetchUrl, away);
+        QVERIFY(store.moveFeed(id, later));
+        QVERIFY(store.recordFetch(id, "\"c1\"", {}, {}));
+
+        const auto gone = [](const QString &url) {
+            FetchResult fetched;
+            fetched.url = fetched.finalUrl = QUrl(url);
+            fetched.status = 404;
+            fetched.error = "HTTP 404";
+            return fetched;
+        };
+        Library::Refresh row = Library::apply(store, seen, gone(away));
+        QCOMPARE(row.status, QString("error"));
+        Feed feed = *store.feed(id);
+        QCOMPARE(feed.fetchUrl, later);
+        QCOMPARE(feed.etag, QString("\"c1\""));
+        QCOMPARE(feed.lastError, QString("HTTP 404"));
+        QCOMPARE(rawCount(path, "SELECT COUNT(*) FROM feed_moves"), 1);
+
+        QCOMPARE(Library::apply(store, seen, movedFetch(away, home)).status, QString("updated"));
+        QCOMPARE(store.feed(id)->fetchUrl, later);
+        QCOMPARE(rawCount(path, "SELECT COUNT(*) FROM feed_moves"), 1);
+
+        QVERIFY(store.recordFetch(id, "\"c1\"", {}, {}));
+        row = Library::apply(store, *store.feed(id), gone(later));
+        QCOMPARE(row.status, QString("error"));
+        feed = *store.feed(id);
+        QCOMPARE(feed.fetchUrl, home);
+        QVERIFY(feed.etag.isEmpty());
+        QCOMPARE(feed.lastError, QString("HTTP 404"));
+        QCOMPARE(rawCount(path, "SELECT COUNT(*) FROM feed_moves"), 0);
     }
 
     void movedFeedFallsBackWhenItsUrlFails_data()
@@ -24804,6 +24908,16 @@ while IFS= read -r line; do printf '%s\n' "${line%$'\r'}"; done <&3 > "$READSTR_
         server.redirect("/t2", "/a.png", 307);
         server.redirect("/first-temporary", "/p2", 302);
         server.redirect("/gone", "/missing", 301);
+        // A chain that comes back to where its first permanent redirect
+        // went, by way of a temporary one: /back 301 /b 302 /c 301 /b.
+        server.redirect("/back", "/b", 301);
+        server.redirect("/c", "/b", 301);
+        int bRequests = 0;
+        server.route("/b", [&bRequests](const FakeHttpServer::Request &) {
+            if (bRequests++ % 2 == 0)
+                return FakeHttpServer::Response{302, {{"Location", "/c"}}, {}};
+            return FakeHttpServer::Response{200, {{"Content-Type", "image/png"}}, "png"};
+        });
         FakeResolver resolver([](const QString &) { return QList<QHostAddress>{QHostAddress(QHostAddress::LocalHost)}; },
                               {QHostAddress(QHostAddress::LocalHost)});
         Fetcher fetcher;
@@ -24815,7 +24929,13 @@ while IFS= read -r line; do printf '%s\n' "${line%$'\r'}"; done <&3 > "$READSTR_
             return QUrl(QString("http://images.example.invalid:%1%2").arg(server.serverPort()).arg(path));
         };
         for (const QString &etag : {QString(), QString("\"v1\"")}) {
-            FetchResult result = fetcher.get({at("/p1"), etag, {}});
+            FetchResult result = fetcher.get({at("/back"), etag, {}});
+            QVERIFY2(result.ok(), qPrintable(result.error));
+            QCOMPARE(result.url, at("/back"));
+            QCOMPARE(result.finalUrl, at("/b"));
+            QVERIFY(result.permanentUrl.isEmpty());
+
+            result = fetcher.get({at("/p1"), etag, {}});
             QVERIFY2(result.ok(), qPrintable(result.error));
             QCOMPARE(result.url, at("/p1"));
             QCOMPARE(result.permanentUrl, at("/a.png"));

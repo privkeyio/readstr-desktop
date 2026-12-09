@@ -2141,18 +2141,20 @@ bool Store::moveFeed(qint64 id, const QString &url) {
     return query.exec() || fail(query.lastError().text());
 }
 
-bool Store::clearFeedMove(qint64 id) {
+bool Store::clearFeedMove(qint64 id, const QString &url) {
     // The validators go first: should the move then stay, it costs one full
     // download, where the other way the own URL would get the moved one's.
     StoreQuery query(m_db);
     query.prepare(QStringLiteral("UPDATE feeds SET etag = NULL, last_modified = NULL WHERE id = ?"
-                                 " AND EXISTS (SELECT 1 FROM feed_moves WHERE feed_id = ?)"));
+                                 " AND EXISTS (SELECT 1 FROM feed_moves WHERE feed_id = ? AND url = ?)"));
     query.addBindValue(id);
     query.addBindValue(id);
+    query.addBindValue(url);
     if (!query.exec())
         return fail(query.lastError().text());
-    query.prepare(QStringLiteral("DELETE FROM feed_moves WHERE feed_id = ?"));
+    query.prepare(QStringLiteral("DELETE FROM feed_moves WHERE feed_id = ? AND url = ?"));
     query.addBindValue(id);
+    query.addBindValue(url);
     return query.exec() || fail(query.lastError().text());
 }
 
