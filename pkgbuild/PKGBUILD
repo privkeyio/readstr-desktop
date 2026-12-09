@@ -5,7 +5,7 @@ pkgver=0.1.0
 pkgrel=1
 pkgdesc='Read RSS, Nostr, and video subscriptions in an Omarchy window'
 arch=('x86_64' 'aarch64')
-url='https://github.com/privkeyio/readstr'
+url='https://github.com/privkeyio/readstr-desktop'
 license=('MIT')
 # qt6-base also provides QtNetwork, QtSql with its SQLite driver, and QtDBus,
 # which reaches xdg-desktop-portal for the OPML open and save dialogs. The
@@ -25,8 +25,8 @@ source=()
 sha256sums=()
 
 # Builds from the local checkout for now; the omarchy-pkgs PKGBUILD will build
-# from the desktop-v<version> release tarball with `cd desktop`. The build runs
-# in a fresh directory under $srcdir, so objects from bin/build are never
+# from the v<version> release tarball of this repository. The build runs in a
+# fresh directory under $srcdir, so objects from bin/build are never
 # reused, and qmake gets makepkg's hardening flags, which it ignores otherwise.
 # Qt's rpath feature would add a RUNPATH of /usr/lib, which the loader searches
 # anyway, so it is blanked.
