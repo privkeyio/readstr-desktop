@@ -430,7 +430,7 @@ int refresh(const QString &command, const QStringList &arguments, QTextStream &o
             queries << Library::nostrQueries(feed);
         } else {
             web << i;
-            requests << FetchRequest{QUrl(feed.url), feed.etag, feed.lastModified};
+            requests << FetchRequest{QUrl(feed.fetchUrl), feed.etag, feed.lastModified};
         }
     }
 

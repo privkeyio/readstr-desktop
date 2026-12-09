@@ -54,6 +54,21 @@ bool isRedirectStatus(int status) {
     return status == 301 || status == 302 || status == 303 || status == 307 || status == 308;
 }
 
+bool isPermanentRedirect(int status) { return status == 301 || status == 308; }
+
+// The permanentUrl of a fetch that went on to `rest` after one redirect,
+// `permanent` or not: rest's own final URL when that redirect and every
+// one rest took after it were permanent and rest succeeded. A rest that
+// followed redirects without a permanentUrl took a temporary one, even
+// when it ended up back where it started.
+QUrl permanentAfter(bool permanent, const FetchResult &rest) {
+    if (!permanent || !rest.ok())
+        return {};
+    if (!rest.permanentUrl.isEmpty())
+        return rest.permanentUrl;
+    return rest.redirected ? QUrl() : rest.finalUrl;
+}
+
 // What the Host header names for `url`: its host, in brackets when it is an
 // IPv6 address, and its port unless that is the scheme's own.
 QByteArray hostHeader(const QUrl &url) {
@@ -465,6 +480,8 @@ void Fetcher::send(const FetchRequest &request, std::function<void(const FetchRe
         // over at this URL without them.
         QUrl restartAt;
         int hops = 0;
+        // Whether every redirect Qt followed was permanent.
+        bool permanent = true;
     };
     auto state = std::make_shared<State>();
     state->current = request.url;
@@ -479,6 +496,8 @@ void Fetcher::send(const FetchRequest &request, std::function<void(const FetchRe
         if (!refused.isEmpty())
             return stop(refused);
         ++state->hops;
+        if (!isPermanentRedirect(reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt()))
+            state->permanent = false;
         // Qt copies every header of the first request onto the redirected
         // one, so the validators the first URL issued would reach the target.
         if (!request.etag.isEmpty() || !request.lastModified.isEmpty()) {
@@ -564,7 +583,10 @@ void Fetcher::send(const FetchRequest &request, std::function<void(const FetchRe
                 return done(result);
             // The next hop is a new request, without the validators, which
             // belong to the first URL, and with what is left of the deadline.
-            fetchWithin({next, {}, {}}, [url = result.url, received = result.received, done](FetchResult hop) {
+            fetchWithin({next, {}, {}}, [url = result.url, received = result.received, status,
+                                         done](FetchResult hop) {
+                hop.permanentUrl = permanentAfter(isPermanentRedirect(status), hop);
+                hop.redirected = true;
                 hop.url = url;
                 hop.etag.clear();
                 hop.lastModified.clear();
@@ -586,7 +608,10 @@ void Fetcher::send(const FetchRequest &request, std::function<void(const FetchRe
             remaining.timeoutMs = int(remainingMs);
             remaining.maxRedirects = qMax(0, limits.maxRedirects - state->hops);
             fetchWithin({state->restartAt, {}, {}},
-                        [url = result.url, received = result.received, done](FetchResult restarted) {
+                        [url = result.url, received = result.received, permanent = state->permanent,
+                         done](FetchResult restarted) {
+                restarted.permanentUrl = permanentAfter(permanent, restarted);
+                restarted.redirected = true;
                 restarted.url = url;
                 restarted.etag.clear();
                 restarted.lastModified.clear();
@@ -602,6 +627,7 @@ void Fetcher::send(const FetchRequest &request, std::function<void(const FetchRe
         }
         result.received = state->body.size();
         result.finalUrl = pinning ? state->current : reply->url();
+        result.redirected = state->hops > 0;
         result.status = status;
         result.etag = QString::fromLatin1(reply->rawHeader("ETag"));
         result.lastModified = QString::fromLatin1(reply->rawHeader("Last-Modified"));
@@ -628,6 +654,8 @@ void Fetcher::send(const FetchRequest &request, std::function<void(const FetchRe
             result.etag.clear();
             result.lastModified.clear();
         }
+        if (result.ok() && state->hops > 0 && state->permanent)
+            result.permanentUrl = result.finalUrl;
         done(result);
     });
 }
