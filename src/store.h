@@ -322,6 +322,18 @@ struct LibraryCounts {
     qint64 lastId = 0;
 };
 
+// The work a migration left to do over the articles it found, which
+// Store::updateLibrary() does in short batches after the library opens:
+// working out their filter flags again, and indexing them again. `done` of
+// `total` articles are through it.
+struct LibraryUpdate {
+    bool refilter = false;
+    bool reindex = false;
+    qint64 done = 0;
+    qint64 total = 0;
+    bool pending() const { return refilter || reindex; }
+};
+
 class StoreQuery;
 
 // The local library in SQLite: feeds, their items with read and starred flags,
@@ -353,6 +365,17 @@ public:
     ReadOnly openReadOnly(const QString &path);
     QString lastError() const { return m_error; }
     int schemaVersion();
+    // What a migration left to do over the articles, nothing pending when
+    // it left nothing, or null on failure.
+    std::optional<LibraryUpdate> libraryUpdate();
+    // Does what a migration left to do over the articles (LibraryUpdate), up
+    // to `batches` batches of them, or all when it is 0, and stops early
+    // when `stopped` returns true, checked between batches. Each batch is
+    // read and worked out with no transaction open, then written with the
+    // place it reached in one short one, so another connection writes in
+    // between and a pass cut short at any point goes on from there the next
+    // time. `progress`, when given, is what is left after it.
+    bool updateLibrary(const std::function<bool()> &stopped = {}, int batches = 0, LibraryUpdate *progress = nullptr);
 
     QList<Feed> feeds();
     std::optional<Feed> feed(qint64 id);
@@ -664,8 +687,9 @@ public:
     // batches, with what it checks for being superseded, on its thread.
     static inline std::function<void(const std::function<bool()> &stopped)> filterBatchHook;
     // Only in the test build: called by applyFilterRules(),
-    // markReadByFilter(), and markRead() for a filter with words once a
-    // batch is read and worked out, before it is written, on their thread.
+    // markReadByFilter(), updateLibrary(), and markRead() for a filter with
+    // words once a batch is read and worked out, before it is written, on
+    // their thread.
     static inline std::function<void()> filterWriteHook;
     // Only in the test build: called by markRead() for a filter with words
     // once it has read the view's tags, before it looks for the articles in
@@ -678,6 +702,9 @@ public:
     // Only in the test build: called by articles() for each article it
     // reads to look for a filter's words in.
     static inline std::function<void()> wordsReadHook;
+    // Only in the test build: when above 0, the bytes of stored text past
+    // which updateLibrary() ends a batch, in place of its own limit.
+    static inline qsizetype libraryUpdateBytesForTests = 0;
 #endif
 
     // Runs `work` in one transaction that commits when it returns true and
@@ -767,7 +794,6 @@ private:
     // place of what it had, with `insert` prepared by prepareIndex().
     bool indexItem(StoreQuery &insert, qint64 id, const QString &title, const QString &author, const QString &body);
     bool prepareIndex(StoreQuery &insert);
-    bool backfillSearchIndex();
     // Migration 15's work: decodes the Latin-1 entities that an older
     // readstr left as written in stored titles, summaries, and authors.
     bool decodeStoredLatin1Entities();
@@ -775,12 +801,6 @@ private:
     // that was made from the content while references from &#128; to &#159;
     // read as control characters, now that they read as Windows-1252.
     bool redecodeWindows1252Summaries();
-    // Migration 18's work: works out again the filter flags of every article
-    // now that the rules read text in KeywordFilter::matchingForm(), in NFKC
-    // and without its invisible characters, and writes those that differ
-    // from what is stored. Only filter_flags is written. Migration 19 has it
-    // done again, as the rules read references from &#128; to &#159; anew.
-    bool refilterEveryItem();
     // The rules as saved, compiled once for as long as they stay the same.
     const KeywordFilter::Rules *compiledFilterRules();
     // The filter rules as kept, one JSON text each, in order.

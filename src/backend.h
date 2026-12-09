@@ -716,6 +716,14 @@ private:
     // undo() can undo.
     void changeFilterRules(const QList<KeywordFilter::Rule> &before, std::function<QString()> label);
     void reloadLibrary();
+    // Does one batch of what a migration left to do over the articles on
+    // the worker, then queues the next, so the user's writes queued
+    // meanwhile wait for one batch at most; stops when the window closes.
+    void updateLibrary();
+    // Says how far updateLibrary() is, unless the status line says
+    // something else, or `forSearch` while the index is not done, as a
+    // search may miss articles until then, unless what it says is an error.
+    void showLibraryUpdate(bool forSearch);
     void reloadCounts();
     void setUnread(int unread);
     // Reads the saved views again; true when they changed. Editing views
@@ -1066,6 +1074,10 @@ private:
     std::shared_ptr<std::atomic<bool>> m_quitting = std::make_shared<std::atomic<bool>>(false);
 
     QString m_status;
+    // What updateLibrary() has left, while it has some, and the status it
+    // showed last.
+    std::optional<LibraryUpdate> m_libraryUpdate;
+    QString m_libraryStatus;
     bool m_statusError = false;
 
     // The actions undo() undoes, newest last, at most maxUndo, and those it

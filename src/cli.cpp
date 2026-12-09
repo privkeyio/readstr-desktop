@@ -107,10 +107,20 @@ bool parseId(const QString &command, const QString &text, qint64 &id, QTextStrea
     return false;
 }
 
+// Opens the library and finishes what a migration left to do over its
+// articles (Store::updateLibrary()) first, as nothing a command prints can
+// say that a search, a list, or a count is still missing some of it. It
+// is done batch by batch, each in a short transaction, so a window open
+// meanwhile still writes, and a command cut short leaves the rest for
+// whichever readstr opens the library next.
 bool openStore(const QString &command, Store &store, QTextStream &err) {
-    if (store.open())
+    if (!store.open()) {
+        err << "readstr " << command << ": " << store.lastError() << "\n";
+        return false;
+    }
+    if (store.updateLibrary())
         return true;
-    err << "readstr " << command << ": " << store.lastError() << "\n";
+    err << "readstr " << command << ": cannot update the library: " << store.lastError() << "\n";
     return false;
 }
 
