@@ -1581,7 +1581,7 @@ void Backend::refresh(const QList<Feed> &targets) {
             queries << Library::nostrQueries(feed);
         } else {
             web << feed;
-            requests << FetchRequest{QUrl(feed.url), feed.etag, feed.lastModified};
+            requests << FetchRequest{QUrl(feed.fetchUrl), feed.etag, feed.lastModified};
         }
     }
     // Each response goes to the worker as it arrives and keeps its fetch

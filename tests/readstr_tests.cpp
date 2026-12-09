@@ -541,8 +541,9 @@ sfmlCIP0nutNRLvS/yanQYQ6D/1H2CVVJFQ1XZ32zYesgsBo1oY396/K
 )";
 
 // An HTTPS/1.1 server on 127.0.0.1 with the test certificate, answering
-// "ok" to every path but /down, which redirects to http. It keeps each
-// connection open, so a later request may reuse one already verified.
+// "ok" to every path but /down and /moved-down, which redirect to http, the
+// one for now and the other for good. It keeps each connection open, so a
+// later request may reuse one already verified.
 class FakeTlsServer : public QSslServer {
 public:
     FakeTlsServer()
@@ -569,6 +570,9 @@ public:
                         if (lines.first().startsWith("GET /down "))
                             socket->write("HTTP/1.1 302 Found\r\nLocation: http://images.example.invalid/\r\n"
                                           "Content-Length: 0\r\n\r\n");
+                        else if (lines.first().startsWith("GET /moved-down "))
+                            socket->write("HTTP/1.1 301 Moved Permanently\r\n"
+                                          "Location: http://images.example.invalid/\r\nContent-Length: 0\r\n\r\n");
                         else
                             socket->write("HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: 2\r\n\r\nok");
                     }
@@ -978,12 +982,12 @@ private slots:
         {
             Store store;
             QVERIFY2(store.open(path), qPrintable(store.lastError()));
-            QCOMPARE(store.schemaVersion(), 19);
+            QCOMPARE(store.schemaVersion(), 20);
             QVERIFY(store.addFeed("https://a.example.com/feed", "A"));
         }
         Store again;
         QVERIFY2(again.open(path), qPrintable(again.lastError()));
-        QCOMPARE(again.schemaVersion(), 19);
+        QCOMPARE(again.schemaVersion(), 20);
         QCOMPARE(again.feeds().size(), 1);
 
         QSqlDatabase raw = QSqlDatabase::addDatabase("QSQLITE", "raw");
@@ -1087,7 +1091,7 @@ private slots:
         }
         Store store;
         QVERIFY2(store.open(path), qPrintable(store.lastError()));
-        QCOMPARE(store.schemaVersion(), 19);
+        QCOMPARE(store.schemaVersion(), 20);
         QCOMPARE(searchTitles(store, "engine"), QStringList{"Kept title"});
         QCOMPARE(searchTitles(store, "lovelace"), QStringList{"Kept title"});
         QCOMPARE(searchTitles(store, "summary"), QStringList{"Kept title"});
@@ -1133,7 +1137,7 @@ private slots:
 
         Store store;
         QVERIFY2(store.open(path), qPrintable(store.lastError()));
-        QCOMPARE(store.schemaVersion(), 19);
+        QCOMPARE(store.schemaVersion(), 20);
         QCOMPARE(searchTitles(store, "cooperate"), QStringList{title});
         QCOMPARE(searchTitles(store, "café"), QStringList{title});
         QVERIFY(searchTitles(store, "operate").isEmpty());
@@ -1179,7 +1183,7 @@ private slots:
 
         Store store;
         QVERIFY2(store.open(path), qPrintable(store.lastError()));
-        QCOMPARE(store.schemaVersion(), 19);
+        QCOMPARE(store.schemaVersion(), 20);
         const auto row = [&path](const char *guid, const QString &column) {
             QString value;
             {
@@ -1263,7 +1267,7 @@ private slots:
 
         Store store;
         QVERIFY2(store.open(path), qPrintable(store.lastError()));
-        QCOMPARE(store.schemaVersion(), 19);
+        QCOMPARE(store.schemaVersion(), 20);
         QCOMPARE(rawCount(path, QString("SELECT COUNT(*) FROM items WHERE guid = '%1' AND title = 'Crème'"
                                         " AND is_read = 1").arg(creme.guid)),
                  1);
@@ -1307,7 +1311,7 @@ private slots:
 
         Store store;
         QVERIFY2(store.open(path), qPrintable(store.lastError()));
-        QCOMPARE(store.schemaVersion(), 19);
+        QCOMPARE(store.schemaVersion(), 20);
         QCOMPARE(rawCount(path, QString("SELECT COUNT(*) FROM items WHERE guid = '%1' AND title = 'Café notes'")
                                     .arg(decoded)),
                  1);
@@ -1394,7 +1398,7 @@ private slots:
 
         Store store;
         QVERIFY2(store.open(path), qPrintable(store.lastError()));
-        QCOMPARE(store.schemaVersion(), 19);
+        QCOMPARE(store.schemaVersion(), 20);
         QCOMPARE(rawCount(path, "SELECT COUNT(*) FROM items WHERE title = 'éé'"), 2);
         QCOMPARE(rawCount(path, QString("SELECT COUNT(*) FROM items WHERE guid = '%1'").arg(decoded)), 1);
         QCOMPARE(rawCount(path, QString("SELECT COUNT(*) FROM items WHERE guid IN ('%1', '%2')").arg(first, second)),
@@ -1420,7 +1424,7 @@ private slots:
 
         Store store;
         QVERIFY2(store.open(path), qPrintable(store.lastError()));
-        QCOMPARE(store.schemaVersion(), 19);
+        QCOMPARE(store.schemaVersion(), 20);
         QCOMPARE(rawCount(path, QString("SELECT COUNT(*) FROM feeds WHERE title = '%1' AND url = '%1'"
                                         " AND description = 'Café'")
                                     .arg(url)),
@@ -1461,7 +1465,7 @@ private slots:
 
         Store store;
         QVERIFY2(store.open(path), qPrintable(store.lastError()));
-        QCOMPARE(store.schemaVersion(), 19);
+        QCOMPARE(store.schemaVersion(), 20);
         QCOMPARE(store.articles({}).size(), 1);
         QCOMPARE(store.articles({}).first().title, QString("Tea notes"));
         const auto counts = store.counts();
@@ -1527,7 +1531,7 @@ private slots:
 
             Store store;
             QVERIFY2(store.open(path), qPrintable(store.lastError()));
-            QCOMPARE(store.schemaVersion(), 19);
+            QCOMPARE(store.schemaVersion(), 20);
             const QString flags = "SELECT filter_flags FROM items WHERE guid = '%1'";
             QCOMPARE(rawCount(path, flags.arg("content")), 1);
             QCOMPARE(rawCount(path, flags.arg("author")), 4);
@@ -1573,7 +1577,7 @@ private slots:
 
             Store store;
             QVERIFY2(store.open(path), qPrintable(store.lastError()));
-            QCOMPARE(store.schemaVersion(), 19);
+            QCOMPARE(store.schemaVersion(), 20);
             QCOMPARE(rawCount(path, "SELECT filter_flags FROM items"), 0);
             QCOMPARE(store.articles({}).size(), 1);
             // A pass over the library agrees.
@@ -1626,7 +1630,7 @@ private slots:
 
         Store store;
         QVERIFY2(store.open(path), qPrintable(store.lastError()));
-        QCOMPARE(store.schemaVersion(), 19);
+        QCOMPARE(store.schemaVersion(), 20);
         const QStringList guids{"hex", "padded", "upper", "markdown", "title"};
         const auto flags = [&path, &guids] {
             QList<int> list;
@@ -1697,7 +1701,7 @@ private slots:
 
         Store store;
         QVERIFY2(store.open(path), qPrintable(store.lastError()));
-        QCOMPARE(store.schemaVersion(), 19);
+        QCOMPARE(store.schemaVersion(), 20);
         const QStringList guids{"content", "hex", "title", "summary", "author", "highlight", "plain"};
         const auto flags = [&path, &guids] {
             QList<int> list;
@@ -1757,7 +1761,7 @@ private slots:
 
                 Store store;
                 QVERIFY2(store.open(path), qPrintable(store.lastError()));
-                QCOMPARE(store.schemaVersion(), 19);
+                QCOMPARE(store.schemaVersion(), 20);
                 QCOMPARE(rawCount(path, "SELECT filter_flags FROM items"), 0);
                 QCOMPARE(store.articles({}).size(), 1);
                 QCOMPARE(rawExec(path, "UPDATE filter_state SET applied = NULL"), QString());
@@ -1789,7 +1793,7 @@ private slots:
         QCOMPARE(rawExec(path, "PRAGMA user_version = 16"), QString());
         Store store;
         QVERIFY2(store.open(path), qPrintable(store.lastError()));
-        QCOMPARE(store.schemaVersion(), 19);
+        QCOMPARE(store.schemaVersion(), 20);
         QCOMPARE(rawCount(path, "SELECT filter_flags FROM items"), 2);
     }
 
@@ -1843,7 +1847,7 @@ private slots:
         QCOMPARE(rawExec(path, "DROP TRIGGER refuse"), QString());
         Store store;
         QVERIFY2(store.open(path), qPrintable(store.lastError()));
-        QCOMPARE(store.schemaVersion(), 19);
+        QCOMPARE(store.schemaVersion(), 20);
         QCOMPARE(rawCount(path, "SELECT count(*) FROM items WHERE filter_flags = 1"), 2);
         QCOMPARE(indexed(path, "crypto"), 2);
     }
@@ -1905,7 +1909,7 @@ private slots:
 
         Store store;
         QVERIFY2(store.open(path), qPrintable(store.lastError()));
-        QCOMPARE(store.schemaVersion(), 19);
+        QCOMPARE(store.schemaVersion(), 20);
         const QStringList guids{"fullwidth", "nbsp", "ligature", "decomposed", "author", "highlight", "plain"};
         const auto flags = [&path, &guids] {
             QList<int> list;
@@ -1974,7 +1978,7 @@ private slots:
         QCOMPARE(rawExec(path, "DROP TRIGGER refuse"), QString());
         Store store;
         QVERIFY2(store.open(path), qPrintable(store.lastError()));
-        QCOMPARE(store.schemaVersion(), 19);
+        QCOMPARE(store.schemaVersion(), 20);
         QCOMPARE(rawCount(path, "SELECT count(*) FROM items WHERE filter_flags = 1"), 2);
         QCOMPARE(indexed(path, "profit"), 2);
     }
@@ -2034,7 +2038,7 @@ private slots:
             QCOMPARE(rawExec(path, statement), QString());
         Store store;
         QVERIFY2(store.open(path), qPrintable(store.lastError()));
-        QCOMPARE(store.schemaVersion(), 19);
+        QCOMPARE(store.schemaVersion(), 20);
         QCOMPARE(rawCount(path, "SELECT count(*) FROM items WHERE filter_flags = 1"), 2);
         QCOMPARE(indexed(path, "profit"), 2);
         QCOMPARE(indexed(path, "refused"), 1);
@@ -2108,7 +2112,7 @@ private slots:
 
         Store store;
         QVERIFY2(store.open(path), qPrintable(store.lastError()));
-        QCOMPARE(store.schemaVersion(), 19);
+        QCOMPARE(store.schemaVersion(), 20);
         const QString column = "SELECT %1 FROM items WHERE guid = '%2'";
         const auto text = [&path](const QString &sql) {
             QString value;
@@ -2197,7 +2201,7 @@ private slots:
         QVERIFY(feed > 0);
         Store store;
         QVERIFY2(store.open(path), qPrintable(store.lastError()));
-        QCOMPARE(store.schemaVersion(), 19);
+        QCOMPARE(store.schemaVersion(), 20);
         for (const auto &[older, newer] : pairs) {
             const ParsedItem live = item(older, content);
             QCOMPARE(store.saveItems(feed, {item(newer, content), live}), 1);
@@ -2715,7 +2719,7 @@ private slots:
 
         Store store;
         QVERIFY2(store.open(path), qPrintable(store.lastError()));
-        QCOMPARE(store.schemaVersion(), 19);
+        QCOMPARE(store.schemaVersion(), 20);
         QCOMPARE(rawCount(path, QString("SELECT COUNT(*) FROM sync_read WHERE guid = '%1'").arg(newOne)), 1);
         QCOMPARE(rawCount(path, QString("SELECT is_read FROM items WHERE guid = '%1'").arg(newOne)), 0);
         QCOMPARE(rawCount(path, QString("SELECT is_read FROM items WHERE guid = '%1'").arg(newTwo)), 1);
@@ -2749,7 +2753,7 @@ private slots:
 
         Store store;
         QVERIFY2(store.open(path), qPrintable(store.lastError()));
-        QCOMPARE(store.schemaVersion(), 19);
+        QCOMPARE(store.schemaVersion(), 20);
         QCOMPARE(rawCount(path, QString("SELECT COUNT(*) FROM items WHERE guid = '%1'").arg(newKey)), 2);
         QCOMPARE(rawCount(path, QString("SELECT COUNT(*) FROM sync_read WHERE guid = '%1'").arg(newKey)), 1);
         QCOMPARE(rawCount(path, "SELECT COUNT(*) FROM items WHERE is_read = 1"), 0);
@@ -4095,7 +4099,7 @@ private slots:
             for (int i = 0; i < 8; ++i)
                 threads << QThread::create([&failures, path] {
                     Store store;
-                    if (!store.open(path) || store.schemaVersion() != 19) {
+                    if (!store.open(path) || store.schemaVersion() != 20) {
                         qWarning("%s", qPrintable(store.lastError()));
                         ++failures;
                     }
@@ -4150,7 +4154,7 @@ private slots:
 
         Store writer;
         QVERIFY2(writer.open(path), qPrintable(writer.lastError()));
-        QCOMPARE(writer.schemaVersion(), 19);
+        QCOMPARE(writer.schemaVersion(), 20);
         QCOMPARE(writer.articles({0, false, false, 0}).size(), workers * perRound);
 
         // A reader in the middle of a transaction neither blocks a writer
@@ -5200,6 +5204,447 @@ private slots:
             QVERIFY(!request.headers.contains("if-modified-since"));
         }
         QCOMPARE(targets, 1);
+    }
+
+    // A fetch says where it ended up for good only when every redirect on
+    // the way was permanent, whether it carried validators (and so started
+    // over at the first redirect) or not.
+    void fetcherReportsPermanentRedirects()
+    {
+        FakeHttpServer server;
+        server.serve("/feed", "ok");
+        server.redirect("/p1", "/p2", 301);
+        server.redirect("/p2", "/feed", 308);
+        server.redirect("/mixed", "/t2", 301);
+        server.redirect("/t2", "/feed", 302);
+        server.redirect("/first-temporary", "/p2", 302);
+        server.redirect("/302", "/feed", 302);
+        server.redirect("/303", "/feed", 303);
+        server.redirect("/307", "/feed", 307);
+        server.redirect("/gone", "/missing", 301);
+        Fetcher fetcher;
+        for (const QString &etag : {QString(), QString("\"v1\"")}) {
+            FetchResult result = fetcher.get({server.url("/p1"), etag, {}});
+            QVERIFY2(result.ok(), qPrintable(result.error));
+            QCOMPARE(result.finalUrl, server.url("/feed"));
+            QCOMPARE(result.permanentUrl, server.url("/feed"));
+            QVERIFY(result.etag.isEmpty());
+
+            for (const char *path : {"/mixed", "/first-temporary", "/302", "/303", "/307"}) {
+                result = fetcher.get({server.url(path), etag, {}});
+                QVERIFY2(result.ok(), qPrintable(QString(path) + ": " + result.error));
+                QCOMPARE(result.finalUrl, server.url("/feed"));
+                QVERIFY2(result.permanentUrl.isEmpty(), path);
+            }
+
+            result = fetcher.get({server.url("/feed"), etag, {}});
+            QVERIFY(result.ok());
+            QVERIFY(result.permanentUrl.isEmpty());
+
+            result = fetcher.get({server.url("/gone"), etag, {}});
+            QCOMPARE(result.error, QString("HTTP 404"));
+            QVERIFY(result.permanentUrl.isEmpty());
+        }
+    }
+
+    // Refreshes the feed `id` once, as the window and `readstr refresh` do.
+    static Library::Refresh refreshOnce(Store &store, qint64 id)
+    {
+        const std::optional<Feed> feed = store.feed(id);
+        if (!feed)
+            return {};
+        Fetcher fetcher;
+        return Library::apply(store, *feed, fetcher.get({QUrl(feed->fetchUrl), feed->etag, feed->lastModified}));
+    }
+
+    static QByteArray movedFeedXml()
+    {
+        return "<rss><channel><title>Moved</title><item><title>A</title><guid>a</guid></item></channel></rss>";
+    }
+
+    void refreshFollowsPermanentRedirects_data()
+    {
+        QTest::addColumn<int>("status");
+        QTest::newRow("301") << 301;
+        QTest::newRow("308") << 308;
+    }
+
+    // A feed that moved for good is asked for at its new URL from the next
+    // refresh on, so it gets a conditional GET there, rather than a full
+    // download through the redirect every time. Its own URL, the one the
+    // subscription list knows it by, stays. The fake server speaks plain
+    // http, whose moves are not kept (refreshMovesOnlyWhereItCanBeTrusted()),
+    // so the move is made here as an https feed's would be.
+    void refreshFollowsPermanentRedirects()
+    {
+        QFETCH(int, status);
+        QTemporaryDir dir;
+        const EnvironmentGuard guard({"READSTR_HOME"});
+        qputenv("READSTR_HOME", dir.path().toUtf8());
+        FakeHttpServer server;
+        server.redirect("/old", "/hop", status);
+        server.redirect("/hop", "/new", status);
+        server.route("/new", [](const FakeHttpServer::Request &request) {
+            if (request.headers.value("if-none-match") == "\"n1\"")
+                return FakeHttpServer::Response{304, {}, {}};
+            return FakeHttpServer::Response{200, {{"Content-Type", "application/rss+xml"}, {"ETag", "\"n1\""}},
+                                            movedFeedXml()};
+        });
+        QString out, err;
+        QCOMPARE(run({"subscribe", server.url("/old").toString(), "--json"}, out, err), 0);
+        const QJsonObject subscribed = QJsonDocument::fromJson(out.toUtf8()).object();
+        QCOMPARE(subscribed.value("url").toString(), server.url("/old").toString());
+        const qint64 id = subscribed.value("id").toInteger();
+
+        const auto refresh = [&] {
+            out.clear();
+            server.requests.clear();
+            if (run({"refresh", "--json"}, out, err) != 0)
+                return QString("failed: ") + err;
+            return QJsonDocument::fromJson(out.toUtf8()).array().at(0).toObject().value("status").toString();
+        };
+        QCOMPARE(refresh(), QString("updated"));
+        QCOMPARE(server.requests.size(), 3);
+        {
+            Store store;
+            QVERIFY(store.open(Paths::databaseFile()));
+            Feed feed = *store.feed(id);
+            QCOMPARE(feed.url, server.url("/old").toString());
+            QCOMPARE(feed.fetchUrl, server.url("/old").toString());
+            QVERIFY(feed.etag.isEmpty());
+            QVERIFY(store.moveFeed(id, server.url("/new").toString()));
+            feed = *store.feed(id);
+            QCOMPARE(feed.url, server.url("/old").toString());
+            QCOMPARE(feed.fetchUrl, server.url("/new").toString());
+        }
+
+        QCOMPARE(refresh(), QString("updated"));
+        QCOMPARE(server.requests.size(), 1);
+        QCOMPARE(server.requests.first().path, QByteArray("/new"));
+        QVERIFY(!server.requests.first().headers.contains("if-none-match"));
+
+        QCOMPARE(refresh(), QString("not-modified"));
+        QCOMPARE(server.requests.size(), 1);
+        QCOMPARE(server.requests.first().path, QByteArray("/new"));
+        QCOMPARE(server.requests.first().headers.value("if-none-match"), QByteArray("\"n1\""));
+    }
+
+    // A fetch of `from` that permanent redirects took to `to`, where it got
+    // `body`, as the fetcher reports one.
+    static FetchResult movedFetch(const QString &from, const QString &to, const QByteArray &body = movedFeedXml())
+    {
+        FetchResult fetched;
+        fetched.url = QUrl(from);
+        fetched.finalUrl = fetched.permanentUrl = QUrl(to);
+        fetched.status = 200;
+        fetched.body = body;
+        return fetched;
+    }
+
+    // A feed is not moved to a URL another feed has (by Store::urlKey), as
+    // the two are then the same subscription, nor to one that gave no feed.
+    void refreshMovesNoFeedOntoAnotherOrAnError()
+    {
+        QTemporaryDir dir;
+        Store store;
+        QVERIFY(store.open(dir.path() + "/readstr.db"));
+        const QString oldUrl = "https://old.invalid/feed", takenUrl = "https://taken.invalid/feed";
+        const qint64 old = store.addFeed(oldUrl, {});
+        const qint64 taken = store.addFeed(takenUrl, {});
+        QCOMPARE(Library::apply(store, *store.feed(old), movedFetch(oldUrl, takenUrl + "/")).status,
+                 QString("updated"));
+        QCOMPARE(store.feed(old)->fetchUrl, oldUrl);
+        QCOMPARE(store.feed(taken)->fetchUrl, takenUrl);
+
+        const Library::Refresh row = Library::apply(
+            store, *store.feed(old),
+            movedFetch(oldUrl, "https://page.invalid/", "<html><body>Moved somewhere</body></html>"));
+        QCOMPARE(row.status, QString("error"));
+        QCOMPARE(store.feed(old)->fetchUrl, oldUrl);
+
+        // A feed may move to another URL under its own key, http to https.
+        QVERIFY(store.moveFeed(old, "http://old.invalid/feed"));
+        QCOMPARE(store.feed(old)->fetchUrl, QString("http://old.invalid/feed"));
+        // And the move goes with the feed.
+        QCOMPARE(rawCount(dir.path() + "/readstr.db", "SELECT COUNT(*) FROM feed_moves"), 1);
+        QVERIFY(store.removeFeed(old));
+        QCOMPARE(rawCount(dir.path() + "/readstr.db", "SELECT COUNT(*) FROM feed_moves"), 0);
+    }
+
+    void refreshMovesOnlyWhereItCanBeTrusted_data()
+    {
+        QTest::addColumn<QString>("from");
+        QTest::addColumn<QString>("to");
+        QTest::addColumn<QString>("stored");
+        const QString longPath = "https://new.invalid/" + QString(Sync::maxUrlLength, 'a');
+        QTest::newRow("https to another host") << "https://old.invalid/feed" << "https://new.invalid/feed"
+                                               << "https://new.invalid/feed";
+        QTest::newRow("http to https, same URL")
+            << "http://old.invalid/feed?a=1" << "https://old.invalid/feed?a=1" << "https://old.invalid/feed?a=1";
+        QTest::newRow("http to https, same URL, another port")
+            << "http://old.invalid/feed" << "https://OLD.invalid:8443/feed" << "https://old.invalid:8443/feed";
+        QTest::newRow("http to https, same host, another path")
+            << "http://old.invalid/feed" << "https://old.invalid/~someone/feed" << QString();
+        QTest::newRow("http to https, same host, another query")
+            << "http://old.invalid/feed?a=1" << "https://old.invalid/feed?a=2" << QString();
+        QTest::newRow("http to https, another host") << "http://old.invalid/feed" << "https://new.invalid/feed"
+                                                     << QString();
+        QTest::newRow("http to http, same host") << "http://old.invalid/feed" << "http://old.invalid/rss"
+                                                 << QString();
+        QTest::newRow("http to http, another host") << "http://old.invalid/feed" << "http://new.invalid/feed"
+                                                    << QString();
+        QTest::newRow("user info") << "https://old.invalid/feed" << "https://user:secret@new.invalid/feed"
+                                   << QString();
+        QTest::newRow("user name only") << "https://old.invalid/feed" << "https://user@new.invalid/feed"
+                                        << QString();
+        QTest::newRow("fragment") << "https://old.invalid/feed" << "https://new.invalid/feed?a=1#top"
+                                  << "https://new.invalid/feed?a=1";
+        QTest::newRow("too long") << "https://old.invalid/feed" << longPath << QString();
+        const QString longest = "https://new.invalid/" + QString(Sync::maxUrlLength - 20, 'a');
+        QTest::newRow("as long as a list takes") << "https://old.invalid/feed" << longest << longest;
+    }
+
+    // A move is kept only when a network attacker could not have forged
+    // it: over https, or from http to https at the same URL. Nor is one
+    // kept with a user name or password in it, or longer than a
+    // subscription list takes; a fragment is dropped.
+    void refreshMovesOnlyWhereItCanBeTrusted()
+    {
+        QFETCH(QString, from);
+        QFETCH(QString, to);
+        QFETCH(QString, stored);
+        QTemporaryDir dir;
+        Store store;
+        QVERIFY(store.open(dir.path() + "/readstr.db"));
+        const qint64 id = store.addFeed(from, {});
+        const Library::Refresh row = Library::apply(store, *store.feed(id), movedFetch(from, to));
+        QVERIFY2(row.error.isEmpty(), qPrintable(row.error));
+        QCOMPARE(row.status, QString("updated"));
+        QCOMPARE(store.feed(id)->url, from);
+        QCOMPARE(store.feed(id)->fetchUrl, stored.isEmpty() ? from : stored);
+        QCOMPARE(rawCount(dir.path() + "/readstr.db", "SELECT COUNT(*) FROM feed_moves"), stored.isEmpty() ? 0 : 1);
+    }
+
+    // A permanent redirect back to the feed's own URL undoes its move; one
+    // to another spelling of it, http to https, is a move all the same.
+    void refreshMovedBackHomeDropsTheMove()
+    {
+        QTemporaryDir dir;
+        const QString path = dir.path() + "/readstr.db";
+        Store store;
+        QVERIFY(store.open(path));
+        const QString home = "https://a.invalid/feed", away = "https://b.invalid/feed";
+        const qint64 id = store.addFeed(home, {});
+        QCOMPARE(Library::apply(store, *store.feed(id), movedFetch(home, away)).status, QString("updated"));
+        QCOMPARE(store.feed(id)->fetchUrl, away);
+        QCOMPARE(Library::apply(store, *store.feed(id), movedFetch(away, home)).status, QString("updated"));
+        QCOMPARE(store.feed(id)->fetchUrl, home);
+        QCOMPARE(rawCount(path, "SELECT COUNT(*) FROM feed_moves"), 0);
+
+        const QString plain = "http://c.invalid/feed";
+        const qint64 other = store.addFeed(plain, {});
+        QCOMPARE(Library::apply(store, *store.feed(other), movedFetch(plain, "https://c.invalid/feed")).status,
+                 QString("updated"));
+        QCOMPARE(store.feed(other)->fetchUrl, QString("https://c.invalid/feed"));
+        QCOMPARE(rawCount(path, "SELECT COUNT(*) FROM feed_moves"), 1);
+
+        // Home as the feed was stored, with a capital and a fragment, is
+        // still home when a redirect spells it the plain way.
+        const QString stored = "https://D.invalid/feed#latest";
+        const qint64 third = store.addFeed(stored, {});
+        QCOMPARE(Library::apply(store, *store.feed(third), movedFetch(stored, away)).status, QString("updated"));
+        QCOMPARE(store.feed(third)->fetchUrl, away);
+        QCOMPARE(Library::apply(store, *store.feed(third), movedFetch(away, "https://d.invalid/feed")).status,
+                 QString("updated"));
+        QCOMPARE(store.feed(third)->fetchUrl, stored);
+        QCOMPARE(rawCount(path, "SELECT COUNT(*) FROM feed_moves"), 1);
+    }
+
+    void movedFeedFallsBackWhenItsUrlFails_data()
+    {
+        QTest::addColumn<int>("status");
+        QTest::addColumn<QByteArray>("contentType");
+        QTest::addColumn<QByteArray>("body");
+        QTest::addColumn<bool>("fallsBack");
+        QTest::newRow("404") << 404 << QByteArray("text/plain") << QByteArray("missing") << true;
+        QTest::newRow("410") << 410 << QByteArray("text/plain") << QByteArray("gone") << true;
+        QTest::newRow("html page") << 200 << QByteArray("text/html")
+                                   << QByteArray("<html><body>Not a feed</body></html>") << true;
+        QTest::newRow("503") << 503 << QByteArray("text/plain") << QByteArray("down") << false;
+        QTest::newRow("500") << 500 << QByteArray("text/plain") << QByteArray("broken") << false;
+        QTest::newRow("429") << 429 << QByteArray("text/plain") << QByteArray("slow down") << false;
+        QTest::newRow("408") << 408 << QByteArray("text/plain") << QByteArray("timeout") << false;
+    }
+
+    // A moved feed whose new URL holds no feed any more (a 404, a 410, or
+    // something that is no feed) goes back to its own URL, without the
+    // validators the moved one gave, so the next refresh learns the move
+    // again or finds the feed at home. One whose new URL only fails for a
+    // while (a 5xx, a 408 or a 429) stays moved, validators and all, as the
+    // old URL may be the one being retired. A feed that never moved keeps
+    // its validators through an error.
+    void movedFeedFallsBackWhenItsUrlFails()
+    {
+        QFETCH(int, status);
+        QFETCH(QByteArray, contentType);
+        QFETCH(QByteArray, body);
+        QFETCH(bool, fallsBack);
+        FakeHttpServer server;
+        server.serve("/old", movedFeedXml());
+        server.route("/new", [status, contentType, body](const FakeHttpServer::Request &) {
+            return FakeHttpServer::Response{status, {{"Content-Type", contentType}}, body};
+        });
+        QTemporaryDir dir;
+        Store store;
+        QVERIFY(store.open(dir.path() + "/readstr.db"));
+        const qint64 id = store.addFeed(server.url("/old").toString(), {});
+        QVERIFY(store.moveFeed(id, server.url("/new").toString()));
+        QVERIFY(store.recordFetch(id, "\"n1\"", "Mon, 01 Jan 2024 00:00:00 GMT", {}));
+
+        const Library::Refresh row = refreshOnce(store, id);
+        QCOMPARE(row.status, QString("error"));
+        QCOMPARE(server.requests.size(), 1);
+        QCOMPARE(server.requests.first().path, QByteArray("/new"));
+        Feed feed = *store.feed(id);
+        QCOMPARE(feed.lastError, row.error);
+        if (!fallsBack) {
+            QCOMPARE(feed.fetchUrl, server.url("/new").toString());
+            QCOMPARE(feed.etag, QString("\"n1\""));
+            QCOMPARE(rawCount(dir.path() + "/readstr.db", "SELECT COUNT(*) FROM feed_moves"), 1);
+            server.requests.clear();
+            QCOMPARE(refreshOnce(store, id).status, QString("error"));
+            QCOMPARE(server.requests.first().path, QByteArray("/new"));
+            return;
+        }
+        QCOMPARE(feed.fetchUrl, feed.url);
+        QVERIFY(feed.etag.isEmpty());
+        QVERIFY(feed.lastModified.isEmpty());
+        QCOMPARE(rawCount(dir.path() + "/readstr.db", "SELECT COUNT(*) FROM feed_moves"), 0);
+
+        server.requests.clear();
+        QCOMPARE(refreshOnce(store, id).status, QString("updated"));
+        QCOMPARE(server.requests.size(), 1);
+        QCOMPARE(server.requests.first().path, QByteArray("/old"));
+        QVERIFY(!server.requests.first().headers.contains("if-none-match"));
+
+        const qint64 home = store.addFeed(server.url("/new").toString(), {});
+        QVERIFY(store.recordFetch(home, "\"h1\"", {}, {}));
+        QCOMPARE(refreshOnce(store, home).status, QString("error"));
+        feed = *store.feed(home);
+        QCOMPARE(feed.etag, QString("\"h1\""));
+        QVERIFY(!feed.lastError.isEmpty());
+    }
+
+    // Undoing the removal of a moved feed brings the move back with the
+    // validators that came from it; when another feed has that URL by
+    // then, the feed comes back at its own URL without them.
+    void restoredFeedKeepsItsMove()
+    {
+        QTemporaryDir dir;
+        Store store;
+        QVERIFY(store.open(dir.path() + "/readstr.db"));
+        const QString home = "https://a.invalid/feed", away = "https://b.invalid/feed";
+        const qint64 id = store.addFeed(home, {});
+        QVERIFY(store.moveFeed(id, away));
+        QVERIFY(store.recordFetch(id, "\"b1\"", "Mon, 01 Jan 2024 00:00:00 GMT", {}));
+
+        FeedSnapshot snapshot;
+        QVERIFY(store.removeFeed(id, &snapshot));
+        QCOMPARE(snapshot.movedTo, away);
+        QVERIFY2(store.restoreFeed(snapshot), qPrintable(store.lastError()));
+        Feed feed = *store.feed(id);
+        QCOMPARE(feed.fetchUrl, away);
+        QCOMPARE(feed.etag, QString("\"b1\""));
+        QCOMPARE(feed.lastModified, QString("Mon, 01 Jan 2024 00:00:00 GMT"));
+
+        QVERIFY(store.removeFeed(id, &snapshot));
+        const qint64 other = store.addFeed(away, {});
+        QVERIFY2(store.restoreFeed(snapshot), qPrintable(store.lastError()));
+        feed = *store.feed(id);
+        QCOMPARE(feed.fetchUrl, home);
+        QVERIFY(feed.etag.isEmpty());
+        QVERIFY(feed.lastModified.isEmpty());
+        QCOMPARE(store.feed(other)->fetchUrl, away);
+    }
+
+    // The window's refresh fetches a moved feed at its new URL too.
+    void backendRefreshesAMovedFeedAtItsNewUrl()
+    {
+        QTemporaryDir dir;
+        const EnvironmentGuard guard({"READSTR_HOME"});
+        qputenv("READSTR_HOME", dir.path().toUtf8());
+        FakeHttpServer server;
+        server.serve("/new", movedFeedXml());
+        {
+            Store store;
+            QVERIFY(store.open());
+            const qint64 id = store.addFeed(server.url("/old").toString(), "Old");
+            QVERIFY(id);
+            QVERIFY(store.moveFeed(id, server.url("/new").toString()));
+        }
+        Backend backend;
+        QSignalSpy finished(&backend, &Backend::refreshFinished);
+        backend.refreshAll();
+        QVERIFY(finished.wait(20000));
+        QCOMPARE(server.requests.size(), 1);
+        QCOMPARE(server.requests.first().path, QByteArray("/new"));
+        QCOMPARE(backend.articles()->count(), 1);
+        Store store;
+        QVERIFY(store.open());
+        const Feed feed = store.feeds().constFirst();
+        QCOMPARE(feed.url, server.url("/old").toString());
+        QCOMPARE(feed.fetchUrl, server.url("/new").toString());
+        QVERIFY(feed.lastError.isEmpty());
+    }
+
+    // A feed that moved is still the one the subscription list names: a
+    // publish lists it by its own URL, with its tags and category, and
+    // marks nothing deleted, and a newer list from the web app, which
+    // still names that URL, adds no second feed.
+    void movedFeedKeepsItsPlaceInTheSubscriptionList()
+    {
+        const qint64 now = QDateTime::currentSecsSinceEpoch();
+        QTemporaryDir dir;
+        Store store;
+        QVERIFY(store.open(dir.path() + "/readstr.db"));
+        QVERIFY(store.setSyncAccount(syncNpub(), syncPubkey(), {}));
+        const QString old = "https://old.invalid/feed", moved = "https://new.invalid/feed";
+        const QJsonObject list{{"rss", QJsonArray{old}},
+                               {"nostr", QJsonArray()},
+                               {"tags", QJsonObject{{old, QJsonArray{"news"}}}},
+                               {"categories", QJsonObject{{old, QJsonObject{{"name", "Tech"}}}}},
+                               {"lastUpdated", now - 100}};
+        const QJsonObject event = syncEvent(Sync::subscriptionsKind, Sync::subscriptionsTag, list, now - 100);
+        Sync::Outcome outcome = Sync::apply(store, store.syncAccount(), syncResult({event}));
+        QVERIFY2(outcome.error.isEmpty(), qPrintable(outcome.error));
+        QCOMPARE(outcome.added, 1);
+        const Feed feed = store.feeds().constFirst();
+
+        QCOMPARE(Library::apply(store, feed, movedFetch(old, moved)).status, QString("updated"));
+        QCOMPARE(store.feed(feed.id)->fetchUrl, moved);
+
+        const QString remote = QString::fromUtf8(QJsonDocument(list).toJson(QJsonDocument::Compact));
+        const auto content = Sync::subscriptionsContent(store.feeds(), remote, now - 100, now);
+        QVERIFY(content);
+        const QJsonObject published = QJsonDocument::fromJson(content->toUtf8()).object();
+        QCOMPARE(published.value("rss").toArray(), QJsonArray{old});
+        QVERIFY(!published.contains("deleted"));
+        QCOMPARE(published.value("tags").toObject().value(old).toArray(), QJsonArray{"news"});
+        QCOMPARE(published.value("categories").toObject().value(old).toObject().value("name").toString(),
+                 QString("Tech"));
+
+        QJsonObject newer = list;
+        newer.insert("lastUpdated", now - 50);
+        const QJsonObject later = syncEvent(Sync::subscriptionsKind, Sync::subscriptionsTag, newer, now - 50);
+        outcome = Sync::apply(store, store.syncAccount(), syncResult({later}));
+        QVERIFY2(outcome.error.isEmpty(), qPrintable(outcome.error));
+        QCOMPARE(outcome.added, 0);
+        const QList<Feed> feeds = store.feeds();
+        QCOMPARE(feeds.size(), 1);
+        QCOMPARE(feeds.first().url, old);
+        QCOMPARE(feeds.first().fetchUrl, moved);
+        QCOMPARE(feeds.first().tags, QStringList{"news"});
+        QCOMPARE(feeds.first().category, QString("Tech"));
     }
 
     void fetcherBoundsRequestsInFlight()
@@ -10451,7 +10896,7 @@ private slots:
             QCOMPARE(rawExec(path, statement), QString());
         Store store;
         QVERIFY2(store.open(path), qPrintable(store.lastError()));
-        QCOMPARE(store.schemaVersion(), 19);
+        QCOMPARE(store.schemaVersion(), 20);
         QVERIFY(store.filterRules() && store.filterRules()->isEmpty());
         // No rules hide anything, so there is no pass to make.
         bool ran = true;
@@ -10472,7 +10917,7 @@ private slots:
             QCOMPARE(rawExec(path, statement), QString());
         Store again;
         QVERIFY2(again.open(path), qPrintable(again.lastError()));
-        QCOMPARE(again.schemaVersion(), 19);
+        QCOMPARE(again.schemaVersion(), 20);
         QCOMPARE(rawCount(path, "SELECT saves FROM filter_state WHERE applied IS NOT NULL"), 0);
         QVERIFY(again.applyFilterRules({}, &ran));
         QVERIFY(!ran);
@@ -16009,7 +16454,7 @@ private slots:
             QCOMPARE(rawExec(path, statement), QString());
         Store store;
         QVERIFY2(store.open(path), qPrintable(store.lastError()));
-        QCOMPARE(store.schemaVersion(), 19);
+        QCOMPARE(store.schemaVersion(), 20);
         QList<Feed> feeds = store.feeds();
         QCOMPARE(feeds.size(), 1);
         const qint64 id = feeds.first().id;
@@ -21471,7 +21916,7 @@ private slots:
         }
         Store store;
         QVERIFY2(store.open(path), qPrintable(store.lastError()));
-        QCOMPARE(store.schemaVersion(), 19);
+        QCOMPARE(store.schemaVersion(), 20);
         QCOMPARE(store.articles({}).first().title, QString("Old"));
         QVERIFY(store.articles({}).first().starred);
         const SyncAccount none = store.syncAccount();
@@ -22896,7 +23341,7 @@ private slots:
         }
         Store store;
         QVERIFY2(store.open(path), qPrintable(store.lastError()));
-        QCOMPARE(store.schemaVersion(), 19);
+        QCOMPARE(store.schemaVersion(), 20);
         QList<Article> articles = store.articles({});
         QCOMPARE(articles.size(), 1);
         QCOMPARE(articles.first().title, QString("Old"));
@@ -22959,7 +23404,7 @@ private slots:
         }
         Store store;
         QVERIFY2(store.open(path), qPrintable(store.lastError()));
-        QCOMPARE(store.schemaVersion(), 19);
+        QCOMPARE(store.schemaVersion(), 20);
         const QList<Feed> feeds = store.feeds();
         QCOMPARE(feeds.size(), 2);
         for (const Feed &feed : feeds) {
@@ -23269,7 +23714,7 @@ private slots:
         {
             Store store;
             QVERIFY2(store.open(path), qPrintable(store.lastError()));
-            QCOMPARE(store.schemaVersion(), 19);
+            QCOMPARE(store.schemaVersion(), 20);
             const QList<Feed> feeds = store.feeds();
             QCOMPARE(feeds.size(), 1);
             QCOMPARE(feeds.first().title, QString("Ada"));
@@ -24347,6 +24792,47 @@ while IFS= read -r line; do printf '%s\n' "${line%$'\r'}"; done <&3 > "$READSTR_
         QCOMPARE(server.requests.size(), 6);
     }
 
+    // The redirects followed here, one request per hop, say where the
+    // fetch ended up for good only when every one was permanent.
+    void publicHostsOnlyReportsPermanentRedirects()
+    {
+        FakeHttpServer server;
+        server.serve("/a.png", "png");
+        server.redirect("/p1", "/p2", 301);
+        server.redirect("/p2", "/a.png", 308);
+        server.redirect("/mixed", "/t2", 308);
+        server.redirect("/t2", "/a.png", 307);
+        server.redirect("/first-temporary", "/p2", 302);
+        server.redirect("/gone", "/missing", 301);
+        FakeResolver resolver([](const QString &) { return QList<QHostAddress>{QHostAddress(QHostAddress::LocalHost)}; },
+                              {QHostAddress(QHostAddress::LocalHost)});
+        Fetcher fetcher;
+        Fetcher::Limits limits;
+        limits.publicHostsOnly = true;
+        limits.timeoutMs = 5000;
+        fetcher.setLimits(limits);
+        const auto at = [&server](const char *path) {
+            return QUrl(QString("http://images.example.invalid:%1%2").arg(server.serverPort()).arg(path));
+        };
+        for (const QString &etag : {QString(), QString("\"v1\"")}) {
+            FetchResult result = fetcher.get({at("/p1"), etag, {}});
+            QVERIFY2(result.ok(), qPrintable(result.error));
+            QCOMPARE(result.url, at("/p1"));
+            QCOMPARE(result.permanentUrl, at("/a.png"));
+
+            for (const char *path : {"/mixed", "/first-temporary", "/a.png"}) {
+                result = fetcher.get({at(path), etag, {}});
+                QVERIFY2(result.ok(), qPrintable(QString(path) + ": " + result.error));
+                QCOMPARE(result.finalUrl, at("/a.png"));
+                QVERIFY2(result.permanentUrl.isEmpty(), path);
+            }
+
+            result = fetcher.get({at("/gone"), etag, {}});
+            QCOMPARE(result.error, QString("HTTP 404"));
+            QVERIFY(result.permanentUrl.isEmpty());
+        }
+    }
+
     // An https request pinned to an address verifies the certificate, and
     // sends SNI, for the name it was asked for, never for the address.
     void publicHostsOnlyVerifiesTheNameOverHttps()
@@ -24395,6 +24881,10 @@ while IFS= read -r line; do printf '%s\n' "${line%$'\r'}"; done <&3 > "$READSTR_
         QCOMPARE(server.connections, connections);
         QCOMPARE(fetcher.get({at("images.example.invalid", "/down"), {}, {}}).error,
                  QString("refused a redirect from https to http"));
+        // A permanent one is refused all the same, so nothing is moved there.
+        result = fetcher.get({at("images.example.invalid", "/moved-down"), {}, {}});
+        QCOMPARE(result.error, QString("refused a redirect from https to http"));
+        QVERIFY(result.permanentUrl.isEmpty());
     }
 
     // A pinned request moves on to the name's next checked address only when
@@ -28788,7 +29278,7 @@ while IFS= read -r line; do printf '%s\n' "${line%$'\r'}"; done <&3 > "$READSTR_
         {
             Store store;
             QVERIFY2(store.open(path), qPrintable(store.lastError()));
-            QCOMPARE(store.schemaVersion(), 19);
+            QCOMPARE(store.schemaVersion(), 20);
             QVERIFY(store.setSyncAccount(syncNpub(), syncPubkey(), {}));
             QCOMPARE(store.feed(a)->tags, QStringList{"pulled"});
             QCOMPARE(store.syncAccount().publishPending & subscriptionsEditedBit, 0);
@@ -28847,7 +29337,7 @@ while IFS= read -r line; do printf '%s\n' "${line%$'\r'}"; done <&3 > "$READSTR_
             QCOMPARE(rawExec(path, statement), QString());
         Store store;
         QVERIFY2(store.open(path), qPrintable(store.lastError()));
-        QCOMPARE(store.schemaVersion(), 19);
+        QCOMPARE(store.schemaVersion(), 20);
         const auto generation = [](const QString &db) {
             return rawCount(db, "SELECT generation FROM subscriptions_owner WHERE id = 1");
         };

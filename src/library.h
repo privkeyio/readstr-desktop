@@ -79,7 +79,11 @@ struct Refresh {
     int markedRead = 0;
 };
 // Applies one fetch of `feed`: keeps the validators of a 304, parses and
-// saves a new body, or records why it failed on the feed.
+// saves a new body, or records why it failed on the feed. A body that parsed
+// after permanent redirects moves the feed there (Store::moveFeed()), when
+// the move can be trusted; a moved feed whose URL holds no feed any more (a
+// 4xx other than 408 and 429, or a body that is not one) goes back to its
+// own (Store::clearFeedMove()), while one that only failed for a while stays.
 Refresh apply(Store &store, const Feed &feed, const FetchResult &fetched);
 // The same for a Nostr feed and what the relays returned for its two
 // queries. It counts as complete, so the next refresh asks only for what is

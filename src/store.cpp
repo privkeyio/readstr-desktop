@@ -370,6 +370,15 @@ const QList<QStringList> migrations = {
         "INSERT OR REPLACE INTO windows1252_rekey (id, last_item) SELECT 1, COALESCE(MAX(id), 0) FROM items",
         "CREATE TABLE IF NOT EXISTS windows1252_rekeyed (id INTEGER PRIMARY KEY)",
     },
+    {
+        // Where a feed is fetched from once a permanent redirect moved it
+        // (Store::moveFeed()). Its own URL stays, as the subscription list
+        // and the other devices know it by that. Made only if missing, so a
+        // library whose version was set back runs this again without
+        // failing.
+        "CREATE TABLE IF NOT EXISTS feed_moves (feed_id INTEGER PRIMARY KEY REFERENCES feeds(id) ON DELETE CASCADE,"
+        " url TEXT NOT NULL)",
+    },
 };
 
 // Whether any feed or category is marked as changed here and not published
@@ -686,8 +695,8 @@ const char feedColumns[] =
     " f.last_fetched_at, f.relay_hints, f.complete_at,"
     " (SELECT COUNT(*) FROM items i WHERE i.feed_id = f.id AND i.is_read = 0 AND " NOT_HIDDEN("i.") "),"
     " (SELECT COUNT(*) FROM items i WHERE i.feed_id = f.id AND " NOT_HIDDEN("i.") "), f.incomplete, f.created_at,"
-    " f.tags, c.color, c.icon, f.category_id, f.tags_edit, f.category_edit, c.style_edit"
-    " FROM feeds f LEFT JOIN categories c ON c.id = f.category_id";
+    " f.tags, c.color, c.icon, f.category_id, f.tags_edit, f.category_edit, c.style_edit, COALESCE(m.url, f.url)"
+    " FROM feeds f LEFT JOIN categories c ON c.id = f.category_id LEFT JOIN feed_moves m ON m.feed_id = f.id";
 
 Feed feedFrom(const StoreQuery &query) {
     Feed feed;
@@ -716,6 +725,7 @@ Feed feedFrom(const StoreQuery &query) {
     feed.tagsEdit = query.value(20).toLongLong();
     feed.placementEdit = query.value(21).toLongLong();
     feed.styleEdit = query.value(22).toLongLong();
+    feed.fetchUrl = query.value(23).toString();
     return feed;
 }
 
@@ -1732,6 +1742,13 @@ bool Store::removeFeed(qint64 id, FeedSnapshot *snapshot, qsizetype maxBytes, in
             return false;
         taken.account = owner->pubkey;
         taken.generation = owner->generation;
+        query.prepare(QStringLiteral("SELECT url FROM feed_moves WHERE feed_id = ?"));
+        query.addBindValue(id);
+        if (!query.exec())
+            return fail(query.lastError().text());
+        if (query.next())
+            taken.movedTo = query.value(0).toString();
+        query.finish();
         StoreQuery items(m_db);
         items.setForwardOnly(true);
         items.prepare(QStringLiteral("SELECT * FROM items WHERE feed_id = ? ORDER BY id"));
@@ -1827,6 +1844,18 @@ bool Store::restoreFeed(const FeedSnapshot &snapshot, bool *lasting) {
             query.addBindValue(value);
         if (!query.exec())
             return fail(query.lastError().text());
+        // The validators kept are the moved URL's, so the move comes back
+        // with them, or, when another feed has that URL now, they go.
+        if (!snapshot.movedTo.isEmpty()) {
+            if (!moveFeed(snapshot.id, snapshot.movedTo))
+                return false;
+            query.prepare(QStringLiteral("UPDATE feeds SET etag = NULL, last_modified = NULL WHERE id = ?"
+                                         " AND NOT EXISTS (SELECT 1 FROM feed_moves WHERE feed_id = ?)"));
+            query.addBindValue(snapshot.id);
+            query.addBindValue(snapshot.id);
+            if (!query.exec())
+                return fail(query.lastError().text());
+        }
         // A list recorded since, with no feed left in the category, took its
         // style away only because nothing in the list was of it, so it comes
         // back with the feed. A list stored since that names the category,
@@ -2097,6 +2126,32 @@ bool Store::setIncomplete(qint64 id, bool incomplete) {
     StoreQuery query(m_db);
     query.prepare(QStringLiteral("UPDATE feeds SET incomplete = ? WHERE id = ?"));
     query.addBindValue(incomplete ? 1 : 0);
+    query.addBindValue(id);
+    return query.exec() || fail(query.lastError().text());
+}
+
+bool Store::moveFeed(qint64 id, const QString &url) {
+    StoreQuery query(m_db);
+    query.prepare(QStringLiteral("INSERT INTO feed_moves (feed_id, url) SELECT f.id, ? FROM feeds f WHERE f.id = ?"
+                                 " AND NOT EXISTS (SELECT 1 FROM feeds o WHERE o.url_key = ? AND o.id != f.id)"
+                                 " ON CONFLICT(feed_id) DO UPDATE SET url = excluded.url"));
+    query.addBindValue(url);
+    query.addBindValue(id);
+    query.addBindValue(urlKey(url));
+    return query.exec() || fail(query.lastError().text());
+}
+
+bool Store::clearFeedMove(qint64 id) {
+    // The validators go first: should the move then stay, it costs one full
+    // download, where the other way the own URL would get the moved one's.
+    StoreQuery query(m_db);
+    query.prepare(QStringLiteral("UPDATE feeds SET etag = NULL, last_modified = NULL WHERE id = ?"
+                                 " AND EXISTS (SELECT 1 FROM feed_moves WHERE feed_id = ?)"));
+    query.addBindValue(id);
+    query.addBindValue(id);
+    if (!query.exec())
+        return fail(query.lastError().text());
+    query.prepare(QStringLiteral("DELETE FROM feed_moves WHERE feed_id = ?"));
     query.addBindValue(id);
     return query.exec() || fail(query.lastError().text());
 }

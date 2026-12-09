@@ -52,6 +52,9 @@ struct Feed {
     qint64 tagsEdit = 0;
     qint64 placementEdit = 0;
     qint64 styleEdit = 0;
+    // Where a refresh fetches it: `url`, or where a permanent redirect
+    // moved it (Store::moveFeed()).
+    QString fetchUrl = {};
 };
 
 struct Article {
@@ -114,6 +117,8 @@ struct FeedSnapshot {
     QVariantList feed;
     QStringList itemColumns;
     QList<QVariantList> items;
+    // Where a permanent redirect had moved it (Store::moveFeed()), or empty.
+    QString movedTo;
     // About how much memory it takes: its text and a little for each value.
     qsizetype bytes = 0;
 };
@@ -416,6 +421,20 @@ public:
     bool recordComplete(qint64 id, const QDateTime &time);
     // Whether the Nostr refresh just saved missed something (Feed::incomplete).
     bool setIncomplete(qint64 id, bool incomplete);
+    // Fetches the feed from `url` from now on, where a chain of permanent
+    // redirects (FetchResult::permanentUrl) moved it, unless another feed's
+    // own URL has that URL's key (urlKey()): the two are then the same
+    // subscription, and neither is changed. Only the other feeds' own URLs
+    // are checked: two feeds may move to the same URL, and a feed added
+    // later at a URL another was moved to is not turned away. Its own URL
+    // stays as it is, since the subscription list (Sync::subscriptionsContent())
+    // and the other devices know the feed by it: a new one there would read
+    // as one feed dropped and another added, and they keep the old one, as a
+    // pull never removes a feed, so every device would end up with both.
+    bool moveFeed(qint64 id, const QString &url);
+    // Fetches the feed from its own URL again, dropping its validators when
+    // it had moved, as they were the moved URL's.
+    bool clearFeedMove(qint64 id);
     // Records a fetch attempt: validators on success, the reason on failure.
     bool recordFetch(qint64 id, const QString &etag, const QString &lastModified, const QString &error);
     // Adds new items and refreshes existing ones (same guid in the same feed)

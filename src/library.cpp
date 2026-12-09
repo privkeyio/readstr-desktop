@@ -5,6 +5,7 @@
 
 #include "nostrsource.h"
 #include "smallfile.h"
+#include "sync.h"
 
 namespace Library {
 bool isWebUrl(const QUrl &url) {
@@ -83,6 +84,41 @@ bool saveNostr(Store &store, qint64 feedId, const QString &pubkey, const NostrRe
     if (!complete)
         return true;
     return store.recordComplete(feedId, qMin(articles.startedAt, videos.startedAt));
+}
+
+// Where `fetched` moved the feed for good, ready to store, or empty when it
+// did not, or when the move is not one to keep. A permanent redirect read
+// over plain http could be forged by anyone on the network, and a move
+// kept would carry that over to every later refresh, so it counts only
+// when the URL fetched was https, or when it sends the very same URL on to
+// https, which TLS then vouches for; only the scheme and port may change
+// then, as anything more could send the feed to another page on a shared
+// host. A target with a user name or password in it, or longer than a
+// subscription list takes (Sync::maxUrlLength), is not kept either; the
+// fragment, which no server sees, is dropped.
+QString movedUrl(const FetchResult &fetched) {
+    const QUrl target = fetched.permanentUrl.adjusted(QUrl::RemoveFragment);
+    if (target.isEmpty() || !target.userInfo().isEmpty())
+        return {};
+    const auto isHttps = [](const QUrl &url) {
+        return url.scheme().compare(QLatin1String("https"), Qt::CaseInsensitive) == 0;
+    };
+    const bool secure = isHttps(fetched.url);
+    const bool upgraded = isHttps(target) && target.host().compare(fetched.url.host(), Qt::CaseInsensitive) == 0
+                          && target.path() == fetched.url.path() && target.query() == fetched.url.query();
+    if (!secure && !upgraded)
+        return {};
+    const QString url = target.toString(QUrl::FullyEncoded);
+    return url.size() > Sync::maxUrlLength ? QString() : url;
+}
+
+// Whether a failed fetch says the URL holds no feed any more, as a 404 or
+// a 410 does, rather than that its server is down or busy for a while: a
+// timeout or a refused connection (no status), a 5xx, a 408 or a 429. A
+// move is dropped only for the first kind, since the old URL is often the
+// one being retired, and one outage must not send the feed back to it.
+bool noFeedThere(int status) {
+    return status >= 400 && status < 500 && status != 408 && status != 429;
 }
 }
 
@@ -170,8 +206,13 @@ Refresh applyNostr(Store &store, const Feed &feed, const NostrResult &articles, 
 Refresh apply(Store &store, const Feed &feed, const FetchResult &fetched) {
     Refresh row;
     row.title = feed.title;
+    // Whether the URL fetched holds no feed now (noFeedThere(), or a body
+    // that is not one), rather than having failed for a while or the
+    // library failing to keep what it gave.
+    bool noFeed = false;
     if (!fetched.ok()) {
         row.error = fetched.error;
+        noFeed = noFeedThere(fetched.status);
     } else if (fetched.notModified) {
         row.status = QStringLiteral("not-modified");
         // A 304 may leave out the validators; the stored ones still hold.
@@ -181,15 +222,30 @@ Refresh apply(Store &store, const Feed &feed, const FetchResult &fetched) {
     } else if (const auto parsed = FeedParser::parse(fetched.body, fetched.finalUrl, &row.error)) {
         row.status = QStringLiteral("updated");
         row.added = store.saveItems(feed.id, parsed->items, &row.markedRead);
+        // Moved only now that the new URL gave a feed, not an error page or
+        // something else that a broken server redirected everything to. A
+        // move back to the feed's own URL, spelled as movedUrl() spells
+        // one, undoes the one before.
+        const QString moved = movedUrl(fetched);
+        const QString home = QUrl(feed.url).adjusted(QUrl::RemoveFragment).toString(QUrl::FullyEncoded);
         if (row.added < 0 || !store.updateFeedDetails(feed.id, *parsed)
+            || (!moved.isEmpty()
+                && !(moved == home ? store.clearFeedMove(feed.id) : store.moveFeed(feed.id, moved)))
             || !store.recordFetch(feed.id, fetched.etag, fetched.lastModified, {}))
             row.error = store.lastError();
         if (const auto updated = store.feed(feed.id))
             row.title = updated->title;
+    } else {
+        noFeed = true;
     }
     if (!row.error.isEmpty()) {
         row.status = QStringLiteral("error");
         row.added = 0;
+        // A feed moved somewhere that no longer gives one goes back to its
+        // own URL, which, if it still redirects, moves it again. One that
+        // only failed for a while stays where it moved.
+        if (noFeed && !feed.fetchUrl.isEmpty() && feed.fetchUrl != feed.url)
+            store.clearFeedMove(feed.id);
         store.recordFetch(feed.id, {}, {}, row.error);
     }
     return row;

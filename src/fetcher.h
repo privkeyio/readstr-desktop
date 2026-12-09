@@ -35,6 +35,10 @@ struct FetchResult {
     qint64 received = 0;
     // Empty on success: a 2xx with a body, or a 304.
     QString error;
+    // `finalUrl` when the fetch succeeded after redirects that were all
+    // permanent (301 or 308), so `url` may be asked for there from now on;
+    // empty when there was none, or any was temporary (302, 303, 307).
+    QUrl permanentUrl;
     bool ok() const { return error.isEmpty(); }
 };
 
