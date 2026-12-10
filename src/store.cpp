@@ -2924,12 +2924,13 @@ int Store::markRead(const ArticleFilter &filter, qint64 upToId, QList<ReadChange
                     bool *overflow) {
     if (overflow)
         *overflow = false;
-    // A search marks only its matches read, as only they are in the view.
+    // A search marks only its matches read, as only they are in the view;
+    // without `searched`, the caller holds the articles to it.
     const QString match = matchExpression(filter.query);
-    const auto whereFor = [&](QVariantList &values) {
+    const auto whereFor = [&](QVariantList &values, bool searched) {
         QString where = QStringLiteral(" WHERE i.is_read = 0 AND i.id <= ?")
                         + filterSql(filter, storedTags(m_db, filter), values);
-        if (!match.isEmpty()) {
+        if (searched && !match.isEmpty()) {
             where += QStringLiteral(" AND i.id IN (SELECT rowid FROM items_fts WHERE items_fts MATCH ?)");
             values << match;
         }
@@ -2937,7 +2938,7 @@ int Store::markRead(const ArticleFilter &filter, qint64 upToId, QList<ReadChange
     };
     const qint64 now = QDateTime::currentSecsSinceEpoch();
     if (byWords(filter))
-        return markReadByWords(filter, upToId, whereFor, now, changes, maxChanges, overflow);
+        return markReadByWords(filter, upToId, match, whereFor, now, changes, maxChanges, overflow);
     QVariantList values;
     QString where;
     const auto mark = [&] {
@@ -2962,7 +2963,7 @@ int Store::markRead(const ArticleFilter &filter, qint64 upToId, QList<ReadChange
     int marked = -1;
     if (!changes) {
         const bool ok = transaction([&] {
-            where = whereFor(values);
+            where = whereFor(values, true);
             marked = mark();
             return marked >= 0;
         });
@@ -2973,7 +2974,7 @@ int Store::markRead(const ArticleFilter &filter, qint64 upToId, QList<ReadChange
     QList<ReadChange> found;
     bool tooMany = false;
     const bool ok = transaction([&] {
-        where = whereFor(values);
+        where = whereFor(values, true);
         StoreQuery query(m_db);
         query.setForwardOnly(true);
         query.prepare(QStringLiteral("SELECT i.id, i.read_at FROM items AS i") + where);
@@ -3007,8 +3008,8 @@ int Store::markRead(const ArticleFilter &filter, qint64 upToId, QList<ReadChange
     return marked;
 }
 
-int Store::markReadByWords(const ArticleFilter &filter, qint64 upToId,
-                           const std::function<QString(QVariantList &)> &where, qint64 now,
+int Store::markReadByWords(const ArticleFilter &filter, qint64 upToId, const QString &search,
+                           const std::function<QString(QVariantList &, bool)> &where, qint64 now,
                            QList<ReadChange> *changes, qsizetype maxChanges, bool *overflow) {
     // The view's tags, the articles to look at and which of them hold the
     // words, all from one snapshot of the library, so the articles are
@@ -3024,7 +3025,11 @@ int Store::markReadByWords(const ArticleFilter &filter, qint64 upToId,
     }
     QList<qint64> candidates;
     QVariantList values;
+    // The view's rules without its search: the scan's articles already come
+    // from the search, and when they are marked `matches` holds them to
+    // it, as in SQL the search would be run whole again for each article.
     QString scope;
+    std::optional<QSet<qint64>> matches;
     // Each article as it is now, which the words are looked for in as
     // articles() looks for them, still held to all the view's other rules.
     StoreQuery text(m_db);
@@ -3034,8 +3039,11 @@ int Store::markReadByWords(const ArticleFilter &filter, qint64 upToId,
                                     " FROM items AS i")
                      + scope + QStringLiteral(" AND i.id = ?"));
     };
-    // Whether the article `id` is still in the view and holds the words.
+    // Whether the article `id` is still under the view's rules, in
+    // `matches` once it is read, and holds the words.
     const auto holds = [&](qint64 id, std::optional<qint64> *readAt) {
+        if (matches && !matches->contains(id))
+            return std::optional<bool>{false};
         text.addBindValue(upToId);
         for (const QVariant &value : values)
             text.addBindValue(value);
@@ -3057,7 +3065,11 @@ int Store::markReadByWords(const ArticleFilter &filter, qint64 upToId,
     };
     QList<qint64> ids;
     const auto scan = [&] {
-        scope = where(values);
+        // The articles found here are in the search, as they are found in
+        // this snapshot, so the search is looked for in the scan alone.
+        QVariantList viewValues;
+        const QString view = where(viewValues, true);
+        scope = where(values, false);
 #ifdef READSTR_TESTS
         if (wordsScopeHook)
             wordsScopeHook();
@@ -3066,9 +3078,9 @@ int Store::markReadByWords(const ArticleFilter &filter, qint64 upToId,
             const QSet<qint64> scanned(filter.scannedIds.cbegin(), filter.scannedIds.cend());
             StoreQuery query(m_db);
             query.setForwardOnly(true);
-            query.prepare(QStringLiteral("SELECT i.id FROM items AS i") + scope);
+            query.prepare(QStringLiteral("SELECT i.id FROM items AS i") + view);
             query.addBindValue(upToId);
-            for (const QVariant &value : std::as_const(values))
+            for (const QVariant &value : std::as_const(viewValues))
                 query.addBindValue(value);
             if (!query.exec())
                 return fail(query.lastError().text());
@@ -3112,6 +3124,8 @@ int Store::markReadByWords(const ArticleFilter &filter, qint64 upToId,
     if (filterWriteHook)
         filterWriteHook();
 #endif
+    if (ids.isEmpty())
+        return 0;
     // Then marked in one short transaction, each only if it is still in
     // the view and holds the words, as a refresh may have changed its
     // text since, its read time before read there, so the list is exactly
@@ -3124,7 +3138,25 @@ int Store::markReadByWords(const ArticleFilter &filter, qint64 upToId,
         // connection may have since given a feed of the view one in another
         // spelling with the same NFC, which the scope read before would miss.
         values.clear();
-        scope = where(values);
+        scope = where(values, false);
+        if (!search.isEmpty()) {
+            // Only the listed articles are kept, so the set is no larger
+            // than the list however many the search finds.
+            const QSet<qint64> listed(ids.cbegin(), ids.cend());
+            StoreQuery query(m_db);
+            query.setForwardOnly(true);
+            query.prepare(QStringLiteral("SELECT rowid FROM items_fts WHERE items_fts MATCH ? AND rowid <= ?"));
+            query.addBindValue(search);
+            query.addBindValue(upToId);
+            if (!query.exec())
+                return fail(query.lastError().text());
+            matches.emplace();
+            while (query.next())
+                if (const qint64 id = query.value(0).toLongLong(); listed.contains(id))
+                    matches->insert(id);
+            if (query.lastError().isValid())
+                return fail(query.lastError().text());
+        }
         prepare();
         StoreQuery write(m_db);
         write.prepare(QStringLiteral("UPDATE items SET is_read = 1, read_at = ? WHERE id = ?"));
