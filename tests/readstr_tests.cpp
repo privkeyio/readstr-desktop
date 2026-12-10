@@ -10526,6 +10526,93 @@ private slots:
         QCOMPARE(rawCount(path, "SELECT filter_flags FROM items WHERE guid = 'b'"), 0);
     }
 
+    // Two articles whose title and content are stored as text that is not
+    // valid UTF-8: one as an older readstr bound a lone surrogate ending a
+    // text, as its three bytes, and one as raw bytes. Each reads as "crypto"
+    // then U+FFFD.
+    static QString storeTextThatIsNotUtf8(const QString &path)
+    {
+        {
+            Store store;
+            if (!store.open(path))
+                return store.lastError();
+            const qint64 feed = store.addFeed("https://a.invalid/feed", "A");
+            ParsedItem surrogate;
+            surrogate.guid = "surrogate";
+            surrogate.title = "Surrogate";
+            surrogate.content = "<p>calm</p>";
+            ParsedItem raw = surrogate;
+            raw.guid = "raw";
+            raw.title = "Raw";
+            if (store.saveItems(feed, {surrogate, raw}) != 2)
+                return "not saved: " + store.lastError();
+        }
+        QString error;
+        {
+            QSqlDatabase raw = QSqlDatabase::addDatabase("QSQLITE", "raw");
+            raw.setDatabaseName(path);
+            if (!raw.open()) {
+                error = raw.lastError().text();
+            } else {
+                QSqlQuery query(raw);
+                query.prepare("UPDATE items SET title = ?, content = ? WHERE guid = 'surrogate'");
+                query.addBindValue(QString("crypto a") + QChar(0xD800));
+                query.addBindValue(QString("crypto a") + QChar(0xD800));
+                if (!query.exec())
+                    error = query.lastError().text();
+            }
+            raw.close();
+        }
+        QSqlDatabase::removeDatabase("raw");
+        if (!error.isEmpty())
+            return error;
+        if (rawCount(path, "SELECT count(*) FROM items WHERE guid = 'surrogate'"
+                           " AND hex(title) = '63727970746F2061EDA080' AND hex(content) = hex(title)")
+            != 1)
+            return "the surrogate is not stored as its three bytes";
+        return rawExec(path, "UPDATE items SET title = CAST(x'63727970746f2062ff' AS TEXT),"
+                             " content = CAST(x'63727970746f2062ff' AS TEXT) WHERE guid = 'raw'");
+    }
+
+    // A pass compares the text as stored, so it still writes the flags of
+    // an article whose text is not valid UTF-8, rather than take it for one
+    // saved since it was read; with a rule on the title alone, which
+    // compares only the title and the author, and with one on the content.
+    void storeFiltersTextThatIsNotUtf8()
+    {
+        QTemporaryDir dir;
+        const QString path = dir.path() + "/readstr.db";
+        QCOMPARE(storeTextThatIsNotUtf8(path), QString());
+        Store store;
+        QVERIFY2(store.open(path), qPrintable(store.lastError()));
+        using namespace KeywordFilter;
+        QVERIFY2(store.setFilterRules({filterRule("crypto", Target::Title)}), qPrintable(store.lastError()));
+        QCOMPARE(rawCount(path, "SELECT filter_flags FROM items WHERE guid = 'surrogate'"), 1);
+        QCOMPARE(rawCount(path, "SELECT filter_flags FROM items WHERE guid = 'raw'"), 1);
+        QVERIFY2(store.setFilterRules({filterRule("crypto", Target::Content, Type::Contains, Action::Highlight)}),
+                 qPrintable(store.lastError()));
+        QCOMPARE(rawCount(path, "SELECT filter_flags FROM items WHERE guid = 'surrogate'"), 2);
+        QCOMPARE(rawCount(path, "SELECT filter_flags FROM items WHERE guid = 'raw'"), 2);
+    }
+
+    // Marking read what a rule matches compares the text as stored too.
+    void storeMarksReadByFilterTextThatIsNotUtf8()
+    {
+        QTemporaryDir dir;
+        const QString path = dir.path() + "/readstr.db";
+        QCOMPARE(storeTextThatIsNotUtf8(path), QString());
+        Store store;
+        QVERIFY2(store.open(path), qPrintable(store.lastError()));
+        using namespace KeywordFilter;
+        for (const Target target : {Target::Title, Target::Content}) {
+            QCOMPARE(rawExec(path, "UPDATE items SET is_read = 0, read_at = NULL"), QString());
+            const Rule rule = filterRule("crypto", target, Type::Contains, Action::MarkRead);
+            QVERIFY2(store.setFilterRules({rule}), qPrintable(store.lastError()));
+            QCOMPARE(store.markReadByFilter(rule.id), 2);
+            QCOMPARE(rawCount(path, "SELECT COUNT(*) FROM items WHERE is_read = 1 AND read_at IS NOT NULL"), 2);
+        }
+    }
+
     // A Nostr long-form article with no summary of its own takes the start
     // of its text as the reader shows it, so a rule meets no link address
     // the reader hides; one stored with the start of its Markdown as written
