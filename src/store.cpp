@@ -2889,6 +2889,29 @@ std::optional<LibraryCounts> Store::counts() {
                          query.value(3).toLongLong()};
 }
 
+std::optional<LibraryCounts> Store::filteredCounts() {
+    // DEFERRED, as the connection may be read-only: the snapshot starts at
+    // the first read and holds until COMMIT.
+    StoreQuery query(m_db);
+    if (!query.exec(QStringLiteral("BEGIN"))) {
+        fail(query.lastError().text());
+        return std::nullopt;
+    }
+    const std::optional<LibraryUpdate> update = libraryUpdate();
+    std::optional<LibraryCounts> found;
+    if (update && update->refilter)
+        fail(QStringLiteral("the library is still being updated after an upgrade; Readstr does that while it is open"));
+    else if (update)
+        found = counts();
+    if (!found) {
+        rollback();
+        return std::nullopt;
+    }
+    if (!commit())
+        return std::nullopt;
+    return found;
+}
+
 int Store::markRead(const ArticleFilter &filter, qint64 upToId, QList<ReadChange> *changes, qsizetype maxChanges,
                     bool *overflow) {
     if (overflow)
@@ -4372,8 +4395,9 @@ bool Store::updateLibrary(const std::function<bool()> &stopped, int batches, Lib
     // What a reader sees while work is left: each article the pass has not
     // reached yet as the readstr before the migration left it. Its flags
     // are those that readstr's reading of the rules gave it, so the lists
-    // and the unread counts (`readstr count` too, which only reads) may
-    // still show, hide, or highlight it by them until the pass gets to it.
+    // and the unread counts may still show, hide, or highlight it by them
+    // until the pass gets to it; `readstr count`, which only reads, fails
+    // until then instead (filteredCounts()).
     // Nothing that cannot be undone acts on those flags: a mark-read rule
     // marks an article read only as it arrives (saveItems()), reading its
     // text with this readstr's rules, and markReadByFilter() reads the text
@@ -4472,21 +4496,13 @@ bool Store::updateLibrary(const std::function<bool()> &stopped, int batches, Lib
             break;
         const QList<KeywordFilter::Rule> rules = parseFilterRules(source, nullptr);
         const KeywordFilter::Rules compiled(rules);
-        // With no rule to apply now, an older readstr applied none either,
-        // and the flags are as a pass leaves them, unless a rule it did
-        // apply is now skipped: a word or phrase of invisible characters
-        // only, or of symbols read as spaces only, which is no text to look
-        // for now (KeywordFilter::matchingPattern()). matchingForm() changes
-        // each of those, so any word or phrase it changes is taken for one
-        // here, which at worst reads every article once for no change. The
-        // flags that rule set are then cleared, as no rule matches. A
-        // regular expression is compiled as written, now as before, so one
-        // an older readstr applied is among `compiled` still.
-        const bool changedRule = std::any_of(rules.begin(), rules.end(), [](const KeywordFilter::Rule &rule) {
-            return rule.enabled && rule.type != KeywordFilter::Type::Regex
-                   && matchingForm(rule.pattern) != rule.pattern;
-        });
-        const bool refilter = place->refilter && (!compiled.isEmpty() || changedRule);
+        // Every article is filtered again even with no rule to apply now, so
+        // flags an older readstr set that no rule sets now are cleared: by a
+        // rule since removed, when the pass that would have cleared them was
+        // stopped first, or by one now skipped, a word or phrase of invisible
+        // characters only, say (KeywordFilter::matchingPattern()). Only flags
+        // that change are written.
+        const bool refilter = place->refilter;
         // Read and worked out with no transaction open, so other
         // connections write meanwhile. A batch holds what it read until it
         // is written, so it ends early past libraryUpdateBytes of stored

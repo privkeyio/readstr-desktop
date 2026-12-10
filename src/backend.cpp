@@ -335,8 +335,18 @@ void Backend::updateLibrary() {
             // finds every article, once the work is done; what a failure
             // left is done by the next session.
             m_libraryUpdate.reset();
+            // A sync that changes nothing puts back what the window said
+            // before it (m_refreshStatus), which must not be this message
+            // once it is obsolete.
+            if (m_refreshStatus && !m_libraryStatus.isEmpty() && m_refreshStatus->first == m_libraryStatus)
+                m_refreshStatus = {QString(), false};
             if (m_status == std::exchange(m_libraryStatus, {}))
                 setStatus({});
+            // `readstr count` failed while the flags were owed, and the bar
+            // widget keeps what it last read until it asks again, so the
+            // count is announced once more even when it is unchanged.
+            if (result.error.isEmpty())
+                m_unread = -1;
             reloadLibrary();
             if (!result.error.isEmpty())
                 setStatus(tr("Cannot update the library: %1").arg(result.error), true);
@@ -354,6 +364,8 @@ void Backend::showLibraryUpdate(bool forSearch) {
             : tr("Updating the library: %L1 of %L2 articles").arg(m_libraryUpdate->done).arg(m_libraryUpdate->total);
     if (m_status.isEmpty() || m_status == m_libraryStatus
         || (forSearch && m_libraryUpdate->reindex && !m_statusError)) {
+        if (m_refreshStatus && !m_libraryStatus.isEmpty() && m_refreshStatus->first == m_libraryStatus)
+            m_refreshStatus->first = message;
         m_libraryStatus = message;
         setStatus(message);
     }

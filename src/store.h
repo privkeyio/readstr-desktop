@@ -486,6 +486,12 @@ public:
     static bool matchesWords(const ArticleFilter &filter, const Article &article);
     std::optional<Article> article(qint64 id);
     std::optional<LibraryCounts> counts();
+    // counts() for `readstr count`, which only reads and so cannot finish
+    // what a migration left: fails, as openReadOnly() does for a library of
+    // an older schema, while the articles are owed their flags again, which
+    // until then are the older readstr's. Work left only on the index counts
+    // as usual. Both are read from one snapshot.
+    std::optional<LibraryCounts> filteredCounts();
     bool setRead(qint64 articleId, bool read);
     // Marks every unread article the filter matches (its limit aside) read,
     // up to `upToId`, so articles that arrived after the view was listed stay

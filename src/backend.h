@@ -559,7 +559,9 @@ signals:
     void undoChanged();
     void viewsChanged();
     // The library's unread count, as All articles shows it, is now `unread`;
-    // main() tells the Omarchy bar widget, so it need not wait to poll.
+    // main() tells the Omarchy bar widget, so it need not wait to poll. Sent
+    // again, unchanged, when the work a migration left is done, as the
+    // widget could not read the count until then.
     void unreadChanged(int unread);
     // The write of a saveView() that returned true is done: `ok` when it
     // was saved, or else `problem` says why not.
@@ -910,7 +912,8 @@ private:
     // selected view of tags whose feeds change lists theirs.
     QHash<qint64, QStringList> m_feedTags;
     int m_feedCount = 0;
-    // The unread count last announced by unreadChanged(), -1 before the first.
+    // The unread count last announced by unreadChanged(), -1 before the first or
+    // when the next must be announced even if unchanged.
     int m_unread = -1;
     int m_sourceIndex = 0;
     // Counts the sources selected (selectSource()), so a rename that ends

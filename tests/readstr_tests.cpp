@@ -1782,7 +1782,8 @@ private slots:
     }
 
     // A library with no rule, enabled or not, has its flags left as they
-    // are by migration 18, as no rule could have set one.
+    // are by migration 18; the pass it leaves owed clears them, as no rule
+    // sets one now.
     void invisibleMigrationLeavesALibraryWithoutRules()
     {
         QTemporaryDir dir;
@@ -1803,6 +1804,46 @@ private slots:
         QVERIFY2(store.open(path), qPrintable(store.lastError()));
         QCOMPARE(store.schemaVersion(), 21);
         QCOMPARE(rawCount(path, "SELECT filter_flags FROM items"), 2);
+        QVERIFY2(store.updateLibrary(), qPrintable(store.lastError()));
+        QCOMPARE(rawCount(path, "SELECT filter_flags FROM items"), 0);
+    }
+
+    // A rule an older readstr applied and the reader removed before the
+    // pass that would have cleared its flags ran (the window was closed
+    // first) leaves no rule and the article hidden: the work the migration
+    // left clears the flags, as no rule sets one now.
+    void libraryUpdateClearsWhatARemovedRuleSet()
+    {
+        QTemporaryDir dir;
+        const QString path = dir.path() + "/readstr.db";
+        const QString rulePattern = QString(QChar(0x200B)) + QString::fromUcs4(U"\U000E0041");
+        {
+            Store store;
+            QVERIFY2(store.open(path), qPrintable(store.lastError()));
+            QVERIFY(store.setFilterRules({filterRule(rulePattern, KeywordFilter::Target::Any)}));
+            const qint64 feed = store.addFeed("https://a.example.com/feed", "A");
+            ParsedItem item;
+            item.guid = "content";
+            item.title = "Notes" + rulePattern;
+            item.content = "<p>calm</p>";
+            QCOMPARE(store.saveItems(feed, {item}), 1);
+        }
+        QCOMPARE(rawExec(path, "UPDATE items SET filter_flags = 1"), QString());
+        QCOMPARE(rawExec(path, "PRAGMA user_version = 16"), QString());
+
+        Store store;
+        QVERIFY2(store.open(path), qPrintable(store.lastError()));
+        QCOMPARE(store.schemaVersion(), 21);
+        QCOMPARE(rawCount(path, "SELECT refilter FROM library_update"), 1);
+        // The window closes as the rule is removed, which stops the pass.
+        bool saved = false;
+        QVERIFY(store.setFilterRules({}, [] { return true; }, &saved));
+        QVERIFY(saved);
+        QCOMPARE(rawCount(path, "SELECT filter_flags FROM items"), 1);
+        QVERIFY2(store.updateLibrary(), qPrintable(store.lastError()));
+        QCOMPARE(rawCount(path, "SELECT count(*) FROM library_update"), 0);
+        QCOMPARE(rawCount(path, "SELECT filter_flags FROM items"), 0);
+        QCOMPARE(store.articles({}).size(), 1);
     }
 
     // The pass that follows migration 18 failing to write the flags it
@@ -2488,6 +2529,57 @@ private slots:
         QCOMPARE(backend.articles()->count(), 1);
         backend.setSearchQuery("calm");
         QCOMPARE(backend.articles()->count(), 1);
+        QCOMPARE(backend.status(), QString());
+    }
+
+    // A publish's pull that changes nothing puts back what the window said
+    // before it, but not the library's message when the work finished
+    // meanwhile. The worker is held in the work's only batch until the pull
+    // is out, so the work finishes first.
+    void backendUpdatesTheLibraryBeforeAPublishsPullEnds()
+    {
+        QTemporaryDir dir;
+        FakeRelay relay;
+        relay.honourFilters = true;
+        const EnvironmentGuard guard({"READSTR_HOME"});
+        qputenv("READSTR_HOME", dir.path().toUtf8());
+        seedSyncAccount(true);
+        {
+            Store store;
+            QVERIFY(store.open());
+            const qint64 feed = store.addFeed("https://a.invalid/feed", "A");
+            ParsedItem item;
+            item.guid = "only";
+            item.title = "Only";
+            item.content = "<p>calm</p>";
+            QCOMPARE(store.saveItems(feed, {item}), 1);
+        }
+        QCOMPARE(rawExec(Paths::databaseFile(), "PRAGMA user_version = 17"), QString());
+        QSemaphore held, release;
+        Store::filterWriteHook = [&] {
+            held.release();
+            release.tryAcquire(1, 10000);
+        };
+        const auto unhook = qScopeGuard([&] {
+            release.release();
+            Store::filterWriteHook = nullptr;
+        });
+
+        FakeKeyStore keys;
+        keys.keys.insert(syncNpub(), QByteArray(32, '\1'));
+        Backend backend;
+        backend.setRelays({relay.url()});
+        backend.setKeyStore(&keys);
+        const QString updating = backend.status();
+        QVERIFY2(updating.startsWith("Updating the library"), qPrintable(updating));
+        QVERIFY(held.tryAcquire(1, 10000));
+        backend.publishNow();
+        QVERIFY(backend.publishing());
+        QCOMPARE(backend.status(), QString("Syncing with Nostr…"));
+        release.release();
+        QTRY_VERIFY_WITH_TIMEOUT(!backend.publishing(), 10000);
+        QTRY_VERIFY(!relay.published.isEmpty());
+        QCOMPARE(rawCount(Paths::databaseFile(), "SELECT count(*) FROM library_update"), 0);
         QCOMPARE(backend.status(), QString());
     }
 
@@ -18387,6 +18479,50 @@ private slots:
         }
     }
 
+    // While a migration has left the articles owed their filter flags, the
+    // flags are the older readstr's, so `readstr count`, which cannot work
+    // them out as it only reads, fails as for a library an upgrade left at
+    // an older schema; work left on the index alone changes no count.
+    void cliCountWaitsForTheFlagsAnUpgradeLeft()
+    {
+        QTemporaryDir dir;
+        const EnvironmentGuard guard({"READSTR_HOME"});
+        qputenv("READSTR_HOME", dir.path().toUtf8());
+        seedLibrary();
+        const QString path = Paths::databaseFile();
+        // An older readstr's rule, removed since, hid one.
+        QCOMPARE(rawExec(path, "UPDATE items SET filter_flags = 1 WHERE guid = 'oldest'"), QString());
+        QCOMPARE(rawExec(path, "PRAGMA user_version = 17"), QString());
+        Store store;
+        QVERIFY2(store.open(path), qPrintable(store.lastError()));
+        QCOMPARE(rawCount(path, "SELECT refilter FROM library_update"), 1);
+
+        QString out, err;
+        for (const bool json : {false, true}) {
+            out.clear();
+            err.clear();
+            QCOMPARE(run(json ? QStringList{"count", "--json"} : QStringList{"count"}, out, err), 1);
+            QVERIFY(out.isEmpty());
+            QVERIFY2(err.contains("Readstr does that while it is open"), qPrintable(err));
+        }
+        QCOMPARE(rawCount(path, "SELECT refilter FROM library_update"), 1);
+
+        QCOMPARE(rawCount(path, "SELECT reindex FROM library_update"), 1);
+        QCOMPARE(rawExec(path, "UPDATE library_update SET refilter = 0"), QString());
+        out.clear();
+        err.clear();
+        QCOMPARE(run({"count", "--json"}, out, err), 0);
+        QCOMPARE(out, QString("{\"unread\":3}\n"));
+        QVERIFY2(err.isEmpty(), qPrintable(err));
+
+        QCOMPARE(rawExec(path, "UPDATE library_update SET refilter = 1"), QString());
+        QVERIFY2(store.updateLibrary(), qPrintable(store.lastError()));
+        out.clear();
+        QCOMPARE(run({"count"}, out, err), 0);
+        QCOMPARE(out, QString("4\n"));
+        QVERIFY2(err.isEmpty(), qPrintable(err));
+    }
+
     // The window tells the bar widget when the unread count changes, and
     // only then.
     void backendAnnouncesTheUnreadCount()
@@ -18416,6 +18552,26 @@ private slots:
         backend.markViewRead();
         QTRY_COMPARE(announced.size(), 1);
         QCOMPARE(announced.takeFirst().at(0).toInt(), 0);
+    }
+
+    // `readstr count` fails while a migration has left the articles owed
+    // their flags, so the window announces the count again once the work is
+    // done, even when it is unchanged, for the bar widget to read it.
+    void backendAnnouncesTheUnreadCountOnceTheLibraryIsUpdated()
+    {
+        QTemporaryDir dir;
+        const EnvironmentGuard guard({"READSTR_HOME"});
+        qputenv("READSTR_HOME", dir.path().toUtf8());
+        seedLibrary();
+        const QString path = Paths::databaseFile();
+        QCOMPARE(rawExec(path, "PRAGMA user_version = 17"), QString());
+        Backend backend;
+        QSignalSpy announced(&backend, &Backend::unreadChanged);
+        QTRY_COMPARE(rawCount(path, "SELECT COUNT(*) FROM library_update WHERE refilter OR reindex"), 0);
+        QTRY_COMPARE(announced.size(), 1);
+        QCOMPARE(announced.takeFirst().at(0).toInt(), 4);
+        QTest::qWait(100);
+        QVERIFY(announced.isEmpty());
     }
 
     void backendOpensOnlyWebLinks()

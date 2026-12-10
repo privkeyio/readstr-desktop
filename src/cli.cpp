@@ -688,7 +688,8 @@ int version(const QString &command, const QStringList &arguments, QTextStream &o
 // bar widget runs this every minute, unattended, so it opens the library
 // read-only and fetches nothing: no library yet counts 0 and creates none,
 // and one of another schema fails until the window has migrated it, rather
-// than being migrated under a window that may still be the older readstr.
+// than being migrated under a window that may still be the older readstr,
+// as does one whose articles a migration left owed their filter flags.
 int count(const QString &command, const QStringList &arguments, QTextStream &out, QTextStream &err) {
     Options options;
     if (!parseOptions(command, arguments, {"--json"}, {}, options, err))
@@ -704,7 +705,7 @@ int count(const QString &command, const QStringList &arguments, QTextStream &out
     case Store::ReadOnly::Failed:
         return fail(command, store.lastError(), err);
     case Store::ReadOnly::Opened:
-        counts = store.counts();
+        counts = store.filteredCounts();
         break;
     }
     if (!counts)
