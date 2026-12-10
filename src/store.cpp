@@ -228,8 +228,8 @@ const QList<QStringList> migrations = {
         // finds crème). The last word of a search is a prefix, and each
         // keystroke searches, so prefixes of two and three characters have
         // an index of their own; it is set here because a contentless table
-        // cannot be rebuilt with one later. migrate() fills it from the
-        // existing items.
+        // cannot be rebuilt with one later. Store::updateLibrary() fills it
+        // from the existing items once the library opens.
         "CREATE VIRTUAL TABLE items_fts USING fts5(title, author, body, content='', contentless_delete=1,"
         " prefix='2 3', tokenize='unicode61 remove_diacritics 2')",
         "CREATE TRIGGER items_fts_delete AFTER DELETE ON items BEGIN"
@@ -343,10 +343,10 @@ const QList<QStringList> migrations = {
         // hyphens, can change; the next migration does that now.
     },
     {
-        // No change to the schema: migrate() works out again the filter
-        // flags of every article, now that the rules read text in NFKC
+        // No change to the schema: migrate() has the filter flags of every
+        // article worked out again, now that the rules read text in NFKC
         // (KeywordFilter::matchingForm()) as well as without its invisible
-        // characters (refilterEveryItem()), and indexes every article again.
+        // characters, and every article indexed again (updateLibrary()).
     },
     {
         // migrate() makes again the summaries made from content whose
@@ -379,6 +379,22 @@ const QList<QStringList> migrations = {
         "CREATE TABLE IF NOT EXISTS feed_moves (feed_id INTEGER PRIMARY KEY REFERENCES feeds(id) ON DELETE CASCADE,"
         " url TEXT NOT NULL)",
     },
+    {
+        // What a migration left to do over the articles it found, when it
+        // works out their filter flags again or indexes them again
+        // (LibraryUpdate): Store::updateLibrary() does it in short batches
+        // once the library is open, rather than migrate() in its own
+        // transaction, which held the write lock, and kept the window from
+        // opening, for as long as reading every article took. One row at
+        // most, there only while something is left: whether the flags and
+        // whether the index are to be worked out again, the id of the last
+        // article done, and that of the newest one the migration found, past
+        // which every article was saved by a readstr that needs neither.
+        // Made only if missing, so a library whose version was set back runs
+        // this again without failing.
+        "CREATE TABLE IF NOT EXISTS library_update (id INTEGER PRIMARY KEY CHECK (id = 1),"
+        " refilter INTEGER NOT NULL, reindex INTEGER NOT NULL, after INTEGER NOT NULL, last_item INTEGER NOT NULL)",
+    },
 };
 
 // Whether any feed or category is marked as changed here and not published
@@ -391,11 +407,15 @@ const QList<QStringList> migrations = {
 #define NOT_HIDDEN(alias) "(" alias "filter_flags & 1) = 0"
 static_assert(KeywordFilter::Outcome::Hidden == 1, "NOT_HIDDEN tests the Hidden bit");
 
-// The migration that creates items_fts, after which migrate() indexes the
-// items already there.
+// The migration that creates items_fts, after which the items already there
+// are indexed.
 constexpr int searchIndexVersion = 7;
 
-// The migration after which migrate() indexes every article again, as an
+// Each migration below that works out the flags or the index again for
+// every article only records that it is to be done (libraryUpdateVersion),
+// and Store::updateLibrary() does it after the library opens.
+
+// The migration after which every article is indexed again, as an
 // article indexed earlier holds words the reader does not show: soft hyphens
 // parted a word ("co" "operate" for co&shy;operate), and HTML 4's Latin-1
 // entities in its content stayed as their names ("caf" "eacute") rather than
@@ -405,8 +425,8 @@ constexpr int searchSoftHyphenReindexVersion = 14;
 
 // The migration after which migrate() decodes the Latin-1 entities that
 // titles, summaries, and authors stored earlier kept as written
-// (Store::decodeStoredLatin1Entities()), and indexes every article again, so
-// the words it decoded are found.
+// (Store::decodeStoredLatin1Entities()), and every article is indexed again,
+// so the words it decoded are found.
 constexpr int latin1EntityRedecodeVersion = 15;
 
 // The migration after which migrate() worked out again the filter flags
@@ -414,17 +434,17 @@ constexpr int latin1EntityRedecodeVersion = 15;
 // 18 does it now, for them and everything else the rules read differently.
 constexpr int filterSoftHyphenVersion = 16;
 
-// The migration after which migrate() indexes every article again, as one
+// The migration after which every article is indexed again, as one
 // indexed earlier was parted at each invisible character ("cry" "pto" for
 // cry&#8203;pto). It also worked out again the filter flags that were worked
 // out while the rules still read invisible characters, soft hyphens among
 // them; migration 18 does that now.
 constexpr int filterInvisibleVersion = 17;
 
-// The migration after which migrate() works out again the filter flags of
-// every article, which were worked out while the rules read text as a feed
-// wrote it, rather than in NFKC and without its invisible characters
-// (Store::refilterEveryItem()), and indexes every article again, as one
+// The migration after which the filter flags of every article are worked
+// out again, as they were worked out while the rules read text as a feed
+// wrote it, rather than in NFKC and without its invisible characters, and
+// every article is indexed again, as one
 // indexed earlier holds "proﬁt" and "ｃｒｙｐｔｏ" as written, where a query,
 // read in NFKC now, looks for "profit" and "crypto".
 constexpr int filterNormalizedVersion = 18;
@@ -433,12 +453,19 @@ constexpr int filterNormalizedVersion = 18;
 // readstr made from an article's content while it read the references from
 // &#128; to &#159; as control characters, and so as spaces ("don t" for
 // "don&#146;t"), where they now read as Windows-1252 ("don’t")
-// (Store::redecodeWindows1252Summaries()). It also works out again the
-// filter flags of every article, and indexes every article again, as the
+// (Store::redecodeWindows1252Summaries()). The filter flags of every article
+// are then worked out again, and every article is indexed again, as the
 // rules and the index read its content as the reader now shows it.
 constexpr int windows1252ReferenceVersion = 19;
 
-// Whether migrate() indexes every article after the migration to `version`.
+// The migration that makes library_update, where migrate() records the work
+// the ones before it leave over the articles. It runs in the same
+// transaction as they do, before the work is recorded.
+constexpr int libraryUpdateVersion = 21;
+static_assert(searchIndexVersion < libraryUpdateVersion && windows1252ReferenceVersion < libraryUpdateVersion,
+              "library_update is made by the time migrate() records the work in it");
+
+// Whether every article is indexed again after the migration to `version`.
 // The index is filled with INSERT OR REPLACE, so filling it again over what
 // it holds leaves one row per article.
 bool reindexesSearch(int version) {
@@ -447,8 +474,8 @@ bool reindexesSearch(int version) {
            || version == filterNormalizedVersion || version == windows1252ReferenceVersion;
 }
 
-// Whether migrate() works out again the filter flags of every article after
-// the migration to `version` (Store::refilterEveryItem()).
+// Whether the filter flags of every article are worked out again after the
+// migration to `version`.
 bool refiltersEveryItem(int version) {
     return version == filterNormalizedVersion || version == windows1252ReferenceVersion;
 }
@@ -1051,7 +1078,9 @@ bool Store::migrate() {
     // it indexes the text as the last of them left it.
     int indexed = 0;
     // Likewise the filter flags are worked out once, after every migration
-    // has changed the text they read, with this readstr's rules.
+    // has changed the text they read, with this readstr's rules. Both are
+    // only recorded here, with the schema version, and done by
+    // updateLibrary().
     int refiltered = 0;
     for (int version = current; version < migrations.size(); ++version) {
         for (const QString &statement : migrations.at(version)) {
@@ -1075,10 +1104,10 @@ bool Store::migrate() {
         // that read differently once the rules ignored soft hyphens, and
         // then every invisible character. Neither does now: migration 18,
         // which always follows both in this transaction, before user_version
-        // is written, reads every article with the rules as they match now,
-        // invisible characters and all, whenever 16 or 17 would have read
-        // any, so a library that ran them all would read its articles two or
-        // three times for the flags of one pass.
+        // is written, has every article read with the rules as they match
+        // now, invisible characters and all, whenever 16 or 17 would have
+        // read any, so a library that ran them all would read its articles
+        // two or three times for the flags of one pass.
         static_assert(filterSoftHyphenVersion < filterNormalizedVersion
                           && filterInvisibleVersion < filterNormalizedVersion,
                       "migration 18 refilters what migrations 16 and 17 did");
@@ -1087,15 +1116,33 @@ bool Store::migrate() {
         if (!indexed && reindexesSearch(version + 1))
             indexed = version + 1;
     }
-    if (refiltered && !refilterEveryItem()) {
-        const QString message = m_error;
-        rollback();
-        return fail(QStringLiteral("migration %1 failed: %2").arg(refiltered).arg(message));
-    }
-    if (indexed && !backfillSearchIndex()) {
-        const QString message = m_error;
-        rollback();
-        return fail(QStringLiteral("migration %1 failed: %2").arg(indexed).arg(message));
+    // Recorded in the transaction that writes user_version, so the library
+    // is never at this version without the work it is owed. Work still left
+    // from an earlier migration starts again from the first article, as this
+    // readstr reads each one differently; the two kinds of work add up, as
+    // one pass over the articles does both. An empty library is owed none.
+    if (refiltered || indexed) {
+        const auto failed = [&](const QSqlError &error) {
+            const QString message = error.text();
+            rollback();
+            return fail(QStringLiteral("migration %1 failed: %2").arg(refiltered ? refiltered : indexed).arg(message));
+        };
+        if (!query.exec(QStringLiteral("SELECT MAX(id) FROM items")) || !query.next())
+            return failed(query.lastError());
+        const QVariant newest = query.value(0);
+        query.finish();
+        if (!newest.isNull()) {
+            query.prepare(QStringLiteral(
+                "INSERT INTO library_update (id, refilter, reindex, after, last_item) VALUES (1, ?, ?, 0, ?)"
+                " ON CONFLICT(id) DO UPDATE SET refilter = MAX(refilter, excluded.refilter),"
+                " reindex = MAX(reindex, excluded.reindex), after = 0,"
+                " last_item = MAX(last_item, excluded.last_item)"));
+            query.addBindValue(refiltered ? 1 : 0);
+            query.addBindValue(indexed ? 1 : 0);
+            query.addBindValue(newest);
+            if (!query.exec())
+                return failed(query.lastError());
+        }
     }
     if (!query.exec(QStringLiteral("PRAGMA user_version = %1").arg(migrations.size()))) {
         rollback();
@@ -1111,38 +1158,27 @@ bool Store::prepareIndex(StoreQuery &insert) {
            || fail(insert.lastError().text());
 }
 
-bool Store::indexItem(StoreQuery &insert, qint64 id, const QString &title, const QString &author,
-                      const QString &body) {
-    // U+FFFE parts words here as FeedParser::cleanText() parts them in every
-    // search, for text that never went through it (an article's content, or
-    // a row stored before cleanText() did so). The tokenizer parts them there
-    // as well, as SQLite's UTF-8 reader turns U+FFFE into U+FFFD, a separator
-    // (isWordCharacter()), but the index does not rest on that reading.
-    // Every column is indexed in its matchingForm(), as matchExpression()
-    // reads the query, so invisible characters go and "proﬁt" is "profit".
-    const auto words = [](const QString &text) {
-        return matchingForm(text).replace(QChar::ByteOrderSwapped, QLatin1Char(' '));
-    };
-    insert.addBindValue(id);
-    insert.addBindValue(words(title));
-    insert.addBindValue(words(author));
-    insert.addBindValue(words(body));
-    return insert.exec() || fail(insert.lastError().text());
+namespace {
+// What the index holds for `text`, a title, author, or searchBody().
+// U+FFFE parts words here as FeedParser::cleanText() parts them in every
+// search, for text that never went through it (an article's content, or a
+// row stored before cleanText() did so). The tokenizer parts them there as
+// well, as SQLite's UTF-8 reader turns U+FFFE into U+FFFD, a separator
+// (isWordCharacter()), but the index does not rest on that reading. Every
+// column is indexed in its matchingForm(), as matchExpression() reads the
+// query, so invisible characters go and "proﬁt" is "profit".
+QString indexedWords(const QString &text) {
+    return matchingForm(text).replace(QChar::ByteOrderSwapped, QLatin1Char(' '));
+}
 }
 
-bool Store::backfillSearchIndex() {
-    StoreQuery items(m_db), insert(m_db);
-    items.setForwardOnly(true);
-    if (!prepareIndex(insert))
-        return false;
-    if (!items.exec(QStringLiteral("SELECT id, title, author, summary, content, address, url FROM items")))
-        return fail(items.lastError().text());
-    while (items.next())
-        if (!indexItem(insert, items.value(0).toLongLong(), items.value(1).toString(), items.value(2).toString(),
-                       searchBody(items.value(3).toString(), items.value(4).toString(), items.value(5).toString(),
-                                  items.value(6).toString())))
-            return false;
-    return !items.lastError().isValid() || fail(items.lastError().text());
+bool Store::indexItem(StoreQuery &insert, qint64 id, const QString &title, const QString &author,
+                      const QString &body) {
+    insert.addBindValue(id);
+    insert.addBindValue(indexedWords(title));
+    insert.addBindValue(indexedWords(author));
+    insert.addBindValue(indexedWords(body));
+    return insert.exec() || fail(insert.lastError().text());
 }
 
 bool Store::decodeStoredLatin1Entities() {
@@ -1172,8 +1208,9 @@ bool Store::decodeStoredLatin1Entities() {
     //
     // One pass over the articles, reading only those with an '&' in one of
     // the three columns, and the feeds likewise, in the migration's
-    // transaction. migrate() then indexes every article again, which costs
-    // what migration 14's re-index did.
+    // transaction, as it changes the keys saveItems() looks articles up by
+    // and the text everything else reads. Every article is then indexed
+    // again, after the library opens (updateLibrary()).
     const KeywordFilter::Rules *rules = compiledFilterRules();
     if (!rules)
         return false;
@@ -1360,8 +1397,11 @@ bool Store::redecodeWindows1252Summaries() {
     // Nostr articles are left out, as in decodeStoredLatin1Entities(): their
     // summaries are their own, or made by Qt's Markdown reader, which read
     // these references as Windows-1252 already. The filter flags and the
-    // index are worked out again after this, for every article, by
-    // migrate().
+    // index are worked out again after this, for every article, once the
+    // library opens (updateLibrary()). It runs in the migration's
+    // transaction, as what the reader shows and that work reads are the
+    // summaries it makes, and it costs little: only an article whose content
+    // holds one of those references has its summary made again.
     StoreQuery read(m_db);
     read.setForwardOnly(true);
     if (!read.exec(QStringLiteral("SELECT i.id, i.summary, i.content FROM items i JOIN feeds f ON f.id = i.feed_id"
@@ -1386,78 +1426,6 @@ bool Store::redecodeWindows1252Summaries() {
         return fail(update.lastError().text());
     for (const auto &[id, summary] : std::as_const(changes)) {
         update.addBindValue(summary);
-        update.addBindValue(id);
-        if (!update.exec())
-            return fail(update.lastError().text());
-    }
-    return true;
-}
-
-bool Store::refilterEveryItem() {
-    // A readstr older than migration 18 matched the filter rules against
-    // text as the feed wrote it, so a rule hiding "crypto" let "cryp&shy;to",
-    // "cry&#8203;pto", and "ｃｒｙｐｔｏ" through, and one hiding "profit" let
-    // "proﬁt" through; one older than 17 or 16 read the invisible characters
-    // or soft hyphens too. Its stored flags say so. They are worked out
-    // again here, in the migration's transaction, so a library migrated by a
-    // headless refresh lists what the window would with no window started.
-    // filter_state.applied is left as it is: the rules are the same, and the
-    // flags this writes are the ones a pass for them would. Changing
-    // KeywordFilter::flagsKey() instead would make the window go over every
-    // article once, and a headless command never.
-    //
-    // Every article is read, rather than only those that hold a character
-    // the rules now read differently: there are far more of those, and more
-    // ways for content to write each as an entity, than a test in SQL keeps
-    // right, and this runs once. The filterBody() of each, which runs it
-    // through the sanitizer when a rule reads the text, is what a pass costs
-    // per article. Like that pass, this writes only the flags and never the
-    // read state: a mark-read rule marks an article read only as it arrives.
-    const auto rules = filterRules();
-    if (!rules)
-        return false;
-    const KeywordFilter::Rules compiled(*rules);
-    // With no rule to apply now, an older readstr applied none either, and
-    // the flags are as a pass leaves them, unless a rule it did apply is now
-    // skipped: a word or phrase of invisible characters only, or of symbols
-    // read as spaces only, which is no text to look for now
-    // (KeywordFilter::matchingPattern()). matchingForm() changes each of
-    // those, so any word or phrase it changes is taken for one here, which
-    // at worst reads every article once for no change. Every article is
-    // then read below, and the flags that rule set are cleared, as no rule
-    // matches. A regular expression is compiled as written, now as before,
-    // so one an older readstr applied is among `compiled` still.
-    const bool changedRule = std::any_of(rules->begin(), rules->end(), [](const KeywordFilter::Rule &rule) {
-        return rule.enabled && rule.type != KeywordFilter::Type::Regex && matchingForm(rule.pattern) != rule.pattern;
-    });
-    if (compiled.isEmpty() && !changedRule)
-        return true;
-    StoreQuery read(m_db);
-    read.setForwardOnly(true);
-    if (!read.exec(QStringLiteral("SELECT id, filter_flags, title, author, summary, content, address, url FROM items")))
-        return fail(read.lastError().text());
-    QList<std::pair<qint64, int>> changes;
-    while (read.next()) {
-        const int flags = compiled
-                              .evaluateLazily(read.value(2).toString(),
-                                              [&read] {
-                                                  return filterBody(read.value(4).toString(),
-                                                                    read.value(5).toString(),
-                                                                    read.value(6).toString(),
-                                                                    read.value(7).toString());
-                                              },
-                                              read.value(3).toString())
-                              .flags();
-        if (flags != read.value(1).toInt())
-            changes.append({read.value(0).toLongLong(), flags});
-    }
-    if (read.lastError().isValid())
-        return fail(read.lastError().text());
-    read.finish();
-    StoreQuery update(m_db);
-    update.prepare(QStringLiteral("UPDATE items SET filter_flags = ? WHERE id = ?"));
-    for (const auto &[id, flags] : std::as_const(changes)) {
-        update.addBindValue(flags);
         update.addBindValue(id);
         if (!update.exec())
             return fail(update.lastError().text());
@@ -2921,6 +2889,29 @@ std::optional<LibraryCounts> Store::counts() {
                          query.value(3).toLongLong()};
 }
 
+std::optional<LibraryCounts> Store::filteredCounts() {
+    // DEFERRED, as the connection may be read-only: the snapshot starts at
+    // the first read and holds until COMMIT.
+    StoreQuery query(m_db);
+    if (!query.exec(QStringLiteral("BEGIN"))) {
+        fail(query.lastError().text());
+        return std::nullopt;
+    }
+    const std::optional<LibraryUpdate> update = libraryUpdate();
+    std::optional<LibraryCounts> found;
+    if (update && update->refilter)
+        fail(QStringLiteral("the library is still being updated after an upgrade; Readstr does that while it is open"));
+    else if (update)
+        found = counts();
+    if (!found) {
+        rollback();
+        return std::nullopt;
+    }
+    if (!commit())
+        return std::nullopt;
+    return found;
+}
+
 int Store::markRead(const ArticleFilter &filter, qint64 upToId, QList<ReadChange> *changes, qsizetype maxChanges,
                     bool *overflow) {
     if (overflow)
@@ -4180,6 +4171,11 @@ namespace {
 // longer than one batch takes.
 constexpr int refilterBatch = 500;
 
+// The bytes of stored text past which Store::updateLibrary() ends a batch
+// before refilterBatch articles, as it holds a batch's text, and the words
+// made from it, until the batch is written.
+constexpr qsizetype libraryUpdateBytes = 32 * 1024 * 1024;
+
 // The columns searchBody() reads besides the title and author, or NULLs in
 // their place when no rule reads the text, so the query keeps its shape.
 QString contentColumns(bool needed) {
@@ -4372,6 +4368,287 @@ bool Store::applyFilterRules(const std::function<bool()> &superseded, bool *ran)
         if (*now != *saves)
             return true;
     }
+}
+
+std::optional<LibraryUpdate> Store::libraryUpdate() {
+    // Both counts from one statement, so one snapshot; an article deleted
+    // since the migration counts in neither.
+    StoreQuery query(m_db);
+    if (!query.exec(QStringLiteral("SELECT refilter, reindex, (SELECT COUNT(*) FROM items WHERE id <= u.after),"
+                                   " (SELECT COUNT(*) FROM items WHERE id <= u.last_item)"
+                                   " FROM library_update u WHERE id = 1"))) {
+        fail(query.lastError().text());
+        return std::nullopt;
+    }
+    LibraryUpdate update;
+    if (query.next())
+        update = {query.value(0).toBool(), query.value(1).toBool(), query.value(2).toLongLong(),
+                  query.value(3).toLongLong()};
+    if (query.lastError().isValid()) {
+        fail(query.lastError().text());
+        return std::nullopt;
+    }
+    return update;
+}
+
+bool Store::updateLibrary(const std::function<bool()> &stopped, int batches, LibraryUpdate *progress) {
+    // What a reader sees while work is left: each article the pass has not
+    // reached yet as the readstr before the migration left it. Its flags
+    // are those that readstr's reading of the rules gave it, so the lists
+    // and the unread counts may still show, hide, or highlight it by them
+    // until the pass gets to it; `readstr count`, which only reads, fails
+    // until then instead (filteredCounts()).
+    // Nothing that cannot be undone acts on those flags: a mark-read rule
+    // marks an article read only as it arrives (saveItems()), reading its
+    // text with this readstr's rules, and markReadByFilter() reads the text
+    // too, never the flags. Its words are in the index as that readstr
+    // indexed them, or not at all in a library from before search, so a
+    // search may miss it. The window says so for as long as work is left
+    // (Backend), and the headless commands finish the work before they do
+    // anything else (cli.cpp), as nothing they print can say it.
+    //
+    // Every article is read, rather than only those that hold a character
+    // the rules or the index now read differently: there are far more of
+    // those, and more ways for content to write each as an entity, than a
+    // test in SQL keeps right, and this runs once. The searchBody() of each,
+    // which runs it through the sanitizer, is what it costs per article,
+    // made once for both the index and the rules. Like applyFilterRules(),
+    // this writes only the flags and never the read state.
+    // filter_state.applied is left as it is: the rules are the same, and
+    // the flags this writes are the ones a pass for them would.
+    const auto stop = [&stopped] { return stopped && stopped(); };
+    struct Place {
+        bool refilter = false;
+        bool reindex = false;
+        qint64 after = 0;
+        qint64 last = 0;
+        bool operator==(const Place &other) const {
+            return refilter == other.refilter && reindex == other.reindex && after == other.after
+                   && last == other.last;
+        }
+    };
+    // Where the work is, or null when none is left; false on failure.
+    const auto readPlace = [this](std::optional<Place> *place) {
+        StoreQuery query(m_db);
+        if (!query.exec(QStringLiteral("SELECT refilter, reindex, after, last_item FROM library_update WHERE id = 1")))
+            return fail(query.lastError().text());
+        *place = std::nullopt;
+        if (query.next())
+            *place = Place{query.value(0).toBool(), query.value(1).toBool(), query.value(2).toLongLong(),
+                           query.value(3).toLongLong()};
+        return !query.lastError().isValid() || fail(query.lastError().text());
+    };
+    const auto readSaves = [this](qint64 *saves) {
+        StoreQuery query(m_db);
+        if (!query.exec(QStringLiteral("SELECT saves FROM filter_state WHERE id = 1")) || !query.next())
+            return fail(query.lastError().isValid() ? query.lastError().text() : QStringLiteral("no filter state"));
+        *saves = query.value(0).toLongLong();
+        return true;
+    };
+    qsizetype batchBytes = libraryUpdateBytes;
+#ifdef READSTR_TESTS
+    if (libraryUpdateBytesForTests > 0)
+        batchBytes = libraryUpdateBytesForTests;
+#endif
+    StoreQuery read(m_db);
+    read.setForwardOnly(true);
+    // The text as stored too, as bytes: text that is not valid UTF-8 (a
+    // lone surrogate an older readstr stored, say) reads as U+FFFD, and so
+    // never compares equal to itself bound back as read.
+    if (!read.prepare(QStringLiteral("SELECT id, title, author, summary, content, address, url,"
+                                     " CAST(title AS BLOB), CAST(author AS BLOB), CAST(summary AS BLOB),"
+                                     " CAST(content AS BLOB), CAST(address AS BLOB), CAST(url AS BLOB) FROM items"
+                                     " WHERE id > ? AND id <= ? ORDER BY id LIMIT ?")))
+        return fail(read.lastError().text());
+    struct Row {
+        qint64 id = 0;
+        // The bytes the flags and the words were worked out from, as
+        // stored, in the order the check below compares them, NULL as NULL.
+        QVariantList text;
+        int flags = 0;
+        QString title, author, body;
+    };
+    for (int batch = 0; batches <= 0 || batch < batches; ++batch) {
+        if (stop())
+            break;
+        // Where the work is, the rules, and how often they were saved, all
+        // from one snapshot of the library.
+        std::optional<Place> place;
+        QStringList source;
+        qint64 saves = 0;
+        {
+            StoreQuery query(m_db);
+            if (!query.exec(QStringLiteral("BEGIN")))
+                return fail(query.lastError().text());
+            bool ok = readPlace(&place);
+            if (ok && place)
+                source = filterSource(&ok);
+            if (ok && place)
+                ok = readSaves(&saves);
+            if (!ok) {
+                rollback();
+                return false;
+            }
+            if (!commit())
+                return false;
+        }
+        if (!place)
+            break;
+        const QList<KeywordFilter::Rule> rules = parseFilterRules(source, nullptr);
+        const KeywordFilter::Rules compiled(rules);
+        // Every article is filtered again even with no rule to apply now, so
+        // flags an older readstr set that no rule sets now are cleared: by a
+        // rule since removed, when the pass that would have cleared them was
+        // stopped first, or by one now skipped, a word or phrase of invisible
+        // characters only, say (KeywordFilter::matchingPattern()). Only flags
+        // that change are written.
+        const bool refilter = place->refilter;
+        // Read and worked out with no transaction open, so other
+        // connections write meanwhile. A batch holds what it read until it
+        // is written, so it ends early past libraryUpdateBytes of stored
+        // text, at one article at least, rather than hold refilterBatch
+        // articles near their size limit at once.
+        QList<Row> rows;
+        qsizetype bytes = 0;
+        read.addBindValue(place->after);
+        read.addBindValue(place->last);
+        read.addBindValue(refilterBatch);
+        if (!read.exec())
+            return fail(read.lastError().text());
+        while (bytes < batchBytes && read.next()) {
+            Row row;
+            row.id = read.value(0).toLongLong();
+            for (int column = 7; column <= 12; ++column) {
+                const QVariant value = read.value(column);
+                QByteArray stored = value.toByteArray();
+                bytes += stored.size();
+                // Bound as a blob of no bytes, not as NULL, when it is one.
+                if (!value.isNull() && stored.isNull())
+                    stored = QByteArray("");
+                row.text << (value.isNull() ? QVariant() : QVariant(stored));
+            }
+            const QString title = read.value(1).toString(), author = read.value(2).toString(),
+                          summary = read.value(3).toString(), content = read.value(4).toString(),
+                          address = read.value(5).toString(), url = read.value(6).toString();
+            if (place->reindex) {
+                row.title = indexedWords(title);
+                row.author = indexedWords(author);
+                row.body = searchBody(summary, content, address, url);
+            }
+            // filterBody() is searchBody() but for a Nostr article.
+            const auto body = [&] {
+                return place->reindex && address.isEmpty() ? row.body : filterBody(summary, content, address, url);
+            };
+            if (refilter && !compiled.isEmpty())
+                row.flags = compiled.evaluateLazily(title, body, author).flags();
+            if (place->reindex)
+                row.body = indexedWords(row.body);
+            rows << std::move(row);
+        }
+        if (read.lastError().isValid())
+            return fail(read.lastError().text());
+        read.finish();
+        // Only a read that ran out of articles is the last; one ended by
+        // the bytes goes on after the last article it holds.
+        const bool done = bytes < batchBytes && rows.size() < refilterBatch;
+        if (stop())
+            break;
+#ifdef READSTR_TESTS
+        if (filterWriteHook)
+            filterWriteHook();
+#endif
+        // As in applyFilterRules(), a writer that keeps the lock nearly all
+        // the time is waited for a few times in turn.
+        bool began = false;
+        for (int attempt = 0; attempt < 3 && !began; ++attempt)
+            began = begin();
+        if (!began)
+            return false;
+        bool moved = false;
+        const bool written = [&] {
+            // Another connection did this batch meanwhile, or a migration
+            // there started the work again; or the rules were saved, even
+            // the same ones again. The batch is read again from where the
+            // work is now.
+            std::optional<Place> now;
+            if (!readPlace(&now))
+                return false;
+            qint64 savesNow = saves;
+            if (refilter && !readSaves(&savesNow))
+                return false;
+            moved = !now || !(*now == *place) || savesNow != saves;
+            if (moved)
+                return true;
+            StoreQuery check(m_db), update(m_db), index(m_db);
+            // An item whose text changed since it was read was saved since,
+            // flags and words, with this readstr's code, and one that is
+            // gone must not be indexed again. The text is compared as
+            // stored, NULL as empty but for the address, as textUnchanged()
+            // compares it.
+            if (!check.prepare(QStringLiteral("SELECT filter_flags FROM items WHERE id = ?"
+                                              " AND COALESCE(CAST(title AS BLOB), x'') = COALESCE(?, x'')"
+                                              " AND COALESCE(CAST(author AS BLOB), x'') = COALESCE(?, x'')"
+                                              " AND COALESCE(CAST(summary AS BLOB), x'') = COALESCE(?, x'')"
+                                              " AND COALESCE(CAST(content AS BLOB), x'') = COALESCE(?, x'')"
+                                              " AND CAST(address AS BLOB) IS ?"
+                                              " AND COALESCE(CAST(url AS BLOB), x'') = COALESCE(?, x'')"))
+                || !update.prepare(QStringLiteral("UPDATE items SET filter_flags = ? WHERE id = ?")))
+                return fail(check.lastError().isValid() ? check.lastError().text() : update.lastError().text());
+            if (place->reindex && !prepareIndex(index))
+                return false;
+            for (const Row &row : std::as_const(rows)) {
+                check.addBindValue(row.id);
+                for (const QVariant &value : row.text)
+                    check.addBindValue(value);
+                if (!check.exec())
+                    return fail(check.lastError().text());
+                if (!check.next())
+                    continue;
+                const int stored = check.value(0).toInt();
+                check.finish();
+                if (refilter && row.flags != stored) {
+                    update.addBindValue(row.flags);
+                    update.addBindValue(row.id);
+                    if (!update.exec())
+                        return fail(update.lastError().text());
+                }
+                if (place->reindex) {
+                    index.addBindValue(row.id);
+                    index.addBindValue(row.title);
+                    index.addBindValue(row.author);
+                    index.addBindValue(row.body);
+                    if (!index.exec())
+                        return fail(index.lastError().text());
+                }
+            }
+            StoreQuery advance(m_db);
+            if (done) {
+                if (!advance.exec(QStringLiteral("DELETE FROM library_update WHERE id = 1")))
+                    return fail(advance.lastError().text());
+                return true;
+            }
+            advance.prepare(QStringLiteral("UPDATE library_update SET after = ? WHERE id = 1"));
+            advance.addBindValue(rows.last().id);
+            return advance.exec() || fail(advance.lastError().text());
+        }();
+        if (!written || moved) {
+            rollback();
+            if (!written)
+                return false;
+            continue;
+        }
+        if (!commit())
+            return false;
+        if (done)
+            break;
+    }
+    if (progress) {
+        const std::optional<LibraryUpdate> left = libraryUpdate();
+        if (!left)
+            return false;
+        *progress = *left;
+    }
+    return true;
 }
 
 bool Store::setFilterRules(const QList<KeywordFilter::Rule> &rules, const std::function<bool()> &superseded,

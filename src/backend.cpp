@@ -207,6 +207,18 @@ Backend::Backend(FilePicker *picker, QObject *parent)
                 if (!result.error.isEmpty())
                     setStatus(tr("Cannot apply the filter rules: %1").arg(result.error), true);
             });
+    // Does what a migration left to do over the articles, this session's or
+    // one an earlier session closed before it was done.
+    if (m_storeOpen) {
+        const std::optional<LibraryUpdate> left = m_store.libraryUpdate();
+        if (!left) {
+            setStatus(tr("Cannot update the library: %1").arg(m_store.lastError()), true);
+        } else if (left->pending()) {
+            m_libraryUpdate = *left;
+            showLibraryUpdate(false);
+            updateLibrary();
+        }
+    }
 }
 
 Backend::~Backend() {
@@ -293,6 +305,70 @@ Backend::WriteResult Backend::runWrite(UserWrite &write, Store &store) {
     }
     write.state = result.changed < 0 ? UserWrite::Failed : UserWrite::Saved;
     return result;
+}
+
+namespace {
+struct LibraryUpdateResult {
+    LibraryUpdate left;
+    QString error;
+};
+}
+
+void Backend::updateLibrary() {
+    onWorker<LibraryUpdateResult>(
+        [quitting = m_quitting](Store &store) {
+            LibraryUpdateResult result;
+            if (!store.updateLibrary([quitting] { return quitting->load(); }, 1, &result.left))
+                result.error = store.lastError();
+            return result;
+        },
+        [this](const LibraryUpdateResult &result) {
+            if (m_closing)
+                return;
+            if (result.error.isEmpty() && result.left.pending()) {
+                m_libraryUpdate = result.left;
+                showLibraryUpdate(searching());
+                updateLibrary();
+                return;
+            }
+            // The lists show the flags every batch wrote, and a search
+            // finds every article, once the work is done; what a failure
+            // left is done by the next session.
+            m_libraryUpdate.reset();
+            // A sync that changes nothing puts back what the window said
+            // before it (m_refreshStatus), which must not be this message
+            // once it is obsolete.
+            if (m_refreshStatus && !m_libraryStatus.isEmpty() && m_refreshStatus->first == m_libraryStatus)
+                m_refreshStatus = {QString(), false};
+            if (m_status == std::exchange(m_libraryStatus, {}))
+                setStatus({});
+            // `readstr count` failed while the flags were owed, and the bar
+            // widget keeps what it last read until it asks again, so the
+            // count is announced once more even when it is unchanged.
+            if (result.error.isEmpty())
+                m_unread = -1;
+            reloadLibrary();
+            if (!result.error.isEmpty())
+                setStatus(tr("Cannot update the library: %1").arg(result.error), true);
+        });
+}
+
+void Backend::showLibraryUpdate(bool forSearch) {
+    if (!m_libraryUpdate)
+        return;
+    const QString message =
+        m_libraryUpdate->reindex
+            ? tr("Updating the library, so a search may miss some articles: %L1 of %L2")
+                  .arg(m_libraryUpdate->done)
+                  .arg(m_libraryUpdate->total)
+            : tr("Updating the library: %L1 of %L2 articles").arg(m_libraryUpdate->done).arg(m_libraryUpdate->total);
+    if (m_status.isEmpty() || m_status == m_libraryStatus
+        || (forSearch && m_libraryUpdate->reindex && !m_statusError)) {
+        if (m_refreshStatus && !m_libraryStatus.isEmpty() && m_refreshStatus->first == m_libraryStatus)
+            m_refreshStatus->first = message;
+        m_libraryStatus = message;
+        setStatus(message);
+    }
 }
 
 void Backend::setStatus(const QString &message, bool error) {
@@ -409,6 +485,7 @@ void Backend::setSearchQuery(const QString &query) {
     // A space typed after a word, or a stray quote, searches for the same.
     if (Store::matchExpression(query) != before)
         loadArticles();
+    showLibraryUpdate(searching());
 }
 
 void Backend::reloadLibrary() {

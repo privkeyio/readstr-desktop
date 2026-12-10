@@ -559,7 +559,9 @@ signals:
     void undoChanged();
     void viewsChanged();
     // The library's unread count, as All articles shows it, is now `unread`;
-    // main() tells the Omarchy bar widget, so it need not wait to poll.
+    // main() tells the Omarchy bar widget, so it need not wait to poll. Sent
+    // again, unchanged, when the work a migration left is done, as the
+    // widget could not read the count until then.
     void unreadChanged(int unread);
     // The write of a saveView() that returned true is done: `ok` when it
     // was saved, or else `problem` says why not.
@@ -716,6 +718,14 @@ private:
     // undo() can undo.
     void changeFilterRules(const QList<KeywordFilter::Rule> &before, std::function<QString()> label);
     void reloadLibrary();
+    // Does one batch of what a migration left to do over the articles on
+    // the worker, then queues the next, so the user's writes queued
+    // meanwhile wait for one batch at most; stops when the window closes.
+    void updateLibrary();
+    // Says how far updateLibrary() is, unless the status line says
+    // something else, or `forSearch` while the index is not done, as a
+    // search may miss articles until then, unless what it says is an error.
+    void showLibraryUpdate(bool forSearch);
     void reloadCounts();
     void setUnread(int unread);
     // Reads the saved views again; true when they changed. Editing views
@@ -902,7 +912,8 @@ private:
     // selected view of tags whose feeds change lists theirs.
     QHash<qint64, QStringList> m_feedTags;
     int m_feedCount = 0;
-    // The unread count last announced by unreadChanged(), -1 before the first.
+    // The unread count last announced by unreadChanged(), -1 before the first or
+    // when the next must be announced even if unchanged.
     int m_unread = -1;
     int m_sourceIndex = 0;
     // Counts the sources selected (selectSource()), so a rename that ends
@@ -1066,6 +1077,10 @@ private:
     std::shared_ptr<std::atomic<bool>> m_quitting = std::make_shared<std::atomic<bool>>(false);
 
     QString m_status;
+    // What updateLibrary() has left, while it has some, and the status it
+    // showed last.
+    std::optional<LibraryUpdate> m_libraryUpdate;
+    QString m_libraryStatus;
     bool m_statusError = false;
 
     // The actions undo() undoes, newest last, at most maxUndo, and those it

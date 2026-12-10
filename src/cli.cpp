@@ -107,10 +107,20 @@ bool parseId(const QString &command, const QString &text, qint64 &id, QTextStrea
     return false;
 }
 
+// Opens the library and finishes what a migration left to do over its
+// articles (Store::updateLibrary()) first, as nothing a command prints can
+// say that a search, a list, or a count is still missing some of it. It
+// is done batch by batch, each in a short transaction, so a window open
+// meanwhile still writes, and a command cut short leaves the rest for
+// whichever readstr opens the library next.
 bool openStore(const QString &command, Store &store, QTextStream &err) {
-    if (store.open())
+    if (!store.open()) {
+        err << "readstr " << command << ": " << store.lastError() << "\n";
+        return false;
+    }
+    if (store.updateLibrary())
         return true;
-    err << "readstr " << command << ": " << store.lastError() << "\n";
+    err << "readstr " << command << ": cannot update the library: " << store.lastError() << "\n";
     return false;
 }
 
@@ -678,7 +688,8 @@ int version(const QString &command, const QStringList &arguments, QTextStream &o
 // bar widget runs this every minute, unattended, so it opens the library
 // read-only and fetches nothing: no library yet counts 0 and creates none,
 // and one of another schema fails until the window has migrated it, rather
-// than being migrated under a window that may still be the older readstr.
+// than being migrated under a window that may still be the older readstr,
+// as does one whose articles a migration left owed their filter flags.
 int count(const QString &command, const QStringList &arguments, QTextStream &out, QTextStream &err) {
     Options options;
     if (!parseOptions(command, arguments, {"--json"}, {}, options, err))
@@ -694,7 +705,7 @@ int count(const QString &command, const QStringList &arguments, QTextStream &out
     case Store::ReadOnly::Failed:
         return fail(command, store.lastError(), err);
     case Store::ReadOnly::Opened:
-        counts = store.counts();
+        counts = store.filteredCounts();
         break;
     }
     if (!counts)

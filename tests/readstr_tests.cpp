@@ -982,12 +982,12 @@ private slots:
         {
             Store store;
             QVERIFY2(store.open(path), qPrintable(store.lastError()));
-            QCOMPARE(store.schemaVersion(), 20);
+            QCOMPARE(store.schemaVersion(), 21);
             QVERIFY(store.addFeed("https://a.example.com/feed", "A"));
         }
         Store again;
         QVERIFY2(again.open(path), qPrintable(again.lastError()));
-        QCOMPARE(again.schemaVersion(), 20);
+        QCOMPARE(again.schemaVersion(), 21);
         QCOMPARE(again.feeds().size(), 1);
 
         QSqlDatabase raw = QSqlDatabase::addDatabase("QSQLITE", "raw");
@@ -1091,7 +1091,8 @@ private slots:
         }
         Store store;
         QVERIFY2(store.open(path), qPrintable(store.lastError()));
-        QCOMPARE(store.schemaVersion(), 20);
+        QCOMPARE(store.schemaVersion(), 21);
+        QVERIFY2(store.updateLibrary(), qPrintable(store.lastError()));
         QCOMPARE(searchTitles(store, "engine"), QStringList{"Kept title"});
         QCOMPARE(searchTitles(store, "lovelace"), QStringList{"Kept title"});
         QCOMPARE(searchTitles(store, "summary"), QStringList{"Kept title"});
@@ -1137,7 +1138,8 @@ private slots:
 
         Store store;
         QVERIFY2(store.open(path), qPrintable(store.lastError()));
-        QCOMPARE(store.schemaVersion(), 20);
+        QCOMPARE(store.schemaVersion(), 21);
+        QVERIFY2(store.updateLibrary(), qPrintable(store.lastError()));
         QCOMPARE(searchTitles(store, "cooperate"), QStringList{title});
         QCOMPARE(searchTitles(store, "café"), QStringList{title});
         QVERIFY(searchTitles(store, "operate").isEmpty());
@@ -1183,7 +1185,8 @@ private slots:
 
         Store store;
         QVERIFY2(store.open(path), qPrintable(store.lastError()));
-        QCOMPARE(store.schemaVersion(), 20);
+        QCOMPARE(store.schemaVersion(), 21);
+        QVERIFY2(store.updateLibrary(), qPrintable(store.lastError()));
         const auto row = [&path](const char *guid, const QString &column) {
             QString value;
             {
@@ -1267,7 +1270,7 @@ private slots:
 
         Store store;
         QVERIFY2(store.open(path), qPrintable(store.lastError()));
-        QCOMPARE(store.schemaVersion(), 20);
+        QCOMPARE(store.schemaVersion(), 21);
         QCOMPARE(rawCount(path, QString("SELECT COUNT(*) FROM items WHERE guid = '%1' AND title = 'Crème'"
                                         " AND is_read = 1").arg(creme.guid)),
                  1);
@@ -1311,7 +1314,7 @@ private slots:
 
         Store store;
         QVERIFY2(store.open(path), qPrintable(store.lastError()));
-        QCOMPARE(store.schemaVersion(), 20);
+        QCOMPARE(store.schemaVersion(), 21);
         QCOMPARE(rawCount(path, QString("SELECT COUNT(*) FROM items WHERE guid = '%1' AND title = 'Café notes'")
                                     .arg(decoded)),
                  1);
@@ -1398,7 +1401,7 @@ private slots:
 
         Store store;
         QVERIFY2(store.open(path), qPrintable(store.lastError()));
-        QCOMPARE(store.schemaVersion(), 20);
+        QCOMPARE(store.schemaVersion(), 21);
         QCOMPARE(rawCount(path, "SELECT COUNT(*) FROM items WHERE title = 'éé'"), 2);
         QCOMPARE(rawCount(path, QString("SELECT COUNT(*) FROM items WHERE guid = '%1'").arg(decoded)), 1);
         QCOMPARE(rawCount(path, QString("SELECT COUNT(*) FROM items WHERE guid IN ('%1', '%2')").arg(first, second)),
@@ -1424,7 +1427,7 @@ private slots:
 
         Store store;
         QVERIFY2(store.open(path), qPrintable(store.lastError()));
-        QCOMPARE(store.schemaVersion(), 20);
+        QCOMPARE(store.schemaVersion(), 21);
         QCOMPARE(rawCount(path, QString("SELECT COUNT(*) FROM feeds WHERE title = '%1' AND url = '%1'"
                                         " AND description = 'Café'")
                                     .arg(url)),
@@ -1465,7 +1468,7 @@ private slots:
 
         Store store;
         QVERIFY2(store.open(path), qPrintable(store.lastError()));
-        QCOMPARE(store.schemaVersion(), 20);
+        QCOMPARE(store.schemaVersion(), 21);
         QCOMPARE(store.articles({}).size(), 1);
         QCOMPARE(store.articles({}).first().title, QString("Tea notes"));
         const auto counts = store.counts();
@@ -1531,7 +1534,8 @@ private slots:
 
             Store store;
             QVERIFY2(store.open(path), qPrintable(store.lastError()));
-            QCOMPARE(store.schemaVersion(), 20);
+            QCOMPARE(store.schemaVersion(), 21);
+            QVERIFY2(store.updateLibrary(), qPrintable(store.lastError()));
             const QString flags = "SELECT filter_flags FROM items WHERE guid = '%1'";
             QCOMPARE(rawCount(path, flags.arg("content")), 1);
             QCOMPARE(rawCount(path, flags.arg("author")), 4);
@@ -1577,7 +1581,8 @@ private slots:
 
             Store store;
             QVERIFY2(store.open(path), qPrintable(store.lastError()));
-            QCOMPARE(store.schemaVersion(), 20);
+            QCOMPARE(store.schemaVersion(), 21);
+            QVERIFY2(store.updateLibrary(), qPrintable(store.lastError()));
             QCOMPARE(rawCount(path, "SELECT filter_flags FROM items"), 0);
             QCOMPARE(store.articles({}).size(), 1);
             // A pass over the library agrees.
@@ -1630,7 +1635,8 @@ private slots:
 
         Store store;
         QVERIFY2(store.open(path), qPrintable(store.lastError()));
-        QCOMPARE(store.schemaVersion(), 20);
+        QCOMPARE(store.schemaVersion(), 21);
+        QVERIFY2(store.updateLibrary(), qPrintable(store.lastError()));
         const QStringList guids{"hex", "padded", "upper", "markdown", "title"};
         const auto flags = [&path, &guids] {
             QList<int> list;
@@ -1649,10 +1655,10 @@ private slots:
 
     // The flags a readstr older than migration 17 stored were worked out
     // with the other invisible characters still in the text, and its index
-    // parted words at them, so both are worked out again in the migrations,
-    // with no window started (migration 17 indexes, and 18 works out the
-    // flags): each field, each way of writing the character, and each
-    // action. The flags are the ones a pass over the library writes, and the
+    // parted words at them, so both are worked out again by the pass the
+    // migrations leave (updateLibrary()), with no window started (migration
+    // 17 has it index, and 18 work out the flags): each field, each way of
+    // writing the character, and each action. The flags are the ones a pass over the library writes, and the
     // read state is left as it was.
     void invisibleMigrationAppliesFilterRulesAgain()
     {
@@ -1701,7 +1707,8 @@ private slots:
 
         Store store;
         QVERIFY2(store.open(path), qPrintable(store.lastError()));
-        QCOMPARE(store.schemaVersion(), 20);
+        QCOMPARE(store.schemaVersion(), 21);
+        QVERIFY2(store.updateLibrary(), qPrintable(store.lastError()));
         const QStringList guids{"content", "hex", "title", "summary", "author", "highlight", "plain"};
         const auto flags = [&path, &guids] {
             QList<int> list;
@@ -1761,7 +1768,8 @@ private slots:
 
                 Store store;
                 QVERIFY2(store.open(path), qPrintable(store.lastError()));
-                QCOMPARE(store.schemaVersion(), 20);
+                QCOMPARE(store.schemaVersion(), 21);
+                QVERIFY2(store.updateLibrary(), qPrintable(store.lastError()));
                 QCOMPARE(rawCount(path, "SELECT filter_flags FROM items"), 0);
                 QCOMPARE(store.articles({}).size(), 1);
                 QCOMPARE(rawExec(path, "UPDATE filter_state SET applied = NULL"), QString());
@@ -1774,7 +1782,8 @@ private slots:
     }
 
     // A library with no rule, enabled or not, has its flags left as they
-    // are by migration 18, as no rule could have set one.
+    // are by migration 18; the pass it leaves owed clears them, as no rule
+    // sets one now.
     void invisibleMigrationLeavesALibraryWithoutRules()
     {
         QTemporaryDir dir;
@@ -1793,20 +1802,61 @@ private slots:
         QCOMPARE(rawExec(path, "PRAGMA user_version = 16"), QString());
         Store store;
         QVERIFY2(store.open(path), qPrintable(store.lastError()));
-        QCOMPARE(store.schemaVersion(), 20);
+        QCOMPARE(store.schemaVersion(), 21);
         QCOMPARE(rawCount(path, "SELECT filter_flags FROM items"), 2);
+        QVERIFY2(store.updateLibrary(), qPrintable(store.lastError()));
+        QCOMPARE(rawCount(path, "SELECT filter_flags FROM items"), 0);
     }
 
-    // Migration 18 failing to write the flags it worked out leaves the
-    // library as it was, at 16 with its flags, for the next open to migrate
-    // whole: migration 17, run in the same transaction, is undone with it.
-    // The trigger lets the first of the two writes through and refuses the
-    // second, so the first one's flag reading 0 again shows the rollback,
-    // whichever order the migration writes in. The index is rebuilt only
-    // after the flags, so this failure never reaches it;
-    // normalizedMigrationThatFailsToIndexLeavesTheLibraryAsItWas has the
-    // rebuild itself fail.
-    void invisibleMigrationThatFailsLeavesTheLibraryAsItWas()
+    // A rule an older readstr applied and the reader removed before the
+    // pass that would have cleared its flags ran (the window was closed
+    // first) leaves no rule and the article hidden: the work the migration
+    // left clears the flags, as no rule sets one now.
+    void libraryUpdateClearsWhatARemovedRuleSet()
+    {
+        QTemporaryDir dir;
+        const QString path = dir.path() + "/readstr.db";
+        const QString rulePattern = QString(QChar(0x200B)) + QString::fromUcs4(U"\U000E0041");
+        {
+            Store store;
+            QVERIFY2(store.open(path), qPrintable(store.lastError()));
+            QVERIFY(store.setFilterRules({filterRule(rulePattern, KeywordFilter::Target::Any)}));
+            const qint64 feed = store.addFeed("https://a.example.com/feed", "A");
+            ParsedItem item;
+            item.guid = "content";
+            item.title = "Notes" + rulePattern;
+            item.content = "<p>calm</p>";
+            QCOMPARE(store.saveItems(feed, {item}), 1);
+        }
+        QCOMPARE(rawExec(path, "UPDATE items SET filter_flags = 1"), QString());
+        QCOMPARE(rawExec(path, "PRAGMA user_version = 16"), QString());
+
+        Store store;
+        QVERIFY2(store.open(path), qPrintable(store.lastError()));
+        QCOMPARE(store.schemaVersion(), 21);
+        QCOMPARE(rawCount(path, "SELECT refilter FROM library_update"), 1);
+        // The window closes as the rule is removed, which stops the pass.
+        bool saved = false;
+        QVERIFY(store.setFilterRules({}, [] { return true; }, &saved));
+        QVERIFY(saved);
+        QCOMPARE(rawCount(path, "SELECT filter_flags FROM items"), 1);
+        QVERIFY2(store.updateLibrary(), qPrintable(store.lastError()));
+        QCOMPARE(rawCount(path, "SELECT count(*) FROM library_update"), 0);
+        QCOMPARE(rawCount(path, "SELECT filter_flags FROM items"), 0);
+        QCOMPARE(store.articles({}).size(), 1);
+    }
+
+    // The pass that follows migration 18 failing to write the flags it
+    // worked out leaves its batch as it was, flags and words, and the work
+    // where it was, for the next pass to do whole; the migration itself,
+    // which only recorded the work, stays done. The trigger lets the first
+    // of the two writes through and refuses the second, so the first one's
+    // flag reading 0 again shows the rollback, whichever order the pass
+    // writes in, and the first one's words, written beside its flags, are
+    // the old ones again too;
+    // libraryUpdateAfterNormalizedMigrationThatFailsToIndexLeavesItsBatchAsItWas
+    // has the index itself fail.
+    void libraryUpdateAfterInvisibleMigrationThatFailsLeavesItsBatchAsItWas()
     {
         QTemporaryDir dir;
         const QString path = dir.path() + "/readstr.db";
@@ -1836,10 +1886,13 @@ private slots:
                  QString());
         {
             Store store;
-            QVERIFY(!store.open(path));
-            QVERIFY2(store.lastError().contains("migration 18 failed"), qPrintable(store.lastError()));
+            QVERIFY2(store.open(path), qPrintable(store.lastError()));
+            QVERIFY(!store.updateLibrary());
+            QVERIFY2(store.lastError().contains("refused"), qPrintable(store.lastError()));
         }
-        QCOMPARE(rawCount(path, "PRAGMA user_version"), 16);
+        QCOMPARE(rawCount(path, "PRAGMA user_version"), 21);
+        QCOMPARE(rawCount(path, "SELECT count(*) FROM library_update WHERE refilter = 1 AND reindex = 1 AND after = 0"),
+                 1);
         QCOMPARE(rawCount(path, "SELECT count(*) FROM items WHERE filter_flags != 0"), 0);
         QCOMPARE(indexed(path, "pto"), 2);
         QCOMPARE(indexed(path, "crypto"), 0);
@@ -1847,19 +1900,22 @@ private slots:
         QCOMPARE(rawExec(path, "DROP TRIGGER refuse"), QString());
         Store store;
         QVERIFY2(store.open(path), qPrintable(store.lastError()));
-        QCOMPARE(store.schemaVersion(), 20);
+        QCOMPARE(store.schemaVersion(), 21);
+        QVERIFY2(store.updateLibrary(), qPrintable(store.lastError()));
+        QCOMPARE(rawCount(path, "SELECT count(*) FROM library_update"), 0);
         QCOMPARE(rawCount(path, "SELECT count(*) FROM items WHERE filter_flags = 1"), 2);
         QCOMPARE(indexed(path, "crypto"), 2);
     }
 
     // The flags a readstr older than migration 18 stored were worked out
     // against text as the feed wrote it, and its index held the words so, so
-    // both are worked out again in the migration, with no window started: an
-    // article that only a full-width word, a no-break space, a ligature, or
-    // a decomposed accent kept from a rule is hidden, in each field, written
-    // as the character or as an entity, and for each action. The flags are
-    // the ones a pass over the library writes, the read state is left as it
-    // was, and the stored text keeps the form the feed wrote.
+    // both are worked out again by the pass the migration leaves
+    // (updateLibrary()), with no window started: an article that only a
+    // full-width word, a no-break space, a ligature, or a decomposed accent
+    // kept from a rule is hidden, in each field, written as the character or
+    // as an entity, and for each action. The flags are the ones a pass over
+    // the library writes, the read state is left as it was, and the stored
+    // text keeps the form the feed wrote.
     void normalizedMigrationAppliesFilterRulesAgain()
     {
         const QString ligature = QString("Pro") + QChar(0xFB01) + "t";
@@ -1909,7 +1965,8 @@ private slots:
 
         Store store;
         QVERIFY2(store.open(path), qPrintable(store.lastError()));
-        QCOMPARE(store.schemaVersion(), 20);
+        QCOMPARE(store.schemaVersion(), 21);
+        QVERIFY2(store.updateLibrary(), qPrintable(store.lastError()));
         const QStringList guids{"fullwidth", "nbsp", "ligature", "decomposed", "author", "highlight", "plain"};
         const auto flags = [&path, &guids] {
             QList<int> list;
@@ -1933,11 +1990,11 @@ private slots:
         QCOMPARE(flags(), migrated);
     }
 
-    // Migration 18 failing to write the flags it worked out leaves the
-    // library as it was, at 17 with its flags, for the next open to migrate
-    // whole, as invisibleMigrationThatFailsLeavesTheLibraryAsItWas has it
-    // from 16. The index, rebuilt after the flags, is never reached.
-    void normalizedMigrationThatFailsLeavesTheLibraryAsItWas()
+    // The pass that follows migration 18 failing to write the flags it
+    // worked out leaves its batch as it was, and the work where it was, as
+    // libraryUpdateAfterInvisibleMigrationThatFailsLeavesItsBatchAsItWas has
+    // it from 16.
+    void libraryUpdateAfterNormalizedMigrationThatFailsLeavesItsBatchAsItWas()
     {
         QTemporaryDir dir;
         const QString path = dir.path() + "/readstr.db";
@@ -1968,28 +2025,31 @@ private slots:
                  QString());
         {
             Store store;
-            QVERIFY(!store.open(path));
-            QVERIFY2(store.lastError().contains("migration 18 failed"), qPrintable(store.lastError()));
+            QVERIFY2(store.open(path), qPrintable(store.lastError()));
+            QVERIFY(!store.updateLibrary());
+            QVERIFY2(store.lastError().contains("refused"), qPrintable(store.lastError()));
         }
-        QCOMPARE(rawCount(path, "PRAGMA user_version"), 17);
+        QCOMPARE(rawCount(path, "PRAGMA user_version"), 21);
+        QCOMPARE(rawCount(path, "SELECT count(*) FROM library_update WHERE after = 0"), 1);
         QCOMPARE(rawCount(path, "SELECT count(*) FROM items WHERE filter_flags != 0"), 0);
         QCOMPARE(indexed(path, "profit"), 0);
 
         QCOMPARE(rawExec(path, "DROP TRIGGER refuse"), QString());
         Store store;
         QVERIFY2(store.open(path), qPrintable(store.lastError()));
-        QCOMPARE(store.schemaVersion(), 20);
+        QCOMPARE(store.schemaVersion(), 21);
+        QVERIFY2(store.updateLibrary(), qPrintable(store.lastError()));
         QCOMPARE(rawCount(path, "SELECT count(*) FROM items WHERE filter_flags = 1"), 2);
         QCOMPARE(indexed(path, "profit"), 2);
     }
 
-    // The index rebuild that ends migration 18 failing after it has written
-    // one article's words leaves the library as it was too: the old words
-    // of both, the flags it wrote before, and the version at 17. A plain
-    // table stands in for the index, refusing the second article's title,
-    // as no trigger can be put on the index itself; with the index back,
-    // the next open migrates whole.
-    void normalizedMigrationThatFailsToIndexLeavesTheLibraryAsItWas()
+    // The pass that follows migration 18 failing to index the second
+    // article, after it wrote the first one's flags and words, leaves its
+    // batch as it was too: the old words of both, the old flags, and the
+    // work where it was. A plain table stands in for the index, refusing
+    // the second article's title, as no trigger can be put on the index
+    // itself; with the index back, the next pass does the work whole.
+    void libraryUpdateAfterNormalizedMigrationThatFailsToIndexLeavesItsBatchAsItWas()
     {
         QTemporaryDir dir;
         const QString path = dir.path() + "/readstr.db";
@@ -2018,11 +2078,12 @@ private slots:
         QCOMPARE(rawExec(path, "PRAGMA user_version = 17"), QString());
         {
             Store store;
-            QVERIFY(!store.open(path));
-            QVERIFY2(store.lastError().contains("migration 18 failed"), qPrintable(store.lastError()));
+            QVERIFY2(store.open(path), qPrintable(store.lastError()));
+            QVERIFY(!store.updateLibrary());
             QVERIFY2(store.lastError().contains("CHECK"), qPrintable(store.lastError()));
         }
-        QCOMPARE(rawCount(path, "PRAGMA user_version"), 17);
+        QCOMPARE(rawCount(path, "PRAGMA user_version"), 21);
+        QCOMPARE(rawCount(path, "SELECT count(*) FROM library_update WHERE after = 0"), 1);
         QCOMPARE(rawCount(path, "SELECT count(*) FROM items WHERE filter_flags != 0"), 0);
         QCOMPARE(rawCount(path, "SELECT count(*) FROM items_fts"), 2);
         QCOMPARE(rawCount(path, QString("SELECT count(*) FROM items_fts WHERE title = 'old' AND body = 'pro%1t'")
@@ -2038,11 +2099,529 @@ private slots:
             QCOMPARE(rawExec(path, statement), QString());
         Store store;
         QVERIFY2(store.open(path), qPrintable(store.lastError()));
-        QCOMPARE(store.schemaVersion(), 20);
+        QCOMPARE(store.schemaVersion(), 21);
+        QVERIFY2(store.updateLibrary(), qPrintable(store.lastError()));
         QCOMPARE(rawCount(path, "SELECT count(*) FROM items WHERE filter_flags = 1"), 2);
         QCOMPARE(indexed(path, "profit"), 2);
         QCOMPARE(indexed(path, "refused"), 1);
         QCOMPARE(rawExec(path, "INSERT INTO items_fts(items_fts, rank) VALUES('integrity-check', 0)"), QString());
+    }
+
+    // A library that migration 18 owes a pass over its articles opens with
+    // the work recorded and none of it done, rather than doing it in the
+    // migration's transaction, and a fresh library owes none. Until the pass
+    // reaches an article, the index holds its old words, which a search
+    // finds, and libraryUpdate() says how far the pass is. The pass goes
+    // batch by batch; cut short after one, it goes on in the next session
+    // from the article after the last it did. The library ends with the
+    // flags and the words a save gives each article now, as it did when the
+    // migration did the work, articles saved between two batches included,
+    // before the place the pass reached and after it.
+    void libraryUpdateFollowsTheMigrationInBatches()
+    {
+        QTemporaryDir dir;
+        const QString path = dir.path() + "/readstr.db", reference = dir.path() + "/reference.db";
+        constexpr int count = 1200;
+        const auto item = [](int i, const QString &content) {
+            ParsedItem item;
+            item.guid = QString::number(i);
+            item.title = QString("Article %1").arg(i);
+            item.content = content;
+            return item;
+        };
+        qint64 feed = 0;
+        {
+            Store store;
+            QVERIFY2(store.open(path), qPrintable(store.lastError()));
+            QCOMPARE(rawCount(path, "SELECT count(*) FROM library_update"), 0);
+            QVERIFY(!store.libraryUpdate()->pending());
+            QVERIFY(store.setFilterRules({filterRule("crypto", KeywordFilter::Target::Any)}));
+            feed = store.addFeed("https://a.example.com/feed", "A");
+            QList<ParsedItem> items;
+            for (int i = 1; i <= count; ++i)
+                items << item(i, i % 3 ? QString("<p>plain words %1</p>").arg(i)
+                                       : QString("<p>cry&#8203;pto %1</p>").arg(i));
+            QCOMPARE(store.saveItems(feed, items), count - count / 3);
+            QCOMPARE(rawCount(path, "SELECT MAX(id) FROM items"), count);
+        }
+        // The library as this readstr writes it, which the pass ends with.
+        QCOMPARE(rawExec(path, "PRAGMA wal_checkpoint(TRUNCATE)"), QString());
+        QVERIFY(QFile::copy(path, reference));
+        // As an older readstr left it: no rule matched, and the index holds
+        // other words.
+        QCOMPARE(rawExec(path, "UPDATE items SET filter_flags = 0"), QString());
+        QCOMPARE(rawExec(path, "INSERT OR REPLACE INTO items_fts (rowid, title, author, body)"
+                               " SELECT id, 'stale', '', '' FROM items"),
+                 QString());
+        QCOMPARE(rawExec(path, "PRAGMA user_version = 17"), QString());
+        // One done before the pass gets to it, which the pass then reads as
+        // saved, and one after.
+        const ParsedItem calmed = item(399, "<p>calm now</p>"), heated = item(800, "<p>crypto later</p>");
+        {
+            Store store;
+            QVERIFY2(store.open(path), qPrintable(store.lastError()));
+            QCOMPARE(store.schemaVersion(), 21);
+            QCOMPARE(rawCount(path, "SELECT count(*) FROM items WHERE filter_flags <> 0"), 0);
+            QCOMPARE(indexed(path, "stale"), count);
+            const std::optional<LibraryUpdate> left = store.libraryUpdate();
+            QVERIFY(left && left->refilter && left->reindex);
+            QCOMPARE(left->done, 0);
+            QCOMPARE(left->total, count);
+            QCOMPARE(searchTitles(store, "stale").size(), count);
+
+            int checks = 0;
+            LibraryUpdate progress;
+            QVERIFY2(store.updateLibrary([&checks] { return checks++ >= 2; }, 0, &progress),
+                     qPrintable(store.lastError()));
+            QVERIFY(progress.refilter && progress.reindex);
+            QCOMPARE(progress.done, 500);
+            QCOMPARE(progress.total, count);
+            QCOMPARE(rawCount(path, "SELECT after FROM library_update"), 500);
+            QCOMPARE(indexed(path, "stale"), count - 500);
+            QCOMPARE(indexed(path, "article"), 500);
+            QCOMPARE(rawCount(path, "SELECT count(*) FROM items WHERE filter_flags = 1"), 500 / 3);
+
+            for (const QString &library : {path, reference}) {
+                Store other;
+                QVERIFY2(other.open(library), qPrintable(other.lastError()));
+                QCOMPARE(other.saveItems(feed, {calmed, heated}), 0);
+            }
+        }
+        {
+            Store store;
+            QVERIFY2(store.open(path), qPrintable(store.lastError()));
+            LibraryUpdate progress;
+            QVERIFY2(store.updateLibrary({}, 1, &progress), qPrintable(store.lastError()));
+            QCOMPARE(progress.done, 1000);
+            QVERIFY2(store.updateLibrary({}, 0, &progress), qPrintable(store.lastError()));
+            QVERIFY(!progress.pending());
+            QVERIFY(!store.libraryUpdate()->pending());
+        }
+        QCOMPARE(rawCount(path, "SELECT count(*) FROM library_update"), 0);
+        QCOMPARE(indexed(path, "stale"), 0);
+        QCOMPARE(rawCount(path, "SELECT filter_flags FROM items WHERE guid = '399'"), 0);
+        QCOMPARE(rawCount(path, "SELECT filter_flags FROM items WHERE guid = '800'"), 1);
+        const QStringList migrated = indexAndFlags(path);
+        QVERIFY(migrated.size() > count * 4);
+        QCOMPARE(migrated, indexAndFlags(reference));
+        QCOMPARE(rawExec(path, "INSERT INTO items_fts(items_fts, rank) VALUES('integrity-check', 0)"), QString());
+    }
+
+    // An article saved or deleted after the pass read it and before it
+    // writes keeps the flags and words its save gave it, or stays out of
+    // the index; rules saved in between have the batch read again and
+    // worked out with them, rather than the flags of the rules before
+    // written over those of the pass the save ran.
+    void libraryUpdateKeepsWhatWasSavedMeanwhile()
+    {
+        const auto content = [](const char *guid, const char *text) {
+            ParsedItem item;
+            item.guid = guid;
+            item.title = QString("Item ") + guid;
+            item.content = text;
+            return item;
+        };
+        for (const bool rulesSaved : {false, true}) {
+            QTemporaryDir dir;
+            const QString path = dir.path() + "/readstr.db";
+            qint64 feed = 0;
+            {
+                Store store;
+                QVERIFY2(store.open(path), qPrintable(store.lastError()));
+                QVERIFY(store.setFilterRules({filterRule("crypto", KeywordFilter::Target::Any)}));
+                feed = store.addFeed("https://a.example.com/feed", "A");
+                QCOMPARE(store.saveItems(feed, {content("changed", "<p>cry&#8203;pto</p>"),
+                                                content("deleted", "<p>doomed words</p>"),
+                                                content("ruled", "<p>bitcoin</p>"),
+                                                content("kept", "<p>cry&#8203;pto</p>")}),
+                         2);
+            }
+            QCOMPARE(rawExec(path, "UPDATE items SET filter_flags = 0"), QString());
+            QCOMPARE(rawExec(path, "INSERT OR REPLACE INTO items_fts (rowid, title, author, body)"
+                                   " SELECT id, 'stale', '', '' FROM items"),
+                     QString());
+            QCOMPARE(rawExec(path, "PRAGMA user_version = 17"), QString());
+
+            Store store;
+            QVERIFY2(store.open(path), qPrintable(store.lastError()));
+            int writes = 0;
+            Store::filterWriteHook = [&] {
+                if (writes++)
+                    return;
+                Store other;
+                QVERIFY2(other.open(path), qPrintable(other.lastError()));
+                if (rulesSaved) {
+                    QVERIFY(other.setFilterRules({filterRule("crypto", KeywordFilter::Target::Any),
+                                                  filterRule("bitcoin", KeywordFilter::Target::Any)}));
+                    return;
+                }
+                QCOMPARE(other.saveItems(feed, {content("changed", "<p>calm</p>")}), 0);
+                QCOMPARE(rawExec(path, "DELETE FROM items WHERE guid = 'deleted'"), QString());
+            };
+            const auto unhook = qScopeGuard([] { Store::filterWriteHook = nullptr; });
+            QVERIFY2(store.updateLibrary(), qPrintable(store.lastError()));
+            // Saving the rules runs a pass of their own, which calls the
+            // hook too, before this one reads its batch again.
+            QCOMPARE(writes, rulesSaved ? 3 : 1);
+            const auto flags = [&path](const char *guid) {
+                return rawCount(path, QString("SELECT filter_flags FROM items WHERE guid = '%1'").arg(guid));
+            };
+            QCOMPARE(flags("kept"), 1);
+            QCOMPARE(flags("ruled"), rulesSaved ? 1 : 0);
+            QCOMPARE(flags("changed"), rulesSaved ? 1 : 0);
+            QCOMPARE(indexed(path, "stale"), 0);
+            QCOMPARE(indexed(path, "crypto"), rulesSaved ? 2 : 1);
+            QCOMPARE(indexed(path, "calm"), rulesSaved ? 0 : 1);
+            QCOMPARE(indexed(path, "doomed"), rulesSaved ? 1 : 0);
+            QCOMPARE(rawCount(path, "SELECT count(*) FROM library_update"), 0);
+            QCOMPARE(rawExec(path, "INSERT INTO items_fts(items_fts, rank) VALUES('integrity-check', 0)"), QString());
+        }
+    }
+
+    // An article whose stored text is not valid UTF-8 reads with U+FFFD in
+    // place of the bytes: an older readstr stored a lone surrogate ending a
+    // text as its three bytes, and raw bytes can be there too. The pass
+    // compares what it read as stored, so it still works out the flags and
+    // the words of each, rather than take it for one saved meanwhile.
+    void libraryUpdateReadsTextThatIsNotUtf8()
+    {
+        QTemporaryDir dir;
+        const QString path = dir.path() + "/readstr.db";
+        {
+            Store store;
+            QVERIFY2(store.open(path), qPrintable(store.lastError()));
+            QVERIFY(store.setFilterRules({filterRule("crypto", KeywordFilter::Target::Any)}));
+            const qint64 feed = store.addFeed("https://a.example.com/feed", "A");
+            ParsedItem surrogate;
+            surrogate.guid = "surrogate";
+            surrogate.title = "Surrogate";
+            surrogate.content = "<p>calm</p>";
+            ParsedItem raw = surrogate;
+            raw.guid = "raw";
+            raw.title = "Raw";
+            QCOMPARE(store.saveItems(feed, {surrogate, raw}), 2);
+        }
+        QString error;
+        {
+            QSqlDatabase raw = QSqlDatabase::addDatabase("QSQLITE", "raw");
+            raw.setDatabaseName(path);
+            if (!raw.open()) {
+                error = raw.lastError().text();
+            } else {
+                QSqlQuery query(raw);
+                query.prepare("UPDATE items SET content = ? WHERE guid = 'surrogate'");
+                query.addBindValue(QString("crypto a") + QChar(0xD800));
+                if (!query.exec())
+                    error = query.lastError().text();
+            }
+            raw.close();
+        }
+        QSqlDatabase::removeDatabase("raw");
+        QCOMPARE(error, QString());
+        QCOMPARE(rawCount(path, "SELECT count(*) FROM items WHERE guid = 'surrogate'"
+                                " AND hex(content) = '63727970746F2061EDA080'"),
+                 1);
+        QCOMPARE(rawExec(path, "UPDATE items SET content = CAST(x'63727970746f2062ff' AS TEXT) WHERE guid = 'raw'"),
+                 QString());
+        QCOMPARE(rawExec(path, "UPDATE items SET filter_flags = 0"), QString());
+        QCOMPARE(rawExec(path, "INSERT OR REPLACE INTO items_fts (rowid, title, author, body)"
+                               " SELECT id, 'stale', '', '' FROM items"),
+                 QString());
+        QCOMPARE(rawExec(path, "PRAGMA user_version = 17"), QString());
+
+        Store store;
+        QVERIFY2(store.open(path), qPrintable(store.lastError()));
+        QCOMPARE(store.schemaVersion(), 21);
+        QVERIFY2(store.updateLibrary(), qPrintable(store.lastError()));
+        QCOMPARE(rawCount(path, "SELECT count(*) FROM library_update"), 0);
+        QCOMPARE(rawCount(path, "SELECT filter_flags FROM items WHERE guid = 'surrogate'"), 1);
+        QCOMPARE(rawCount(path, "SELECT filter_flags FROM items WHERE guid = 'raw'"), 1);
+        QCOMPARE(indexed(path, "stale"), 0);
+        QCOMPARE(indexed(path, "crypto"), 2);
+        QCOMPARE(rawExec(path, "INSERT INTO items_fts(items_fts, rank) VALUES('integrity-check', 0)"), QString());
+    }
+
+    // A batch that ends before refilterBatch articles, as the text it holds
+    // passed the bytes a batch may hold, leaves the work after its last
+    // article rather than done, and the next batch goes on from there.
+    void libraryUpdateBatchEndedByItsBytesGoesOn()
+    {
+        QTemporaryDir dir;
+        const QString path = dir.path() + "/readstr.db";
+        constexpr int count = 3;
+        {
+            Store store;
+            QVERIFY2(store.open(path), qPrintable(store.lastError()));
+            QVERIFY(store.setFilterRules({filterRule("crypto", KeywordFilter::Target::Any)}));
+            const qint64 feed = store.addFeed("https://a.example.com/feed", "A");
+            QList<ParsedItem> items;
+            for (int i = 1; i <= count; ++i) {
+                ParsedItem item;
+                item.guid = QString::number(i);
+                item.title = QString("Article %1").arg(i);
+                item.content = QString("<p>cry&#8203;pto %1</p>").arg(i);
+                items << item;
+            }
+            QCOMPARE(store.saveItems(feed, items), 0);
+        }
+        QCOMPARE(rawExec(path, "UPDATE items SET filter_flags = 0"), QString());
+        QCOMPARE(rawExec(path, "INSERT OR REPLACE INTO items_fts (rowid, title, author, body)"
+                               " SELECT id, 'stale', '', '' FROM items"),
+                 QString());
+        QCOMPARE(rawExec(path, "PRAGMA user_version = 17"), QString());
+
+        Store::libraryUpdateBytesForTests = 1;
+        const auto unhook = qScopeGuard([] { Store::libraryUpdateBytesForTests = 0; });
+        Store store;
+        QVERIFY2(store.open(path), qPrintable(store.lastError()));
+        LibraryUpdate progress;
+        for (int done = 1; done <= count; ++done) {
+            QVERIFY2(store.updateLibrary({}, 1, &progress), qPrintable(store.lastError()));
+            QVERIFY(progress.pending());
+            QCOMPARE(progress.done, done);
+            QCOMPARE(progress.total, count);
+            QCOMPARE(rawCount(path, "SELECT after FROM library_update"),
+                     rawCount(path, QString("SELECT id FROM items WHERE guid = '%1'").arg(done)));
+            QCOMPARE(indexed(path, "stale"), count - done);
+            QCOMPARE(rawCount(path, "SELECT count(*) FROM items WHERE filter_flags = 1"), done);
+        }
+        QVERIFY2(store.updateLibrary({}, 1, &progress), qPrintable(store.lastError()));
+        QVERIFY(!progress.pending());
+        QCOMPARE(rawCount(path, "SELECT count(*) FROM library_update"), 0);
+        QCOMPARE(indexed(path, "crypto"), count);
+    }
+
+    // A migration that runs while a pass is left over the articles, in a
+    // library whose version was set back, starts the pass again from the
+    // first article, with both kinds of work if either migration owes
+    // them, up to the newest article; the pass then does it all.
+    void migrationWhileLibraryUpdateIsLeftStartsItAgain()
+    {
+        QTemporaryDir dir;
+        const QString path = dir.path() + "/readstr.db";
+        {
+            Store store;
+            QVERIFY2(store.open(path), qPrintable(store.lastError()));
+            QVERIFY(store.setFilterRules({filterRule("crypto", KeywordFilter::Target::Any)}));
+            const qint64 feed = store.addFeed("https://a.example.com/feed", "A");
+            QList<ParsedItem> items;
+            for (const char *guid : {"1", "2", "3"}) {
+                ParsedItem item;
+                item.guid = guid;
+                item.title = QString("Article ") + guid;
+                item.content = "<p>cry&#8203;pto</p>";
+                items << item;
+            }
+            QCOMPARE(store.saveItems(feed, items), 0);
+        }
+        const int newest = rawCount(path, "SELECT MAX(id) FROM items");
+        const auto olderLibrary = [&path] {
+            QCOMPARE(rawExec(path, "UPDATE items SET filter_flags = 0"), QString());
+            QCOMPARE(rawExec(path, "INSERT OR REPLACE INTO items_fts (rowid, title, author, body)"
+                                   " SELECT id, 'stale', '', '' FROM items"),
+                     QString());
+            QCOMPARE(rawExec(path, "PRAGMA user_version = 17"), QString());
+        };
+        olderLibrary();
+        {
+            Store::libraryUpdateBytesForTests = 1;
+            const auto unhook = qScopeGuard([] { Store::libraryUpdateBytesForTests = 0; });
+            Store store;
+            QVERIFY2(store.open(path), qPrintable(store.lastError()));
+            QVERIFY2(store.updateLibrary({}, 1), qPrintable(store.lastError()));
+        }
+        QVERIFY(rawCount(path, "SELECT after FROM library_update") > 0);
+        QCOMPARE(rawExec(path, "UPDATE library_update SET refilter = 0, reindex = 0, last_item = 1"), QString());
+        olderLibrary();
+
+        Store store;
+        QVERIFY2(store.open(path), qPrintable(store.lastError()));
+        QCOMPARE(store.schemaVersion(), 21);
+        QCOMPARE(rawCount(path, "SELECT count(*) FROM library_update"), 1);
+        QCOMPARE(rawCount(path, "SELECT after FROM library_update"), 0);
+        QCOMPARE(rawCount(path, "SELECT last_item FROM library_update"), newest);
+        QCOMPARE(rawCount(path, "SELECT refilter FROM library_update"), 1);
+        QCOMPARE(rawCount(path, "SELECT reindex FROM library_update"), 1);
+        QVERIFY2(store.updateLibrary(), qPrintable(store.lastError()));
+        QCOMPARE(rawCount(path, "SELECT count(*) FROM library_update"), 0);
+        QCOMPARE(rawCount(path, "SELECT count(*) FROM items WHERE filter_flags = 1"), 3);
+        QCOMPARE(indexed(path, "stale"), 0);
+        QCOMPARE(indexed(path, "crypto"), 3);
+    }
+
+    // A migration that fails while it records the pass it leaves undoes
+    // every migration it ran with it: the library opens at its old version
+    // the next time, with no pass recorded and its flags as they were.
+    void migrationThatFailsToRecordTheLibraryUpdateLeavesTheLibraryAsItWas()
+    {
+        QTemporaryDir dir;
+        const QString path = dir.path() + "/readstr.db";
+        {
+            Store store;
+            QVERIFY2(store.open(path), qPrintable(store.lastError()));
+            QVERIFY(store.setFilterRules({filterRule("crypto", KeywordFilter::Target::Any)}));
+            const qint64 feed = store.addFeed("https://a.example.com/feed", "A");
+            ParsedItem item;
+            item.guid = "item";
+            item.title = "Notes";
+            item.content = "<p>cry&#8203;pto</p>";
+            QCOMPARE(store.saveItems(feed, {item}), 0);
+        }
+        QCOMPARE(rawExec(path, "UPDATE items SET filter_flags = 0"), QString());
+        QCOMPARE(rawExec(path, "PRAGMA user_version = 17"), QString());
+        QCOMPARE(rawExec(path, "CREATE TRIGGER refuse BEFORE INSERT ON library_update"
+                               " BEGIN SELECT RAISE(ABORT, 'refused'); END"),
+                 QString());
+        {
+            Store store;
+            QVERIFY(!store.open(path));
+            QVERIFY2(store.lastError().contains("migration 18 failed"), qPrintable(store.lastError()));
+            QVERIFY2(store.lastError().contains("refused"), qPrintable(store.lastError()));
+        }
+        QCOMPARE(rawCount(path, "PRAGMA user_version"), 17);
+        QCOMPARE(rawCount(path, "SELECT count(*) FROM library_update"), 0);
+        QCOMPARE(rawCount(path, "SELECT count(*) FROM items WHERE filter_flags != 0"), 0);
+
+        QCOMPARE(rawExec(path, "DROP TRIGGER refuse"), QString());
+        Store store;
+        QVERIFY2(store.open(path), qPrintable(store.lastError()));
+        QCOMPARE(store.schemaVersion(), 21);
+        QCOMPARE(rawCount(path, "SELECT count(*) FROM library_update WHERE refilter = 1 AND reindex = 1"), 1);
+        QVERIFY2(store.updateLibrary(), qPrintable(store.lastError()));
+        QCOMPARE(rawCount(path, "SELECT count(*) FROM items WHERE filter_flags = 1"), 1);
+    }
+
+    // The window opens a library migration 18 left work in without doing
+    // it first, says how far the work is and that a search may miss
+    // articles until it is done, and then lists and finds what the work
+    // wrote, the status line cleared.
+    void backendUpdatesTheLibraryAfterOpening()
+    {
+        QTemporaryDir dir;
+        const EnvironmentGuard guard({"READSTR_HOME"});
+        qputenv("READSTR_HOME", dir.path().toUtf8());
+        {
+            Store store;
+            QVERIFY(store.open());
+            QVERIFY(store.setFilterRules({filterRule("crypto", KeywordFilter::Target::Any)}));
+            const qint64 feed = store.addFeed("https://a.example.com/feed", "A");
+            ParsedItem hidden;
+            hidden.guid = "hidden";
+            hidden.title = "Hidden";
+            hidden.content = "<p>cry&#8203;pto</p>";
+            ParsedItem shown;
+            shown.guid = "shown";
+            shown.title = "Shown";
+            shown.content = "<p>calm</p>";
+            QCOMPARE(store.saveItems(feed, {hidden, shown}), 1);
+        }
+        const QString path = Paths::databaseFile();
+        QCOMPARE(rawExec(path, "UPDATE items SET filter_flags = 0"), QString());
+        QCOMPARE(rawExec(path, "INSERT OR REPLACE INTO items_fts (rowid, title, author, body)"
+                               " SELECT id, 'stale', '', '' FROM items"),
+                 QString());
+        QCOMPARE(rawExec(path, "PRAGMA user_version = 17"), QString());
+
+        Backend backend;
+        QCOMPARE(backend.status(), QString("Updating the library, so a search may miss some articles: 0 of 2"));
+        QTRY_COMPARE(backend.status(), QString());
+        QCOMPARE(rawCount(path, "SELECT count(*) FROM library_update"), 0);
+        QCOMPARE(backend.articles()->count(), 1);
+        backend.setSearchQuery("calm");
+        QCOMPARE(backend.articles()->count(), 1);
+        QCOMPARE(backend.status(), QString());
+    }
+
+    // A publish's pull that changes nothing puts back what the window said
+    // before it, but not the library's message when the work finished
+    // meanwhile. The worker is held in the work's only batch until the pull
+    // is out, so the work finishes first.
+    void backendUpdatesTheLibraryBeforeAPublishsPullEnds()
+    {
+        QTemporaryDir dir;
+        FakeRelay relay;
+        relay.honourFilters = true;
+        const EnvironmentGuard guard({"READSTR_HOME"});
+        qputenv("READSTR_HOME", dir.path().toUtf8());
+        seedSyncAccount(true);
+        {
+            Store store;
+            QVERIFY(store.open());
+            const qint64 feed = store.addFeed("https://a.invalid/feed", "A");
+            ParsedItem item;
+            item.guid = "only";
+            item.title = "Only";
+            item.content = "<p>calm</p>";
+            QCOMPARE(store.saveItems(feed, {item}), 1);
+        }
+        QCOMPARE(rawExec(Paths::databaseFile(), "PRAGMA user_version = 17"), QString());
+        QSemaphore held, release;
+        Store::filterWriteHook = [&] {
+            held.release();
+            release.tryAcquire(1, 10000);
+        };
+        const auto unhook = qScopeGuard([&] {
+            release.release();
+            Store::filterWriteHook = nullptr;
+        });
+
+        FakeKeyStore keys;
+        keys.keys.insert(syncNpub(), QByteArray(32, '\1'));
+        Backend backend;
+        backend.setRelays({relay.url()});
+        backend.setKeyStore(&keys);
+        const QString updating = backend.status();
+        QVERIFY2(updating.startsWith("Updating the library"), qPrintable(updating));
+        QVERIFY(held.tryAcquire(1, 10000));
+        backend.publishNow();
+        QVERIFY(backend.publishing());
+        QCOMPARE(backend.status(), QString("Syncing with Nostr…"));
+        release.release();
+        QTRY_VERIFY_WITH_TIMEOUT(!backend.publishing(), 10000);
+        QTRY_VERIFY(!relay.published.isEmpty());
+        QCOMPARE(rawCount(Paths::databaseFile(), "SELECT count(*) FROM library_update"), 0);
+        QCOMPARE(backend.status(), QString());
+    }
+
+    // A headless command finishes the work a migration left over the
+    // articles before it reads anything, so a search finds what the reader
+    // shows, and lists none the rules now hide.
+    void cliFinishesTheLibraryUpdateFirst()
+    {
+        QTemporaryDir dir;
+        const EnvironmentGuard guard({"READSTR_HOME"});
+        qputenv("READSTR_HOME", dir.path().toUtf8());
+        {
+            Store store;
+            QVERIFY(store.open());
+            QVERIFY(store.setFilterRules({filterRule("bitcoin", KeywordFilter::Target::Any)}));
+            const qint64 feed = store.addFeed("https://a.example.com/feed", "A");
+            ParsedItem found;
+            found.guid = "found";
+            found.title = "Found";
+            found.content = "<p>cry&#8203;pto</p>";
+            ParsedItem hidden;
+            hidden.guid = "hidden";
+            hidden.title = "Hidden";
+            hidden.content = "<p>cry&#8203;pto bit&#8203;coin</p>";
+            QCOMPARE(store.saveItems(feed, {found, hidden}), 1);
+        }
+        const QString path = Paths::databaseFile();
+        QCOMPARE(rawExec(path, "UPDATE items SET filter_flags = 0"), QString());
+        QCOMPARE(rawExec(path, "INSERT OR REPLACE INTO items_fts (rowid, title, author, body)"
+                               " SELECT id, title, '', 'cry pto' FROM items"),
+                 QString());
+        QCOMPARE(rawExec(path, "PRAGMA user_version = 17"), QString());
+        QCOMPARE(indexed(path, "crypto"), 0);
+
+        QString out, err;
+        QCOMPARE(run({"search", "crypto", "--json"}, out, err), 0);
+        QVERIFY2(err.isEmpty(), qPrintable(err));
+        const QJsonArray found = QJsonDocument::fromJson(out.toUtf8()).array();
+        QCOMPARE(found.size(), 1);
+        QCOMPARE(found.at(0).toObject().value("title").toString(), QString("Found"));
+        QCOMPARE(rawCount(path, "SELECT count(*) FROM library_update"), 0);
+        QCOMPARE(indexed(path, "crypto"), 2);
     }
 
     // A readstr older than migration 19 read "&#156;" as a control character,
@@ -2112,7 +2691,8 @@ private slots:
 
         Store store;
         QVERIFY2(store.open(path), qPrintable(store.lastError()));
-        QCOMPARE(store.schemaVersion(), 20);
+        QCOMPARE(store.schemaVersion(), 21);
+        QVERIFY2(store.updateLibrary(), qPrintable(store.lastError()));
         const QString column = "SELECT %1 FROM items WHERE guid = '%2'";
         const auto text = [&path](const QString &sql) {
             QString value;
@@ -2201,7 +2781,7 @@ private slots:
         QVERIFY(feed > 0);
         Store store;
         QVERIFY2(store.open(path), qPrintable(store.lastError()));
-        QCOMPARE(store.schemaVersion(), 20);
+        QCOMPARE(store.schemaVersion(), 21);
         for (const auto &[older, newer] : pairs) {
             const ParsedItem live = item(older, content);
             QCOMPARE(store.saveItems(feed, {item(newer, content), live}), 1);
@@ -2719,7 +3299,7 @@ private slots:
 
         Store store;
         QVERIFY2(store.open(path), qPrintable(store.lastError()));
-        QCOMPARE(store.schemaVersion(), 20);
+        QCOMPARE(store.schemaVersion(), 21);
         QCOMPARE(rawCount(path, QString("SELECT COUNT(*) FROM sync_read WHERE guid = '%1'").arg(newOne)), 1);
         QCOMPARE(rawCount(path, QString("SELECT is_read FROM items WHERE guid = '%1'").arg(newOne)), 0);
         QCOMPARE(rawCount(path, QString("SELECT is_read FROM items WHERE guid = '%1'").arg(newTwo)), 1);
@@ -2753,7 +3333,7 @@ private slots:
 
         Store store;
         QVERIFY2(store.open(path), qPrintable(store.lastError()));
-        QCOMPARE(store.schemaVersion(), 20);
+        QCOMPARE(store.schemaVersion(), 21);
         QCOMPARE(rawCount(path, QString("SELECT COUNT(*) FROM items WHERE guid = '%1'").arg(newKey)), 2);
         QCOMPARE(rawCount(path, QString("SELECT COUNT(*) FROM sync_read WHERE guid = '%1'").arg(newKey)), 1);
         QCOMPARE(rawCount(path, "SELECT COUNT(*) FROM items WHERE is_read = 1"), 0);
@@ -4099,7 +4679,7 @@ private slots:
             for (int i = 0; i < 8; ++i)
                 threads << QThread::create([&failures, path] {
                     Store store;
-                    if (!store.open(path) || store.schemaVersion() != 20) {
+                    if (!store.open(path) || store.schemaVersion() != 21) {
                         qWarning("%s", qPrintable(store.lastError()));
                         ++failures;
                     }
@@ -4154,7 +4734,7 @@ private slots:
 
         Store writer;
         QVERIFY2(writer.open(path), qPrintable(writer.lastError()));
-        QCOMPARE(writer.schemaVersion(), 20);
+        QCOMPARE(writer.schemaVersion(), 21);
         QCOMPARE(writer.articles({0, false, false, 0}).size(), workers * perRound);
 
         // A reader in the middle of a transaction neither blocks a writer
@@ -11000,7 +11580,7 @@ private slots:
             QCOMPARE(rawExec(path, statement), QString());
         Store store;
         QVERIFY2(store.open(path), qPrintable(store.lastError()));
-        QCOMPARE(store.schemaVersion(), 20);
+        QCOMPARE(store.schemaVersion(), 21);
         QVERIFY(store.filterRules() && store.filterRules()->isEmpty());
         // No rules hide anything, so there is no pass to make.
         bool ran = true;
@@ -11021,7 +11601,7 @@ private slots:
             QCOMPARE(rawExec(path, statement), QString());
         Store again;
         QVERIFY2(again.open(path), qPrintable(again.lastError()));
-        QCOMPARE(again.schemaVersion(), 20);
+        QCOMPARE(again.schemaVersion(), 21);
         QCOMPARE(rawCount(path, "SELECT saves FROM filter_state WHERE applied IS NOT NULL"), 0);
         QVERIFY(again.applyFilterRules({}, &ran));
         QVERIFY(!ran);
@@ -16558,7 +17138,7 @@ private slots:
             QCOMPARE(rawExec(path, statement), QString());
         Store store;
         QVERIFY2(store.open(path), qPrintable(store.lastError()));
-        QCOMPARE(store.schemaVersion(), 20);
+        QCOMPARE(store.schemaVersion(), 21);
         QList<Feed> feeds = store.feeds();
         QCOMPARE(feeds.size(), 1);
         const qint64 id = feeds.first().id;
@@ -17899,6 +18479,50 @@ private slots:
         }
     }
 
+    // While a migration has left the articles owed their filter flags, the
+    // flags are the older readstr's, so `readstr count`, which cannot work
+    // them out as it only reads, fails as for a library an upgrade left at
+    // an older schema; work left on the index alone changes no count.
+    void cliCountWaitsForTheFlagsAnUpgradeLeft()
+    {
+        QTemporaryDir dir;
+        const EnvironmentGuard guard({"READSTR_HOME"});
+        qputenv("READSTR_HOME", dir.path().toUtf8());
+        seedLibrary();
+        const QString path = Paths::databaseFile();
+        // An older readstr's rule, removed since, hid one.
+        QCOMPARE(rawExec(path, "UPDATE items SET filter_flags = 1 WHERE guid = 'oldest'"), QString());
+        QCOMPARE(rawExec(path, "PRAGMA user_version = 17"), QString());
+        Store store;
+        QVERIFY2(store.open(path), qPrintable(store.lastError()));
+        QCOMPARE(rawCount(path, "SELECT refilter FROM library_update"), 1);
+
+        QString out, err;
+        for (const bool json : {false, true}) {
+            out.clear();
+            err.clear();
+            QCOMPARE(run(json ? QStringList{"count", "--json"} : QStringList{"count"}, out, err), 1);
+            QVERIFY(out.isEmpty());
+            QVERIFY2(err.contains("Readstr does that while it is open"), qPrintable(err));
+        }
+        QCOMPARE(rawCount(path, "SELECT refilter FROM library_update"), 1);
+
+        QCOMPARE(rawCount(path, "SELECT reindex FROM library_update"), 1);
+        QCOMPARE(rawExec(path, "UPDATE library_update SET refilter = 0"), QString());
+        out.clear();
+        err.clear();
+        QCOMPARE(run({"count", "--json"}, out, err), 0);
+        QCOMPARE(out, QString("{\"unread\":3}\n"));
+        QVERIFY2(err.isEmpty(), qPrintable(err));
+
+        QCOMPARE(rawExec(path, "UPDATE library_update SET refilter = 1"), QString());
+        QVERIFY2(store.updateLibrary(), qPrintable(store.lastError()));
+        out.clear();
+        QCOMPARE(run({"count"}, out, err), 0);
+        QCOMPARE(out, QString("4\n"));
+        QVERIFY2(err.isEmpty(), qPrintable(err));
+    }
+
     // The window tells the bar widget when the unread count changes, and
     // only then.
     void backendAnnouncesTheUnreadCount()
@@ -17928,6 +18552,26 @@ private slots:
         backend.markViewRead();
         QTRY_COMPARE(announced.size(), 1);
         QCOMPARE(announced.takeFirst().at(0).toInt(), 0);
+    }
+
+    // `readstr count` fails while a migration has left the articles owed
+    // their flags, so the window announces the count again once the work is
+    // done, even when it is unchanged, for the bar widget to read it.
+    void backendAnnouncesTheUnreadCountOnceTheLibraryIsUpdated()
+    {
+        QTemporaryDir dir;
+        const EnvironmentGuard guard({"READSTR_HOME"});
+        qputenv("READSTR_HOME", dir.path().toUtf8());
+        seedLibrary();
+        const QString path = Paths::databaseFile();
+        QCOMPARE(rawExec(path, "PRAGMA user_version = 17"), QString());
+        Backend backend;
+        QSignalSpy announced(&backend, &Backend::unreadChanged);
+        QTRY_COMPARE(rawCount(path, "SELECT COUNT(*) FROM library_update WHERE refilter OR reindex"), 0);
+        QTRY_COMPARE(announced.size(), 1);
+        QCOMPARE(announced.takeFirst().at(0).toInt(), 4);
+        QTest::qWait(100);
+        QVERIFY(announced.isEmpty());
     }
 
     void backendOpensOnlyWebLinks()
@@ -22020,7 +22664,7 @@ private slots:
         }
         Store store;
         QVERIFY2(store.open(path), qPrintable(store.lastError()));
-        QCOMPARE(store.schemaVersion(), 20);
+        QCOMPARE(store.schemaVersion(), 21);
         QCOMPARE(store.articles({}).first().title, QString("Old"));
         QVERIFY(store.articles({}).first().starred);
         const SyncAccount none = store.syncAccount();
@@ -23445,7 +24089,7 @@ private slots:
         }
         Store store;
         QVERIFY2(store.open(path), qPrintable(store.lastError()));
-        QCOMPARE(store.schemaVersion(), 20);
+        QCOMPARE(store.schemaVersion(), 21);
         QList<Article> articles = store.articles({});
         QCOMPARE(articles.size(), 1);
         QCOMPARE(articles.first().title, QString("Old"));
@@ -23508,7 +24152,7 @@ private slots:
         }
         Store store;
         QVERIFY2(store.open(path), qPrintable(store.lastError()));
-        QCOMPARE(store.schemaVersion(), 20);
+        QCOMPARE(store.schemaVersion(), 21);
         const QList<Feed> feeds = store.feeds();
         QCOMPARE(feeds.size(), 2);
         for (const Feed &feed : feeds) {
@@ -23818,7 +24462,7 @@ private slots:
         {
             Store store;
             QVERIFY2(store.open(path), qPrintable(store.lastError()));
-            QCOMPARE(store.schemaVersion(), 20);
+            QCOMPARE(store.schemaVersion(), 21);
             const QList<Feed> feeds = store.feeds();
             QCOMPARE(feeds.size(), 1);
             QCOMPARE(feeds.first().title, QString("Ada"));
@@ -29398,7 +30042,7 @@ while IFS= read -r line; do printf '%s\n' "${line%$'\r'}"; done <&3 > "$READSTR_
         {
             Store store;
             QVERIFY2(store.open(path), qPrintable(store.lastError()));
-            QCOMPARE(store.schemaVersion(), 20);
+            QCOMPARE(store.schemaVersion(), 21);
             QVERIFY(store.setSyncAccount(syncNpub(), syncPubkey(), {}));
             QCOMPARE(store.feed(a)->tags, QStringList{"pulled"});
             QCOMPARE(store.syncAccount().publishPending & subscriptionsEditedBit, 0);
@@ -29457,7 +30101,7 @@ while IFS= read -r line; do printf '%s\n' "${line%$'\r'}"; done <&3 > "$READSTR_
             QCOMPARE(rawExec(path, statement), QString());
         Store store;
         QVERIFY2(store.open(path), qPrintable(store.lastError()));
-        QCOMPARE(store.schemaVersion(), 20);
+        QCOMPARE(store.schemaVersion(), 21);
         const auto generation = [](const QString &db) {
             return rawCount(db, "SELECT generation FROM subscriptions_owner WHERE id = 1");
         };
@@ -32713,6 +33357,35 @@ private:
         }
         QSqlDatabase::removeDatabase("fts");
         return count;
+    }
+
+    // Every word the index holds, as its term, article, column, and place,
+    // and every article's flags, read over a connection of its own, so two
+    // libraries can be told apart by what they find and hide.
+    static QStringList indexAndFlags(const QString &path)
+    {
+        QStringList rows;
+        {
+            QSqlDatabase raw = QSqlDatabase::addDatabase("QSQLITE", "snapshot");
+            raw.setDatabaseName(path);
+            if (raw.open()) {
+                QSqlQuery query(raw);
+                if (!query.exec("CREATE VIRTUAL TABLE temp.vocabulary USING fts5vocab(main, items_fts, instance)")
+                    || !query.exec("SELECT term, doc, col, offset FROM temp.vocabulary"
+                                   " ORDER BY doc, col, offset, term"))
+                    rows << "error: " + query.lastError().text();
+                while (query.next())
+                    rows << QString("%1 %2 %3 %4").arg(query.value(0).toString(), query.value(1).toString(),
+                                                       query.value(2).toString(), query.value(3).toString());
+                if (!query.exec("SELECT id, filter_flags FROM items ORDER BY id"))
+                    rows << "error: " + query.lastError().text();
+                while (query.next())
+                    rows << QString("flags %1 %2").arg(query.value(0).toString(), query.value(1).toString());
+            }
+            raw.close();
+        }
+        QSqlDatabase::removeDatabase("snapshot");
+        return rows;
     }
 
     // Runs `sql` over a connection of its own, as another process would:
