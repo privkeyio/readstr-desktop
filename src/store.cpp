@@ -2172,7 +2172,8 @@ int Store::saveItems(qint64 feedId, const QList<ParsedItem> &items, int *markedR
                                   " AND id <= (SELECT last_item FROM windows1252_rekey)"
                                   " AND id NOT IN (SELECT id FROM windows1252_rekeyed)"));
     rekeyed.prepare(QStringLiteral("INSERT OR IGNORE INTO windows1252_rekeyed (id) VALUES (?)"));
-    exists.prepare(QStringLiteral("SELECT id, title, author, summary, content, address, url, filter_flags FROM items"
+    exists.prepare(QStringLiteral("SELECT id, CAST(title AS BLOB), CAST(author AS BLOB), CAST(summary AS BLOB),"
+                                  " CAST(content AS BLOB), address, CAST(url AS BLOB), filter_flags FROM items"
                                   " WHERE feed_id = ? AND guid = ?"));
     upsert.prepare(QStringLiteral(
         "INSERT INTO items (feed_id, guid, title, url, author, summary, content, published_at, created_at, address,"
@@ -2380,14 +2381,21 @@ int Store::saveItems(qint64 feedId, const QList<ParsedItem> &items, int *markedR
         // text is indexed again, sparing the sanitizer. The URL counts too:
         // the sanitizer resolves relative images against it, so a new one
         // can bring an image's description into the index or take it out.
+        // The text is compared as stored, as bytes: text that is not valid
+        // UTF-8 reads as U+FFFD, the same as a real U+FFFD sent again, but
+        // the upsert writes the latter's bytes in its place, and a rules
+        // pass that read the old bytes would then skip the article
+        // (textUnchanged()). A NULL reads as no bytes, as an empty string.
         bool textChanged = true;
         QString address = item.address;
         int flags = 0;
         if (!isNew) {
             rowId = exists.value(0).toLongLong();
-            textChanged = exists.value(1).toString() != item.title || exists.value(2).toString() != item.author
-                          || exists.value(3).toString() != item.summary
-                          || exists.value(4).toString() != item.content || exists.value(6).toString() != item.url;
+            textChanged = exists.value(1).toByteArray() != item.title.toUtf8()
+                          || exists.value(2).toByteArray() != item.author.toUtf8()
+                          || exists.value(3).toByteArray() != item.summary.toUtf8()
+                          || exists.value(4).toByteArray() != item.content.toUtf8()
+                          || exists.value(6).toByteArray() != item.url.toUtf8();
             // The upsert keeps the address the row has, which says how its
             // content reads.
             address = exists.value(5).toString();
