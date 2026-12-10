@@ -2172,7 +2172,8 @@ int Store::saveItems(qint64 feedId, const QList<ParsedItem> &items, int *markedR
                                   " AND id <= (SELECT last_item FROM windows1252_rekey)"
                                   " AND id NOT IN (SELECT id FROM windows1252_rekeyed)"));
     rekeyed.prepare(QStringLiteral("INSERT OR IGNORE INTO windows1252_rekeyed (id) VALUES (?)"));
-    exists.prepare(QStringLiteral("SELECT id, title, author, summary, content, address, url, filter_flags FROM items"
+    exists.prepare(QStringLiteral("SELECT id, CAST(title AS BLOB), CAST(author AS BLOB), CAST(summary AS BLOB),"
+                                  " CAST(content AS BLOB), address, CAST(url AS BLOB), filter_flags FROM items"
                                   " WHERE feed_id = ? AND guid = ?"));
     upsert.prepare(QStringLiteral(
         "INSERT INTO items (feed_id, guid, title, url, author, summary, content, published_at, created_at, address,"
@@ -2380,14 +2381,21 @@ int Store::saveItems(qint64 feedId, const QList<ParsedItem> &items, int *markedR
         // text is indexed again, sparing the sanitizer. The URL counts too:
         // the sanitizer resolves relative images against it, so a new one
         // can bring an image's description into the index or take it out.
+        // The text is compared as stored, as bytes: text that is not valid
+        // UTF-8 reads as U+FFFD, the same as a real U+FFFD sent again, but
+        // the upsert writes the latter's bytes in its place, and a rules
+        // pass that read the old bytes would then skip the article
+        // (textUnchanged()). A NULL reads as no bytes, as an empty string.
         bool textChanged = true;
         QString address = item.address;
         int flags = 0;
         if (!isNew) {
             rowId = exists.value(0).toLongLong();
-            textChanged = exists.value(1).toString() != item.title || exists.value(2).toString() != item.author
-                          || exists.value(3).toString() != item.summary
-                          || exists.value(4).toString() != item.content || exists.value(6).toString() != item.url;
+            textChanged = exists.value(1).toByteArray() != item.title.toUtf8()
+                          || exists.value(2).toByteArray() != item.author.toUtf8()
+                          || exists.value(3).toByteArray() != item.summary.toUtf8()
+                          || exists.value(4).toByteArray() != item.content.toUtf8()
+                          || exists.value(6).toByteArray() != item.url.toUtf8();
             // The upsert keeps the address the row has, which says how its
             // content reads.
             address = exists.value(5).toString();
@@ -4182,19 +4190,45 @@ QString contentColumns(bool needed) {
     return needed ? QStringLiteral("summary, content, address, url") : QStringLiteral("NULL, NULL, NULL, NULL");
 }
 
-// The condition that an item's first `compared` text columns (title,
-// author, then those of contentColumns()) are still as read, one value bound
-// for each, appended to a WHERE clause. saveItems() reads a NULL as an empty
-// string, so a save that makes one the other leaves the flags as they are,
-// and here the two are the same too; the address it never changes.
+// The text columns textUnchanged() compares: the title, the author, then
+// those of contentColumns().
+constexpr const char *comparedColumns[] = {"title", "author", "summary", "content", "address", "url"};
+
+// An item's first `compared` text columns as stored, as bytes, each after a
+// comma, to read for storedText() and textUnchanged(): text that is not
+// valid UTF-8 (a lone surrogate an older readstr stored, say) reads as
+// U+FFFD, and so never compares equal to itself bound back as read.
+QString storedColumns(int compared) {
+    QString columns;
+    for (int column = 0; column < compared; ++column)
+        columns += QStringLiteral(", CAST(%1 AS BLOB)").arg(QLatin1String(comparedColumns[column]));
+    return columns;
+}
+
+// A column of storedColumns() as read, to bind in textUnchanged(): NULL as
+// NULL, and no bytes as a blob of no bytes, as Qt binds a null QByteArray
+// as NULL.
+QVariant storedText(const QVariant &value) {
+    if (value.isNull())
+        return {};
+    QByteArray stored = value.toByteArray();
+    if (stored.isNull())
+        stored = QByteArray("");
+    return stored;
+}
+
+// The condition that an item's first `compared` text columns are still as
+// read, the storedText() of each bound in turn, appended to a WHERE clause.
+// saveItems() reads a NULL as an empty string, so a save that makes one the
+// other leaves the flags as they are, and here the two are the same too;
+// the address it never changes.
 QString textUnchanged(int compared) {
-    static const char *const columns[] = {"title", "author", "summary", "content", "address", "url"};
     QString condition;
     for (int column = 0; column < compared; ++column) {
-        const QLatin1String name(columns[column]);
+        const QLatin1String name(comparedColumns[column]);
         condition += name == QLatin1String("address")
-                         ? QStringLiteral(" AND address IS ?")
-                         : QStringLiteral(" AND COALESCE(%1, '') = COALESCE(?, '')").arg(name);
+                         ? QStringLiteral(" AND CAST(address AS BLOB) IS ?")
+                         : QStringLiteral(" AND COALESCE(CAST(%1 AS BLOB), x'') = COALESCE(?, x'')").arg(name);
     }
     return condition;
 }
@@ -4256,16 +4290,16 @@ bool Store::applyFilterRules(const std::function<bool()> &superseded, bool *ran)
         compared = 6;
     StoreQuery read(m_db);
     read.setForwardOnly(true);
-    read.prepare(QStringLiteral("SELECT id, filter_flags, title, author, %1 FROM items WHERE id > ?%2"
+    read.prepare(QStringLiteral("SELECT id, filter_flags, title, author, %1%2 FROM items WHERE id > ?%3"
                                 " ORDER BY id LIMIT ?")
-                     .arg(contentColumns(compared == 6),
+                     .arg(contentColumns(compared == 6), storedColumns(compared),
                           compared == 0 ? QStringLiteral(" AND filter_flags <> 0") : QString()));
     const QString updateSql =
         QStringLiteral("UPDATE items SET filter_flags = ? WHERE id = ?") + textUnchanged(compared);
     struct Change {
         qint64 id = 0;
         int flags = 0;
-        // The text the flags were worked out from, as read.
+        // The text the flags were worked out from, as stored.
         QVariantList text;
     };
     qint64 last = 0;
@@ -4296,7 +4330,7 @@ bool Store::applyFilterRules(const std::function<bool()> &superseded, bool *ran)
                 continue;
             Change change{last, flags, {}};
             for (int column = 0; column < compared; ++column)
-                change.text << read.value(2 + column);
+                change.text << storedText(read.value(8 + column));
             changes << change;
         }
         if (read.lastError().isValid())
@@ -4452,13 +4486,10 @@ bool Store::updateLibrary(const std::function<bool()> &stopped, int batches, Lib
 #endif
     StoreQuery read(m_db);
     read.setForwardOnly(true);
-    // The text as stored too, as bytes: text that is not valid UTF-8 (a
-    // lone surrogate an older readstr stored, say) reads as U+FFFD, and so
-    // never compares equal to itself bound back as read.
-    if (!read.prepare(QStringLiteral("SELECT id, title, author, summary, content, address, url,"
-                                     " CAST(title AS BLOB), CAST(author AS BLOB), CAST(summary AS BLOB),"
-                                     " CAST(content AS BLOB), CAST(address AS BLOB), CAST(url AS BLOB) FROM items"
-                                     " WHERE id > ? AND id <= ? ORDER BY id LIMIT ?")))
+    // The text as stored too, as bytes (storedColumns()).
+    if (!read.prepare(QStringLiteral("SELECT id, title, author, summary, content, address, url%1 FROM items"
+                                     " WHERE id > ? AND id <= ? ORDER BY id LIMIT ?")
+                          .arg(storedColumns(6))))
         return fail(read.lastError().text());
     struct Row {
         qint64 id = 0;
@@ -4519,13 +4550,9 @@ bool Store::updateLibrary(const std::function<bool()> &stopped, int batches, Lib
             Row row;
             row.id = read.value(0).toLongLong();
             for (int column = 7; column <= 12; ++column) {
-                const QVariant value = read.value(column);
-                QByteArray stored = value.toByteArray();
-                bytes += stored.size();
-                // Bound as a blob of no bytes, not as NULL, when it is one.
-                if (!value.isNull() && stored.isNull())
-                    stored = QByteArray("");
-                row.text << (value.isNull() ? QVariant() : QVariant(stored));
+                const QVariant stored = storedText(read.value(column));
+                bytes += stored.toByteArray().size();
+                row.text << stored;
             }
             const QString title = read.value(1).toString(), author = read.value(2).toString(),
                           summary = read.value(3).toString(), content = read.value(4).toString(),
@@ -4582,16 +4609,8 @@ bool Store::updateLibrary(const std::function<bool()> &stopped, int batches, Lib
             StoreQuery check(m_db), update(m_db), index(m_db);
             // An item whose text changed since it was read was saved since,
             // flags and words, with this readstr's code, and one that is
-            // gone must not be indexed again. The text is compared as
-            // stored, NULL as empty but for the address, as textUnchanged()
-            // compares it.
-            if (!check.prepare(QStringLiteral("SELECT filter_flags FROM items WHERE id = ?"
-                                              " AND COALESCE(CAST(title AS BLOB), x'') = COALESCE(?, x'')"
-                                              " AND COALESCE(CAST(author AS BLOB), x'') = COALESCE(?, x'')"
-                                              " AND COALESCE(CAST(summary AS BLOB), x'') = COALESCE(?, x'')"
-                                              " AND COALESCE(CAST(content AS BLOB), x'') = COALESCE(?, x'')"
-                                              " AND CAST(address AS BLOB) IS ?"
-                                              " AND COALESCE(CAST(url AS BLOB), x'') = COALESCE(?, x'')"))
+            // gone must not be indexed again.
+            if (!check.prepare(QStringLiteral("SELECT filter_flags FROM items WHERE id = ?") + textUnchanged(6))
                 || !update.prepare(QStringLiteral("UPDATE items SET filter_flags = ? WHERE id = ?")))
                 return fail(check.lastError().isValid() ? check.lastError().text() : update.lastError().text());
             if (place->reindex && !prepareIndex(index))
@@ -4747,14 +4766,14 @@ int Store::markReadByFilter(const QString &ruleId, const std::function<bool()> &
     const int compared = needsContent ? 6 : 2;
     StoreQuery read(m_db);
     read.setForwardOnly(true);
-    read.prepare(QStringLiteral("SELECT id, title, author, %1 FROM items WHERE is_read = 0 AND id > ?"
+    read.prepare(QStringLiteral("SELECT id, title, author, %1%2 FROM items WHERE is_read = 0 AND id > ?"
                                 " ORDER BY id LIMIT ?")
-                     .arg(contentColumns(needsContent)));
+                     .arg(contentColumns(needsContent), storedColumns(compared)));
     const QString updateSql = QStringLiteral("UPDATE items SET is_read = 1, read_at = ? WHERE id = ? AND is_read = 0")
                               + textUnchanged(compared);
     struct Match {
         qint64 id = 0;
-        // The text it matched in, as read.
+        // The text it matched in, as stored.
         QVariantList text;
     };
     qint64 last = 0;
@@ -4786,7 +4805,7 @@ int Store::markReadByFilter(const QString &ruleId, const std::function<bool()> &
                 continue;
             Match match{last, {}};
             for (int column = 0; column < compared; ++column)
-                match.text << read.value(1 + column);
+                match.text << storedText(read.value(7 + column));
             matches << match;
         }
         if (read.lastError().isValid()) {
