@@ -14910,6 +14910,99 @@ private slots:
         QVERIFY(states.value("second-a").first && !states.value("second-b").first);
     }
 
+    // Marking a searched view read by its words marks the articles in the
+    // search that hold the words as the library has them when it marks:
+    // one that leaves the search after the scan, or after the view's tags
+    // are read but before the scan, is not marked, nor is one that joins
+    // the search after the scan, which the list did not have.
+    void markingASearchedViewReadByWordsMarksOnlyItsMatches()
+    {
+        QTemporaryDir dir;
+        const QString path = dir.path() + "/readstr.db";
+        Store store;
+        QVERIFY(store.open(path));
+        const qint64 feed = store.addFeed("https://a.invalid/feed", "A");
+        QVERIFY(store.setFeedTags(feed, {"code"}));
+        QList<ParsedItem> items;
+        for (const char *title : {"Rustacean news", "Rustacean blog", "Gopher news", "Rustacean news leaves",
+                                  "Rustacean news leaves early", "Gopher news joins"}) {
+            ParsedItem item;
+            item.guid = item.title = title;
+            items << item;
+        }
+        QCOMPARE(store.saveItems(feed, items), 6);
+        const qint64 marked = articleIdOf(store, "Rustacean news");
+        const qint64 leaves = articleIdOf(store, "Rustacean news leaves");
+        const qint64 early = articleIdOf(store, "Rustacean news leaves early");
+        const qint64 joins = articleIdOf(store, "Gopher news joins");
+        const auto index = [&path](qint64 id, const QString &title) {
+            return rawExec(path, QString("INSERT OR REPLACE INTO items_fts (rowid, title, author, body)"
+                                         " VALUES (%1, '%2', '', '')")
+                                     .arg(id)
+                                     .arg(title));
+        };
+        QString error;
+        Store::wordsScopeHook = [&] { error += index(early, "Gopher news"); };
+        Store::filterWriteHook = [&] {
+            error += index(leaves, "Gopher news");
+            error += index(joins, "Rustacean news");
+        };
+        const auto unhook = qScopeGuard([] {
+            Store::wordsScopeHook = nullptr;
+            Store::filterWriteHook = nullptr;
+        });
+        ArticleFilter filter;
+        filter.tags = {"code"};
+        filter.query = "rusta";
+        filter.includeWords = {"news"};
+        QList<ReadChange> changes;
+        QCOMPARE(store.markRead(filter, store.counts()->lastId, &changes), 1);
+        QCOMPARE(error, QString());
+        QCOMPARE(changes.size(), 1);
+        QCOMPARE(changes.value(0).id, marked);
+        QCOMPARE(rawCount(path, "SELECT COUNT(*) FROM items WHERE is_read = 1"), 1);
+        QVERIFY(store.readState(marked)->read);
+    }
+
+    // A searched view by words where no article holds the words marks none
+    // without taking the write lock, so another connection holding it does
+    // not make the mark fail.
+    void markingASearchedViewReadByWordsWithNoneHoldingThemTakesNoWriteLock()
+    {
+        QTemporaryDir dir;
+        const QString path = dir.path() + "/readstr.db";
+        Store store;
+        QVERIFY(store.open(path));
+        const qint64 feed = store.addFeed("https://a.invalid/feed", "A");
+        QList<ParsedItem> items;
+        for (const char *title : {"Rustacean blog", "Gopher news"}) {
+            ParsedItem item;
+            item.guid = item.title = title;
+            items << item;
+        }
+        QCOMPARE(store.saveItems(feed, items), 2);
+        {
+            QSqlDatabase writer = QSqlDatabase::addDatabase("QSQLITE", "wordsWriter");
+            writer.setDatabaseName(path);
+            QVERIFY(writer.open());
+            QSqlQuery query(writer);
+            QVERIFY(query.exec("BEGIN IMMEDIATE"));
+            ArticleFilter filter;
+            filter.query = "rusta";
+            filter.includeWords = {"news"};
+            QList<ReadChange> changes;
+            bool overflow = true;
+            QCOMPARE(store.markRead(filter, store.counts()->lastId, &changes, 10, &overflow), 0);
+            QVERIFY(changes.isEmpty());
+            QVERIFY(!overflow);
+            QVERIFY(query.exec("ROLLBACK"));
+            query = QSqlQuery();
+            writer.close();
+        }
+        QSqlDatabase::removeDatabase("wordsWriter");
+        QCOMPARE(rawCount(path, "SELECT COUNT(*) FROM items WHERE is_read = 1"), 0);
+    }
+
     // A view's words are found across a soft hyphen, `&shy;` in the text or
     // the character in a title, summary, or author, and a word given with
     // one finds the word without it, so a mute word is not slipped past.

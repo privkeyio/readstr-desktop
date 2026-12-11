@@ -811,14 +811,16 @@ private:
     const KeywordFilter::Rules *compiledFilterRules();
     // The filter rules as kept, one JSON text each, in order.
     QStringList filterSource(bool *ok);
-    // articles() and markRead() for a filter with words, `match` its
-    // search, and `where` what markRead() works out: the WHERE clause, its
-    // values added to those it is given, as the library has it when called.
+    // articles() and markRead() for a filter with words, `match` and
+    // `search` its search, and `where` what markRead() works out: the WHERE
+    // clause, its values added to those it is given, as the library has it
+    // when called, with the search or, when its second argument is false,
+    // without it.
     QList<Article> articlesByWords(const ArticleFilter &filter, const QString &match, bool *scanCapped,
                                    QList<qint64> *scannedIds);
-    int markReadByWords(const ArticleFilter &filter, qint64 upToId,
-                        const std::function<QString(QVariantList &)> &where, qint64 now, QList<ReadChange> *changes,
-                        qsizetype maxChanges, bool *overflow);
+    int markReadByWords(const ArticleFilter &filter, qint64 upToId, const QString &search,
+                        const std::function<QString(QVariantList &, bool)> &where, qint64 now,
+                        QList<ReadChange> *changes, qsizetype maxChanges, bool *overflow);
 
     QString m_connection;
     QSqlDatabase m_db;
