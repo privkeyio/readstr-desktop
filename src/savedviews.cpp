@@ -392,8 +392,8 @@ int save(Store &store, const std::function<QString(QList<SavedView> &)> &change,
         for (qsizetype i = 0; i < views.size(); ++i)
             views[i].view.insert("order", int(i));
         // The mark goes to the account the views were read under; with none
-        // set there is nothing to mark.
-        return store.replaceSavedViews(views) && (account.pubkey.isEmpty() || store.markViewsEdited(account.pubkey));
+        // set, to the library, for the account that takes the views next.
+        return store.replaceSavedViews(views) && store.markViewsEdited(account.pubkey);
     });
     if (saved)
         return 1;

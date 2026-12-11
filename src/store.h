@@ -196,7 +196,11 @@ int publishBit(int kind);
 // since they last went out. Unlike the views' own bit, which "Publish now"
 // sets too, it lets the views be published over a list the relays hold
 // (Sync::drafts()), and only a publish built after the last edit clears it
-// (SyncAccount::viewsEdits, Sync::recordPublished()).
+// (SyncAccount::viewsEdits, Sync::recordPublished()). It is never stored
+// with the account, but kept with the library, so an edit made while no
+// account is set, or before syncing stopped, goes out once the account the
+// views belong to, or the first one to take views of nobody's, is set
+// (Store::setSyncAccount()).
 inline constexpr int viewsEditedBit = 8;
 // Also in SyncAccount::publishPending, as Store::syncAccount() reads it:
 // some feed or category is marked as changed here and not published yet
@@ -524,7 +528,9 @@ public:
     // afresh, forgetting what was applied for the last. The saved views
     // become `pubkey`'s; when they are another account's
     // (savedViewsOfAnother()), it fails unless `dropOtherViews`, which
-    // deletes them, mute words and unpublished edits included. The feeds'
+    // deletes them, mute words and unpublished edits included. An edit
+    // made with no owner that left no view is dropped, having nothing of
+    // this library's to publish over `pubkey`'s list. The feeds'
     // tags and the categories' colors and icons become `pubkey`'s too
     // (subscriptions_owner): those of `pubkey` itself are kept, with their
     // marks (PendingEdits), which publish them; those of another account,
@@ -542,8 +548,9 @@ public:
     // failure. Changes made before any account was set are nobody's.
     std::optional<bool> subscriptionEditsOfAnother(const QString &pubkey);
     // Whether there are saved views pulled or edited under an account other
-    // than `pubkey`, even one no longer set; null on failure. Views made
-    // before any account was set are nobody's.
+    // than `pubkey`, even one no longer set, or an edit to them not
+    // published yet (viewsEditedBit), even one that deleted every view;
+    // null on failure. Views made before any account was set are nobody's.
     std::optional<bool> savedViewsOfAnother(const QString &pubkey);
     // Every feed and category marked as changed here and not published,
     // with the number of its last change; null on failure.
@@ -556,7 +563,7 @@ public:
     // marks, saved views, tags, and category styles stay, still those of
     // the account (Store::savedViewsOfAnother(),
     // subscriptionEditsOfAnother()), with the marks of the changes made here
-    // not published yet (PendingEdits).
+    // not published yet (PendingEdits, viewsEditedBit).
     bool clearSyncAccount();
     // Moves the d tag's watermark up to the event `createdAt` and
     // `eventId`, never down, in NostrEvent::isNewerThan's order.
@@ -649,9 +656,10 @@ public:
     bool restoreOrganization(const OrganizeChange &change, bool undo, bool *lasting = nullptr);
 
     // Marks the saved views, edited here, to publish for the sync account
-    // `pubkey` (publishBit() and viewsEditedBit), and counts the edit
-    // (SyncAccount::viewsEdits); fails when the account set is another.
-    // Meant for the transaction that edits them (SavedViews::save()).
+    // `pubkey` (publishBit() and viewsEditedBit), or with `pubkey` empty
+    // while none is set, for the account that takes them next, and counts
+    // the edit (SyncAccount::viewsEdits); fails when the account set is
+    // another. Meant for the transaction that edits them (SavedViews::save()).
     bool markViewsEdited(const QString &pubkey);
 
     // The keyword filter rules, in order. They stay in this library and
