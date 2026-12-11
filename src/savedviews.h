@@ -119,9 +119,10 @@ QString move(QList<SavedView> &views, const QString &id, qsizetype index);
 // Reads the saved views, lets `change` edit them, and saves them numbered
 // again in their order, with them marked to publish for the sync account,
 // or with none set for the next one to take them (Store::markViewsEdited()),
-// in one transaction, so a pull meanwhile is never lost and the change
-// never stays unpublished. Returns 1 once saved, 0 when `change` refused,
-// with why in `problem`, and -1 when the library failed (Store::lastError()).
+// along with the views whose rules or names changed, in one transaction,
+// so a pull meanwhile is never lost and the change never stays
+// unpublished. Returns 1 once saved, 0 when `change` refused, with why in
+// `problem`, and -1 when the library failed (Store::lastError()).
 // With `expectedPubkey`, the pubkey of the sync account the change was
 // worked out under (empty for none), it refuses too, saying
 // accountChanged(), when the account set is another by then.

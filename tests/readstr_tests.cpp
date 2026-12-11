@@ -15997,8 +15997,10 @@ private slots:
     }
 
     // A pull after a change here merges as the web app's mergeViewLists
-    // does: the remote views first, with the mute words kept here, then the
-    // ones only here; and the change still goes out, merged.
+    // does: the remote views first, then the ones only here; and the change
+    // still goes out, merged. Until it has, a view edited here stays as it
+    // is here, mute words included, so a rename in the web app loses to the
+    // one waiting to go out.
     void syncMergesAPullAfterAViewEditedHere()
     {
         QTemporaryDir dir;
@@ -16030,6 +16032,8 @@ private slots:
         }, &problem), 1);
         const QList<SavedView> local = store.savedViews();
         QCOMPARE(local.size(), 2);
+        const auto edited = store.savedViewsEditedHere();
+        QCOMPARE(edited, std::optional<QSet<QString>>(QSet<QString>{"a", "c"}));
 
         // The web app, meanwhile: a renamed there, b kept, d made.
         const QJsonObject newer = viewsEvent({QJsonObject{{"id", "d"}, {"name", "D"}},
@@ -16040,7 +16044,7 @@ private slots:
         QVERIFY2(outcome.error.isEmpty() && outcome.problems.isEmpty(), qPrintable(outcome.problems.join("; ")));
         const QList<SavedView> merged = store.savedViews();
         const QList<SavedView> expected =
-            Sync::mergeViews(local, *Sync::parseViews(newer.value("content").toString()));
+            Sync::mergeViews(local, *Sync::parseViews(newer.value("content").toString()), {}, *edited);
         QStringList ids;
         for (const SavedView &view : merged)
             ids << view.id;
@@ -16053,7 +16057,7 @@ private slots:
             QCOMPARE(merged.at(i).view, expected.at(i).view);
             QCOMPARE(merged.at(i).exclude, expected.at(i).exclude);
         }
-        QCOMPARE(merged.at(1).view.value("name").toString(), QString("A web"));
+        QCOMPARE(merged.at(1).view.value("name").toString(), QString("A here"));
         QCOMPARE(merged.at(1).exclude, QStringList{"mute"});
 
         QVERIFY(store.syncAccount().publishPending & viewsEditedBit);
@@ -16061,6 +16065,230 @@ private slots:
         QCOMPARE(drafts.events.size(), 1);
         QVERIFY(!drafts.events.first().content.contains("mute"));
         QCOMPARE(Sync::parseViews(drafts.events.first().content)->size(), 4);
+    }
+
+    // A view on both sides whose id is in keepLocal is the one here, with
+    // its mute words, in the remote one's place and slot; any other is the
+    // remote one, keeping the mute words here. One only on the relays comes
+    // in, one only here stays unless the list held before had it as it is
+    // here, whether or not it is in keepLocal.
+    void mergeViewsKeepsTheViewsEditedHere()
+    {
+        const QList<SavedView> local{savedView("a", {{"name", "A here"}, {"order", 0}}, {"mute"}),
+                                     savedView("c", {{"name", "C"}, {"order", 1}}),
+                                     savedView("gone", {{"name", "Gone"}, {"order", 2}}),
+                                     savedView("e", {{"name", "E here"}, {"order", 3}}, {"e-mute"})};
+        const QList<SavedView> remote{savedView("d", {{"name", "D"}, {"order", 0}}),
+                                      savedView("a", {{"name", "A web"}, {"order", 1}}),
+                                      savedView("b", {{"name", "B"}, {"order", 2}}),
+                                      savedView("e", {{"name", "E web"}, {"order", 3}})};
+        const QList<SavedView> previous{savedView("gone", {{"name", "Gone"}, {"order", 0}})};
+        const auto summary = [](const QList<SavedView> &views) {
+            QStringList list;
+            for (const SavedView &view : views)
+                list << view.id + "=" + view.view.value("name").toString() + "/" + view.exclude.join(",") + "@"
+                            + QString::number(view.view.value("order").toInt());
+            return list;
+        };
+        QCOMPARE(summary(Sync::mergeViews(local, remote, previous, {"a", "c", "gone", "b"})),
+                 (QStringList{"d=D/@0", "a=A here/mute@1", "c=C/@2", "b=B/@3", "e=E web/e-mute@4"}));
+        QCOMPARE(summary(Sync::mergeViews(local, remote, previous)),
+                 (QStringList{"d=D/@0", "a=A web/mute@1", "c=C/@2", "b=B/@3", "e=E web/e-mute@4"}));
+        QCOMPARE(summary(Sync::mergeViews(local, {}, {}, {"a"})), summary(Sync::mergeViews(local, {})));
+
+        // Kept, a view takes the remote one's place, not its own, so the
+        // order is the list's: a, moved first here, stays last as there.
+        const QList<SavedView> moved{savedView("a", {{"name", "A here"}, {"order", 0}}),
+                                     savedView("b", {{"name", "B"}, {"order", 1}})};
+        const QList<SavedView> there{savedView("b", {{"name", "B web"}, {"order", 0}}),
+                                     savedView("x", {{"name", "X"}, {"order", 1}}),
+                                     savedView("a", {{"name", "A"}, {"order", 2}})};
+        QCOMPARE(summary(Sync::mergeViews(moved, there, {}, {"a"})),
+                 (QStringList{"b=B web/@0", "x=X/@1", "a=A here/@2"}));
+        // Of two local views with one id, the first counts.
+        const QList<SavedView> twice{savedView("a", {{"name", "First"}}, {"one"}),
+                                     savedView("a", {{"name", "Second"}}, {"two"})};
+        QCOMPARE(summary(Sync::mergeViews(twice, {savedView("a", {{"name", "Web"}})}, {}, {"a"})),
+                 QStringList{"a=First/one@0"});
+        QCOMPARE(summary(Sync::mergeViews(twice, {savedView("a", {{"name", "Web"}})})), QStringList{"a=Web/one@0"});
+    }
+
+    // A pull applies the views of a fresh list over the ones here only when
+    // no edit here waits to go out; with one, the views here win.
+    void syncKeepsViewsEditedHereUntilPublished()
+    {
+        for (const bool marked : {false, true}) {
+            QTemporaryDir dir;
+            Store store;
+            QVERIFY(store.open(dir.path() + "/readstr.db"));
+            QVERIFY(store.setSyncAccount(syncNpub(), syncPubkey(), {}));
+            const qint64 now = QDateTime::currentSecsSinceEpoch() - 3600;
+            const auto pull = [&store](const QJsonArray &views, qint64 at) {
+                const Sync::Outcome outcome =
+                    Sync::apply(store, store.syncAccount(), syncResult({viewsEvent(views, at)}));
+                return outcome.error + outcome.problems.join("; ");
+            };
+            QCOMPARE(pull({QJsonObject{{"id", "a"}, {"name", "A"}}}, now), QString());
+            QString problem;
+            QCOMPARE(SavedViews::save(store, [](QList<SavedView> &views) {
+                SavedView renamed = views.at(0);
+                renamed.view.insert("name", "A here");
+                renamed.exclude = {"mute"};
+                return SavedViews::replace(views, renamed);
+            }, &problem), 1);
+            if (!marked)
+                QVERIFY(store.markPublishPending(syncPubkey(), viewsEditedBit, false));
+            QCOMPARE(bool(store.syncAccount().publishPending & viewsEditedBit), marked);
+            QCOMPARE(pull({QJsonObject{{"id", "a"}, {"name", "A web"}}, QJsonObject{{"id", "w"}, {"name", "W"}}},
+                          now + 10),
+                     QString());
+            const QList<SavedView> views = store.savedViews();
+            QCOMPARE(views.size(), 2);
+            QCOMPARE(views.at(0).view.value("name").toString(), marked ? QString("A here") : QString("A web"));
+            QCOMPARE(views.at(0).exclude, QStringList{"mute"});
+            QCOMPARE(views.at(1).id, QString("w"));
+        }
+    }
+
+    // Only the views edited here hold against a pull: with y edited here,
+    // a rename of x in the web app still arrives, and the next publish
+    // carries both.
+    void syncKeepsOnlyTheViewsEditedHere()
+    {
+        QTemporaryDir dir;
+        Store store;
+        QVERIFY(store.open(dir.path() + "/readstr.db"));
+        QVERIFY(store.setSyncAccount(syncNpub(), syncPubkey(), {}));
+        const qint64 now = QDateTime::currentSecsSinceEpoch() - 3600;
+        const auto pull = [&store](const QJsonArray &views, qint64 at) {
+            const Sync::Outcome outcome = Sync::apply(store, store.syncAccount(), syncResult({viewsEvent(views, at)}));
+            return outcome.error + outcome.problems.join("; ");
+        };
+        QCOMPARE(pull({QJsonObject{{"id", "x"}, {"name", "X"}}, QJsonObject{{"id", "y"}, {"name", "Y"}}}, now),
+                 QString());
+        QString problem;
+        QCOMPARE(SavedViews::save(store, [](QList<SavedView> &views) {
+            views[1].view.insert("name", "Y here");
+            return QString();
+        }, &problem), 1);
+        QCOMPARE(store.savedViewsEditedHere(), std::optional<QSet<QString>>(QSet<QString>{"y"}));
+        QCOMPARE(pull({QJsonObject{{"id", "x"}, {"name", "X web"}}, QJsonObject{{"id", "y"}, {"name", "Y"}}},
+                      now + 10),
+                 QString());
+        QStringList names;
+        for (const SavedView &view : store.savedViews())
+            names << view.id + "=" + view.view.value("name").toString();
+        QCOMPARE(names, (QStringList{"x=X web", "y=Y here"}));
+        QVERIFY(store.syncAccount().publishPending & viewsEditedBit);
+        const Sync::Drafts drafts = Sync::drafts(store, syncPubkey(), {Sync::viewsKind}, {}, now + 20);
+        QCOMPARE(drafts.events.size(), 1);
+        const auto published = Sync::parseViews(drafts.events.first().content);
+        QVERIFY(published);
+        names.clear();
+        for (const SavedView &view : *published)
+            names << view.id + "=" + view.view.value("name").toString();
+        QCOMPARE(names, (QStringList{"x=X web", "y=Y here"}));
+    }
+
+    // A change here that a publish would not send otherwise, a move or new
+    // mute words, still marks the views to publish, but holds no view
+    // against a pull: renames in the web app arrive, in the list's order,
+    // and the mute words stay.
+    void syncTakesWebEditsOverAMoveOrMuteWordsHere()
+    {
+        QTemporaryDir dir;
+        Store store;
+        QVERIFY(store.open(dir.path() + "/readstr.db"));
+        QVERIFY(store.setSyncAccount(syncNpub(), syncPubkey(), {}));
+        const qint64 now = QDateTime::currentSecsSinceEpoch() - 3600;
+        const auto pull = [&store](const QJsonArray &views, qint64 at) {
+            const Sync::Outcome outcome = Sync::apply(store, store.syncAccount(), syncResult({viewsEvent(views, at)}));
+            return outcome.error + outcome.problems.join("; ");
+        };
+        QCOMPARE(pull({QJsonObject{{"id", "x"}, {"name", "X"}}, QJsonObject{{"id", "y"}, {"name", "Y"}}}, now),
+                 QString());
+        QString problem;
+        QCOMPARE(SavedViews::save(store, [](QList<SavedView> &views) { return SavedViews::move(views, "y", 0); },
+                                  &problem),
+                 1);
+        QCOMPARE(SavedViews::save(store, [](QList<SavedView> &views) {
+            views[1].exclude = {"mute"};
+            return QString();
+        }, &problem), 1);
+        QCOMPARE(store.savedViews().at(1).id, QString("x"));
+        QVERIFY(store.syncAccount().publishPending & viewsEditedBit);
+        QCOMPARE(store.savedViewsEditedHere(), std::optional<QSet<QString>>(QSet<QString>()));
+        QCOMPARE(pull({QJsonObject{{"id", "x"}, {"name", "X web"}}, QJsonObject{{"id", "y"}, {"name", "Y web"}}},
+                      now + 10),
+                 QString());
+        const QList<SavedView> views = store.savedViews();
+        QCOMPARE(views.size(), 2);
+        QCOMPARE(views.at(0).id, QString("x"));
+        QCOMPARE(views.at(0).view.value("name").toString(), QString("X web"));
+        QCOMPARE(views.at(0).exclude, QStringList{"mute"});
+        QCOMPARE(views.at(1).view.value("name").toString(), QString("Y web"));
+    }
+
+    // The views edited here are recorded with the mark and go with it: a
+    // publish built after the last edit clears them, one built before an
+    // edit made while it was out keeps them all; signing out and in again
+    // as the same npub keeps them, though they hold only while the views
+    // are the account set's; another npub's drop takes them. A view
+    // deleted here is forgotten.
+    void savedViewsEditedHereLastUntilPublished()
+    {
+        QTemporaryDir dir;
+        const QString path = dir.path() + "/readstr.db";
+        Store store;
+        QVERIFY(store.open(path));
+        QVERIFY(store.setSyncAccount(syncNpub(), syncPubkey(), {}));
+        QString problem;
+        const auto add = [&](const QString &id) {
+            return SavedViews::save(store, [&](QList<SavedView> &views) {
+                return SavedViews::add(views, savedView(id, {}));
+            }, &problem);
+        };
+        const auto edited = [&store] { return store.savedViewsEditedHere().value_or(QSet<QString>{"failed"}); };
+        const std::unique_ptr<LocalSigner> signer = LocalSigner::create(QByteArray(32, '\1'));
+        qint64 now = QDateTime::currentSecsSinceEpoch() - 3600;
+        const auto publish = [&](const Sync::Drafts &drafts) {
+            return Sync::recordPublished(store, syncPubkey(), signer->signNow(drafts.events.first()).first, now,
+                                         nullptr, nullptr, drafts.viewsEdits);
+        };
+
+        QCOMPARE(add("a"), 1);
+        QCOMPARE(edited(), QSet<QString>{"a"});
+        Sync::Drafts drafts = Sync::drafts(store, syncPubkey(), {Sync::viewsKind}, {}, now);
+        QCOMPARE(drafts.events.size(), 1);
+        QCOMPARE(add("b"), 1);
+        QCOMPARE(publish(drafts), QString());
+        QVERIFY(store.syncAccount().publishPending & viewsEditedBit);
+        QCOMPARE(edited(), (QSet<QString>{"a", "b"}));
+        drafts = Sync::drafts(store, syncPubkey(), {Sync::viewsKind}, {}, ++now);
+        QCOMPARE(drafts.events.size(), 1);
+        QCOMPARE(publish(drafts), QString());
+        QCOMPARE(store.syncAccount().publishPending & viewsEditedBit, 0);
+        QCOMPARE(edited(), QSet<QString>());
+        QCOMPARE(rawCount(path, "SELECT count(*) FROM saved_views_edited"), 0);
+
+        // Signed out, an edit is recorded, held only once the same npub is
+        // back; a view deleted here goes from the record.
+        QCOMPARE(add("c"), 1);
+        QVERIFY(store.clearSyncAccount());
+        QCOMPARE(edited(), QSet<QString>());
+        QCOMPARE(add("d"), 1);
+        QCOMPARE(SavedViews::save(store, [](QList<SavedView> &views) { return SavedViews::remove(views, "c"); },
+                                  &problem),
+                 1);
+        QCOMPARE(rawCount(path, "SELECT count(*) FROM saved_views_edited"), 1);
+        QVERIFY(store.setSyncAccount(syncNpub(), syncPubkey(), {}));
+        QCOMPARE(edited(), QSet<QString>{"d"});
+
+        // Another npub, told to drop the views, drops the record too.
+        const QString other(64, 'd');
+        QVERIFY(store.setSyncAccount(Nip19::npub(other), other, {}, true));
+        QCOMPARE(edited(), QSet<QString>());
+        QCOMPARE(rawCount(path, "SELECT count(*) FROM saved_views_edited"), 0);
     }
 
     // A view the last list held and a newer one lacks was deleted in the
@@ -16420,7 +16648,9 @@ private slots:
 
     // Moving to schema 22, the edit to the views marked for the account
     // moves to the library, and so do views kept in a library no account
-    // ever took, all of them made there.
+    // ever took, all of them made there. Either way every view there counts
+    // as edited here, as nothing says which were; in a library left
+    // unmarked, none does. Run again, it records them again.
     void storeMigratesTheViewsEditedMark()
     {
         QTemporaryDir dir;
@@ -16435,10 +16665,11 @@ private slots:
                 return SavedViews::add(views, savedView("a", {}));
             }, &problem), 1);
         }
-        for (const QString &path : {unowned, owned}) {
+        for (const QString &path : {marked, unowned, owned}) {
             Store store;
             QVERIFY(store.open(path));
-            QVERIFY(store.transaction([&] { return store.replaceSavedViews({savedView("a", {})}); }));
+            QVERIFY(store.transaction(
+                [&] { return store.replaceSavedViews({savedView("a", {}), savedView("b", {})}); }));
         }
         {
             Store store;
@@ -16447,7 +16678,8 @@ private slots:
             QVERIFY(store.clearSyncAccount());
         }
         for (const QString &path : {marked, unowned, owned})
-            for (const char *statement : {"DROP TABLE saved_views_unpublished", "PRAGMA user_version = 21"})
+            for (const char *statement :
+                 {"DROP TABLE saved_views_unpublished", "DROP TABLE saved_views_edited", "PRAGMA user_version = 21"})
                 QCOMPARE(rawExec(path, statement), QString());
         QCOMPARE(rawExec(marked, "UPDATE sync_account SET publish_pending = 12"), QString());
         for (const QString &path : {marked, unowned, owned}) {
@@ -16457,6 +16689,8 @@ private slots:
             if (path != marked)
                 QVERIFY(store.setSyncAccount(syncNpub(), syncPubkey(), {}));
             QCOMPARE(store.syncAccount().publishPending & viewsEditedBit, path == owned ? 0 : viewsEditedBit);
+            QCOMPARE(store.savedViewsEditedHere(),
+                     std::optional<QSet<QString>>(path == owned ? QSet<QString>() : QSet<QString>{"a", "b"}));
         }
         QCOMPARE(rawCount(marked, "SELECT publish_pending FROM sync_account"), publishBit(Sync::viewsKind));
 
@@ -16466,12 +16700,14 @@ private slots:
             QCOMPARE(rawExec(path, "PRAGMA user_version = 21"), QString());
         QCOMPARE(rawExec(marked, "UPDATE sync_account SET publish_pending = 12"), QString());
         QCOMPARE(rawExec(owned, "UPDATE sync_account SET publish_pending = 4"), QString());
+        QCOMPARE(rawExec(marked, "DELETE FROM saved_views_edited WHERE id = 'b'"), QString());
         for (const QString &path : {marked, owned}) {
             Store store;
             QVERIFY2(store.open(path), qPrintable(store.lastError()));
             QCOMPARE(store.schemaVersion(), 22);
             QCOMPARE(store.syncAccount().publishPending & viewsEditedBit, path == owned ? 0 : viewsEditedBit);
             QCOMPARE(rawCount(path, "SELECT count(*) FROM saved_views_unpublished"), path == owned ? 0 : 1);
+            QCOMPARE(rawCount(path, "SELECT count(*) FROM saved_views_edited"), path == owned ? 0 : 2);
             QCOMPARE(rawCount(path, "SELECT publish_pending FROM sync_account"), publishBit(Sync::viewsKind));
         }
         QCOMPARE(rawExec(marked, "PRAGMA user_version = 21"), QString());
@@ -17118,6 +17354,98 @@ private slots:
         QTRY_VERIFY_WITH_TIMEOUT(!backend.publishing(), 10000);
         QVERIFY2(backend.publishError().isEmpty(), qPrintable(backend.publishError()));
         QCOMPARE(viewsPublished().size(), 1);
+    }
+
+    // Signing out forgets the lists applied, so signing in again pulls the
+    // account's own list from before an edit here as fresh. The edit, made
+    // signed out or signed in and not published yet, keeps the views it
+    // changed and goes out with the next publish; a view deleted here while
+    // signed out comes back, as nothing tells it apart from one made in the
+    // web app. A view also gets its mute words back, which never left.
+    void backendKeepsViewsEditedBeforeSigningInAgain()
+    {
+        const auto run = [](bool signedOutEdit) {
+            QTemporaryDir dir;
+            FakeRelay relay;
+            relay.honourFilters = true;
+            relay.keepPublished = true;
+            const EnvironmentGuard guard({"READSTR_HOME"});
+            qputenv("READSTR_HOME", dir.path().toUtf8());
+            seedLibrary();
+            relay.events = {viewsEvent({QJsonObject{{"id", "x"}, {"name", "Old"}},
+                                        QJsonObject{{"id", "w"}, {"name", "Web"}}},
+                                       QDateTime::currentSecsSinceEpoch() - 100)};
+            FakeKeyStore keys;
+            keys.keys.insert(syncNpub(), QByteArray(32, '\1'));
+            Backend backend;
+            backend.setRelays({relay.url()});
+            backend.setPublishDelays(30, 30);
+            backend.setKeyStore(&keys);
+            QSignalSpy synced(&backend, &Backend::syncFinished);
+            QVERIFY(backend.setSyncNpub(syncNpub()));
+            QVERIFY(synced.wait(10000));
+            QTRY_VERIFY(backend.signingKeyStored());
+            QTRY_COMPARE(backend.savedViews().size(), 2);
+            const auto names = [&backend] {
+                QStringList list;
+                for (const SavedView &view : backend.savedViews())
+                    list << view.view.value("name").toString();
+                return list;
+            };
+            QCOMPARE(names(), (QStringList{"Old", "Web"}));
+
+            const auto rename = [&backend] {
+                QVariantMap form = backend.viewForm("x");
+                form.insert("name", "Renamed");
+                form.insert("exclude", "secret-mute");
+                return backend.saveView("x", form);
+            };
+            if (!signedOutEdit)
+                QVERIFY(rename());
+            backend.stopSync();
+            QTRY_VERIFY(backend.syncNpub().isEmpty());
+            if (signedOutEdit) {
+                QVERIFY(rename());
+                backend.deleteView("w");
+            }
+            QTRY_COMPARE(names(), signedOutEdit ? QStringList{"Renamed"} : (QStringList{"Renamed", "Web"}));
+            QVERIFY(relay.published.isEmpty());
+
+            QVERIFY(backend.setSyncNpub(syncNpub()));
+            QVERIFY(synced.wait(10000));
+            QTRY_COMPARE(names(), (QStringList{"Renamed", "Web"}));
+            QCOMPARE(backend.savedViews().first().exclude, QStringList{"secret-mute"});
+            Store store;
+            QVERIFY(store.open());
+            QVERIFY(store.syncAccount().publishPending & viewsEditedBit);
+
+            backend.publishNow();
+            const auto viewsPublished = [&relay] {
+                QList<QStringList> lists;
+                for (const QJsonObject &event : std::as_const(relay.published)) {
+                    if (event.value("kind").toInt() != Sync::viewsKind)
+                        continue;
+                    QStringList list;
+                    const QString content = event.value("content").toString();
+                    for (const QJsonValue &view :
+                         QJsonDocument::fromJson(content.toUtf8()).object().value("views").toArray())
+                        list << view["name"].toString();
+                    lists << list;
+                }
+                return lists;
+            };
+            QTRY_COMPARE_WITH_TIMEOUT(viewsPublished().size(), 1, 10000);
+            QTRY_VERIFY(!backend.publishing());
+            QVERIFY2(backend.publishError().isEmpty(), qPrintable(backend.publishError()));
+            QCOMPARE(viewsPublished().first(), (QStringList{"Renamed", "Web"}));
+            QVERIFY(!relay.published.last().value("content").toString().contains("secret-mute"));
+            QTRY_COMPARE(store.syncAccount().publishPending & viewsEditedBit, 0);
+            QCOMPARE(names(), (QStringList{"Renamed", "Web"}));
+        };
+        run(true);
+        if (QTest::currentTestFailed())
+            return;
+        run(false);
     }
 
     // The view dialog, keyboard first: Ctrl+Shift+N makes a view, F2 edits

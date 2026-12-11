@@ -4,6 +4,7 @@
 #include <QHash>
 #include <QJsonObject>
 #include <QList>
+#include <QSet>
 #include <QSqlDatabase>
 #include <QString>
 #include <QStringList>
@@ -659,8 +660,16 @@ public:
     // `pubkey` (publishBit() and viewsEditedBit), or with `pubkey` empty
     // while none is set, for the account that takes them next, and counts
     // the edit (SyncAccount::viewsEdits); fails when the account set is
-    // another. Meant for the transaction that edits them (SavedViews::save()).
-    bool markViewsEdited(const QString &pubkey);
+    // another. Meant for the transaction that edits them (SavedViews::save()),
+    // after the views are saved: it records the ids in `edited`, the views
+    // whose rules or names changed, until a publish clears the mark, and
+    // forgets those of views no longer here.
+    bool markViewsEdited(const QString &pubkey, const QStringList &edited = {});
+    // The ids of the saved views whose rules or names were edited here and
+    // not published since (markViewsEdited()), while the views and their
+    // mark are the sync account's (viewsEditedBit); none otherwise. Null on
+    // failure.
+    std::optional<QSet<QString>> savedViewsEditedHere();
 
     // The keyword filter rules, in order. They stay in this library and
     // are never published. An entry that is not a rule this version would
