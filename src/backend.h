@@ -734,12 +734,15 @@ private:
     // gone, as a sync pull does.
     bool loadViews();
     // Changes the saved views on the worker (SavedViews::save()), only
-    // while the sync account is still `pubkey` (empty for none), saying in
-    // the status bar why it could not, with `failure`, then publishes them
-    // and shows them, and calls `finished`, and `failed` with the message
-    // when it could not.
+    // while the sync account is still `pubkey` (empty for none) and the
+    // views still belong to the account `owner` holds, or, with it holding
+    // none, recording there the one they belong to, saying in the status bar
+    // why it could not, with `failure`, then publishes them and shows them,
+    // and calls `finished`, and `failed` with the message when it could not.
+    // `owner` is read and written only on the worker.
     void changeViews(std::function<QString(QList<SavedView> &)> change, const QString &failure,
                      const Finished &finished, const std::shared_ptr<UndoState> &undo, const QString &pubkey,
+                     const std::shared_ptr<std::optional<QString>> &owner,
                      const std::function<void(const QString &)> &failed = {});
     // Changes the views as `change` does, or does again (`undo` false) or
     // undoes as `reverse` does, as an action undo() can undo, labelled with
@@ -908,6 +911,9 @@ private:
     SourceModel m_sources;
     ArticleModel m_articles;
     QList<SavedView> m_views;
+    // The account m_views belonged to when loadViews() read them
+    // (Store::savedViewsOwner()), empty for nobody; null when unread.
+    std::optional<QString> m_viewsOwner;
     // Each feed's tags as the sources pane was last given them, so a
     // selected view of tags whose feeds change lists theirs.
     QHash<qint64, QStringList> m_feedTags;

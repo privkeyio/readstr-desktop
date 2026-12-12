@@ -415,6 +415,10 @@ const SavedView *Backend::savedView(const QString &id) const {
 bool Backend::loadViews() {
     if (!m_storeOpen)
         return false;
+    // Read before the views, so the owner is never one that came after
+    // them: at worst one before, which the next change refuses as the views
+    // having changed hands, and reads both again.
+    m_viewsOwner = m_store.savedViewsOwner();
     const QList<SavedView> views = m_store.savedViews();
     if (!m_store.lastError().isEmpty()) {
         setStatus(tr("Cannot read the saved views: %1").arg(m_store.lastError()), true);
@@ -3701,13 +3705,20 @@ void Backend::stepView(int step) {
 
 void Backend::changeViews(std::function<QString(QList<SavedView> &)> change, const QString &failure,
                           const Finished &finished, const std::shared_ptr<UndoState> &undo, const QString &pubkey,
+                          const std::shared_ptr<std::optional<QString>> &owner,
                           const std::function<void(const QString &)> &failed) {
     // Why `change` refused, as a view gone meanwhile: written on the worker,
     // read here once its write is done.
     auto problem = std::make_shared<QString>();
     writeOnWorker(
-        [change = std::move(change), problem, pubkey](Store &store) {
-            return SavedViews::save(store, change, problem.get(), pubkey);
+        [change = std::move(change), problem, pubkey, owner, undo](Store &store) {
+            const int saved = SavedViews::save(store, change, problem.get(), pubkey, owner.get());
+            // A step refused leaves the undo or redo queued behind it nothing
+            // to reverse, as one that failed does (runWrite()): marked here,
+            // before the worker takes that one, which then skips.
+            if (saved == 0 && undo)
+                undo->failed = true;
+            return saved;
         },
         failure,
         [this, failure, finished, problem, failed, pubkey](const WriteResult &result) {
@@ -3748,15 +3759,21 @@ void Backend::changeViewsUndoably(std::function<QString()> label, const ViewChan
     command->savedViews = true;
     // The account the views are changed under, which its undo and redo are
     // checked against too: one queued before the account changed may run
-    // before reloadSyncAccount() forgets it.
+    // before reloadSyncAccount() forgets it. So is the one the views belong
+    // to, the one they belonged to when this window last read them, or,
+    // unknown, the one the change finds on the worker, where its undo and
+    // redo read it after: with no account set, another process may give
+    // them to another npub and sign out again before this window notices.
     const QString pubkey = m_syncAccount.pubkey;
-    command->apply = [this, change, reverse, pubkey, state = command->state](bool undo, const Finished &finished) {
+    const auto owner = std::make_shared<std::optional<QString>>(m_viewsOwner);
+    command->apply = [this, change, reverse, pubkey, owner, state = command->state](bool undo,
+                                                                                    const Finished &finished) {
         // A view changed since cannot be tried again: the command goes.
         ViewChange step = [step = undo ? reverse : change](QList<SavedView> &views) {
             const QString why = step(views);
             return why == SavedViews::changedMeanwhile() ? tr("the view has changed since") : why;
         };
-        changeViews(std::move(step), undoFailure(undo), finished, state, pubkey);
+        changeViews(std::move(step), undoFailure(undo), finished, state, pubkey, owner);
     };
     pushUndo(command);
     changeViews(
@@ -3767,7 +3784,7 @@ void Backend::changeViewsUndoably(std::function<QString()> label, const ViewChan
             if (done)
                 done();
         },
-        command->state, pubkey, failed);
+        command->state, pubkey, owner, failed);
 }
 
 QStringList Backend::categoryNames() const {
