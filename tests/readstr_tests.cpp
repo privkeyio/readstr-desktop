@@ -16783,11 +16783,14 @@ private slots:
     // list the relays had as it applied it last, counts as changed only
     // the views a publish would send otherwise than that list has them:
     // not one only moved or given mute words here, whose rename in the web
-    // app then arrives. Holding a list that is not the one applied last, it
-    // counts every view.
+    // app then arrives. Holding no list, one that is not the one applied
+    // last, or one it cannot read, it counts none, so a pull takes every
+    // view the relays list, while the list is still marked to publish.
     void storeMigratesTheViewsEditedAgainstTheListHeld()
     {
-        for (const bool current : {true, false}) {
+        for (const char *cache : {"", "UPDATE sync_remote SET event_id = 'other'", "DELETE FROM sync_remote",
+                                  "UPDATE sync_remote SET content = 'not json'"}) {
+            const bool current = !*cache;
             QTemporaryDir dir;
             const QString path = dir.path() + "/readstr.db";
             const qint64 now = QDateTime::currentSecsSinceEpoch() - 3600;
@@ -16811,7 +16814,7 @@ private slots:
                 }, &problem), 1);
             }
             if (!current)
-                QCOMPARE(rawExec(path, "UPDATE sync_remote SET event_id = 'other'"), QString());
+                QCOMPARE(rawExec(path, cache), QString());
             for (const char *statement :
                  {"DROP TABLE saved_views_unpublished", "DROP TABLE saved_views_edited",
                   "UPDATE sync_account SET publish_pending = publish_pending | 8", "PRAGMA user_version = 21"})
@@ -16820,17 +16823,17 @@ private slots:
             QVERIFY2(store.open(path), qPrintable(store.lastError()));
             QCOMPARE(store.schemaVersion(), 22);
             QVERIFY(store.syncAccount().publishPending & viewsEditedBit);
+            QCOMPARE(rawCount(path, "SELECT count(*) FROM saved_views_unpublished"), 1);
             QCOMPARE(store.savedViewsEditedHere(),
-                     std::optional<QSet<QString>>(current ? QSet<QString>{"y"} : QSet<QString>{"x", "y"}));
-            if (!current)
-                continue;
+                     std::optional<QSet<QString>>(current ? QSet<QString>{"y"} : QSet<QString>()));
             QCOMPARE(pull(store, {QJsonObject{{"id", "x"}, {"name", "X web"}}, QJsonObject{{"id", "y"}, {"name", "Y"}}},
                           now + 10),
                      QString());
             QStringList names;
             for (const SavedView &view : store.savedViews())
                 names << view.id + "=" + view.view.value("name").toString() + "/" + view.exclude.join(",");
-            QCOMPARE(names, (QStringList{"x=X web/mute", "y=Y here/"}));
+            QCOMPARE(names, (QStringList{"x=X web/mute", current ? "y=Y here/" : "y=Y/"}));
+            QVERIFY(store.syncAccount().publishPending & viewsEditedBit);
         }
     }
 

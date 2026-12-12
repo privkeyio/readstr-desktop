@@ -424,9 +424,10 @@ const QList<QStringList> migrations = {
         // of which views changed, so every view it holds counts as changed,
         // as of the edits counted so far, and does again if this runs again
         // while the row is there; migrate() then forgets the ones the list
-        // last pulled or published has as they are here
-        // (forgetViewsAsListed()). They go with that row, whatever deletes
-        // it.
+        // last pulled or published has as they are here, or all of them
+        // when the library holds no copy of the list it applied last
+        // (forgetViewsAsListed()), as a rerun holding none drops the marks
+        // edits made since too. They go with that row, whatever deletes it.
         "CREATE TABLE IF NOT EXISTS saved_views_edited (id TEXT PRIMARY KEY, views_edits INTEGER NOT NULL)",
         "CREATE TRIGGER IF NOT EXISTS saved_views_edited_unmarked AFTER DELETE ON saved_views_unpublished BEGIN"
         " DELETE FROM saved_views_edited; END",
@@ -506,7 +507,8 @@ static_assert(searchIndexVersion < libraryUpdateVersion && windows1252ReferenceV
 
 // The migration that records which saved views were edited here, after
 // which migrate() forgets those the list of views last pulled or
-// published has as they are here (Store::forgetViewsAsListed()).
+// published has as they are here, or all of them with no copy of that list
+// held (Store::forgetViewsAsListed()).
 constexpr int viewsEditedVersion = 22;
 
 // Whether every article is indexed again after the migration to `version`.
@@ -1429,18 +1431,34 @@ bool Store::forgetViewsAsListed() {
     StoreQuery query(m_db);
     // The list the relays hold, as Sync::apply() takes it to tell what the
     // web app deleted: only the one applied last says what they hold now.
-    query.prepare(QStringLiteral("SELECT r.content FROM sync_remote r JOIN sync_applied a"
-                                 " ON a.d_tag = r.d_tag AND a.event_id = r.event_id WHERE r.d_tag = ?"
+    // With no list applied, every mark stays. That is a library never
+    // signed in, or signed out since: clearSyncState() forgets the list
+    // applied but keeps the views an earlier sign-in pulled, and nothing
+    // stored tells those from views made or edited here, so all count as
+    // edited and no edit is lost. A list applied with no copy of it held is
+    // another case, below.
+    query.prepare(QStringLiteral("SELECT r.content FROM sync_applied a LEFT JOIN sync_remote r"
+                                 " ON r.d_tag = a.d_tag AND r.event_id = a.event_id WHERE a.d_tag = ?"
                                  " AND EXISTS (SELECT 1 FROM saved_views_edited)"));
     query.addBindValue(QString::fromLatin1(Sync::dTag(Sync::viewsKind)));
     if (!query.exec())
         return fail(query.lastError().text());
     if (!query.next())
         return true;
-    const auto listed = Sync::parseViews(query.value(0).toString());
+    const auto listed = query.value(0).isNull() ? std::nullopt : Sync::parseViews(query.value(0).toString());
     query.finish();
-    if (!listed)
+    // Holding no copy it can read of the list applied last, as when a pull
+    // stopped before it stored one, nothing tells the views changed here
+    // from those only pulled, and marked, an unchanged view would keep its
+    // name over a newer one from the web app. So none stays marked, and a
+    // pull takes the relays' views as it did before views were marked one
+    // by one; the list is still marked, so it goes out with the next
+    // publish.
+    if (!listed) {
+        if (!query.exec(QStringLiteral("DELETE FROM saved_views_edited")))
+            return fail(query.lastError().text());
         return true;
+    }
     QHash<QString, QString> published;
     for (const SavedView &view : *listed)
         if (!published.contains(view.id))
