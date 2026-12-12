@@ -1,9 +1,11 @@
 #pragma once
 
 #include <QDateTime>
+#include <QHash>
 #include <QJsonObject>
 #include <QList>
 #include <QObject>
+#include <QSet>
 #include <QString>
 #include <QStringList>
 #include <QUrl>
@@ -23,14 +25,25 @@ struct NostrQuery {
     qint64 since = 0;
     // Relays to ask besides the pool's own, such as an nprofile's hints.
     QStringList extraRelays;
+    // Asks only the public ones among extraRelays, not the pool's own, as
+    // a follow-up to relays the query before it did not know of.
+    bool extraRelaysOnly = false;
+    // The relays get only the pool's grace period (Limits::graceMs) from
+    // the start, as though one had answered already: for a follow-up to a
+    // query that has been answered, which must not wait out a silent relay.
+    bool startInGrace = false;
     // When set, only events whose kind and d tag are one of these pairs,
     // asked for with one filter per pair. A careless relay may still send a
     // kind carrying another kind's d tag, which would take up the query's
-    // byte cap, so that is dropped here.
+    // byte cap, so that is dropped here. A kind outside 30000-39999 has no
+    // d tag, so its pair has an empty one and its filter names none.
     QList<std::pair<int, QString>> dTags;
     // When set, events whose content is longer are passed over rather than
     // kept, so a huge newer version cannot hide a smaller older one.
     qsizetype maxContentLength = 0;
+    // By kind, a cap that takes the place of maxContentLength, for a kind
+    // whose content is small, so it cannot take up the query's byte cap.
+    QHash<int, qsizetype> maxContentLengthByKind;
 
     // The NIP-01 filters of its REQ: one, or one per pair of dTags.
     QList<QJsonObject> filters() const;
@@ -47,8 +60,17 @@ struct NostrResult {
     int relays = 0;
     int answered = 0;
     // Relays that failed without ever connecting, which cannot hold
-    // anything this pull missed. The others that did not answer may.
+    // anything this pull missed, and those in refusedRelays. The others
+    // that did not answer may.
     int unreachable = 0;
+    // Relays named only in the query's extraRelays, never the pool's own,
+    // that refused the subscription with CLOSED "auth-required:" (NIP-42) or
+    // "restricted:" before sending any event, by RelayPool::relayKey(). Such
+    // a relay will not hand this app what it holds however long it waits,
+    // so it is counted with the unreachable ones; nor should it be sent a
+    // replacement for what it may hold, so a publish after this pull leaves
+    // it out.
+    QSet<QString> refusedRelays;
     // Set when no relay answered; the reasons, joined.
     QString error;
     // The events were cut off at the query's count or size cap.
@@ -66,8 +88,10 @@ struct NostrResult {
     // Every relay asked answered, nothing was cut off at a cap, and no hint
     // was left out, so nothing they hold was missed.
     bool complete() const { return ok() && answered == relays && !truncated && !deferred; }
-    // Every relay that connected answered, as the web app asks of a pull
-    // before it publishes a replacement, and nothing was cut off or left out.
+    // Every relay that connected answered with EOSE, as the web app asks of
+    // a pull before it publishes a replacement, and nothing was cut off or
+    // left out. Only a relay in refusedRelays is let off, which the web app
+    // never asks, and a publish after the pull does not reach either.
     bool settled() const { return ok() && answered + unreachable == relays && !truncated && !deferred; }
 };
 
@@ -145,6 +169,22 @@ public:
     // wss:// to a host that is not this machine or the local network: what
     // a relay hint from someone else's nprofile may name.
     static bool isPublicRelay(const QUrl &url);
+    // `relay` as the pool tells relays apart: "wss://host/" and "wss://host"
+    // are the same endpoint, and so are an explicit :443 on wss:// and a
+    // trailing dot on the host, but "/nostr/" and "/nostr" need not be.
+    static QUrl relayUrl(const QString &relay);
+    // relayUrl(relay) as a string: the relay's key, by which a query asks it
+    // once.
+    static QString relayKey(const QString &relay);
+    // An onion service, which cannot be reached without Tor and whose name
+    // would leak to DNS, so a relay someone else named is never one.
+    static bool isOnion(const QUrl &url);
+#ifdef READSTR_TESTS
+    // Only in the test build: relays isPublicRelay() takes as public, as
+    // they are written, so a FakeRelay on loopback can stand in for a relay
+    // someone else named.
+    static inline QStringList publicRelaysForTests;
+#endif
 
     using Release = std::function<void()>;
     // Runs the queries and returns at once. `each` runs on this object's
@@ -174,7 +214,12 @@ private:
     class Publication;
     friend class Connection;
     void pump(const std::shared_ptr<Batch> &batch);
-    void relayDone(const std::shared_ptr<Batch> &batch, int queryIndex, const QString &error, bool reached);
+    // `reached` is false for a relay that never connected; `refused` is set
+    // for one that closed the subscription as NostrResult::refusedRelays
+    // says, before any event, which counts only for a relay not the pool's.
+    void relayDone(const std::shared_ptr<Batch> &batch, int queryIndex, const QString &relay, const QString &error,
+                   bool reached, bool refused = false);
+    void startGrace(const std::shared_ptr<Batch> &batch, int queryIndex);
     void deliver(const std::shared_ptr<Batch> &batch, int queryIndex, const QString &error);
     // False when the event is forged; true when it was kept or is simply
     // not wanted.

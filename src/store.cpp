@@ -435,6 +435,19 @@ const QList<QStringList> migrations = {
         " COALESCE((SELECT views_edits FROM saved_views_owner WHERE id = 1), 0) FROM saved_views"
         " WHERE EXISTS (SELECT 1 FROM saved_views_unpublished)",
     },
+    {
+        // The write relays of the newest relay list (NIP-65, kind 10002) a
+        // pull found for the account, as a JSON array, and when the author
+        // published it and its id, so an older list a relay still holds never
+        // replaces it, and of two at the same time the same one always wins.
+        // A pull and a publish ask them besides the configured relays.
+        // One row at most, with the pubkey it is for, and gone with the
+        // account (clearSyncState()), so it never goes to another npub.
+        // Made only if missing, so a library whose version was set back runs
+        // this again without failing.
+        "CREATE TABLE IF NOT EXISTS sync_relay_list (id INTEGER PRIMARY KEY CHECK (id = 1),"
+        " pubkey TEXT NOT NULL, created_at INTEGER NOT NULL, event_id TEXT NOT NULL, relays TEXT)",
+    },
 };
 
 // Whether any feed or category is marked as changed here and not published
@@ -3446,6 +3459,19 @@ SyncAccount Store::syncAccount() {
         account.applied.insert(query.value(0).toString(), query.value(1).toLongLong());
         account.appliedIds.insert(query.value(0).toString(), query.value(2).toString());
     }
+    query.finish();
+    query.prepare(
+        QStringLiteral("SELECT relays, created_at, event_id FROM sync_relay_list WHERE id = 1 AND pubkey = ?"));
+    query.addBindValue(account.pubkey);
+    if (!query.exec()) {
+        fail(query.lastError().text());
+        return {};
+    }
+    if (query.next()) {
+        account.writeRelays = QJsonDocument::fromJson(query.value(0).toString().toUtf8()).toVariant().toStringList();
+        account.writeRelaysAt = query.value(1).toLongLong();
+        account.writeRelaysId = query.value(2).toString();
+    }
     return account;
 }
 
@@ -3599,7 +3625,8 @@ bool Store::setSyncAccount(const QString &npub, const QString &pubkey, const QSt
 bool Store::clearSyncState() {
     StoreQuery query(m_db);
     for (const char *statement :
-         {"DELETE FROM sync_account", "DELETE FROM sync_applied", "DELETE FROM sync_read", "DELETE FROM sync_remote"})
+         {"DELETE FROM sync_account", "DELETE FROM sync_applied", "DELETE FROM sync_read", "DELETE FROM sync_remote",
+          "DELETE FROM sync_relay_list"})
         if (!query.exec(QString::fromLatin1(statement)))
             return fail(query.lastError().text());
     return true;
@@ -3654,6 +3681,24 @@ bool Store::setSyncApplied(const QString &dTag, qint64 createdAt, const QString 
     query.addBindValue(dTag);
     query.addBindValue(createdAt);
     query.addBindValue(eventId);
+    return query.exec() || fail(query.lastError().text());
+}
+
+bool Store::setSyncWriteRelays(const QString &pubkey, const QStringList &relays, qint64 createdAt,
+                               const QString &eventId) {
+    StoreQuery query(m_db);
+    query.prepare(QStringLiteral(
+        "INSERT INTO sync_relay_list (id, pubkey, created_at, event_id, relays) SELECT 1, ?, ?, ?, ?"
+        " WHERE EXISTS (SELECT 1 FROM sync_account WHERE id = 1 AND pubkey = ?) ON CONFLICT(id)"
+        " DO UPDATE SET pubkey = excluded.pubkey, created_at = excluded.created_at, event_id = excluded.event_id,"
+        " relays = excluded.relays"
+        " WHERE excluded.created_at > sync_relay_list.created_at OR (excluded.created_at = sync_relay_list.created_at"
+        " AND excluded.event_id < sync_relay_list.event_id) OR excluded.pubkey <> sync_relay_list.pubkey"));
+    query.addBindValue(pubkey);
+    query.addBindValue(createdAt);
+    query.addBindValue(eventId);
+    query.addBindValue(jsonList(relays));
+    query.addBindValue(pubkey);
     return query.exec() || fail(query.lastError().text());
 }
 

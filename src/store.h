@@ -146,6 +146,12 @@ struct SyncAccount {
     QString pubkey;
     // The nprofile's relay hints, asked besides the configured relays.
     QStringList relays;
+    // The write relays of the newest relay list (NIP-65) a pull found for
+    // it, asked like the hints, and when the author published that list and
+    // its id; 0 and empty while none was found.
+    QStringList writeRelays;
+    qint64 writeRelaysAt = 0;
+    QString writeRelaysId;
     // When a pull last reached a relay and was merged, invalid until one has.
     QDateTime syncedAt;
     // The created_at and the id of the last event applied, by d tag.
@@ -573,6 +579,12 @@ public:
     // Moves the d tag's watermark up to the event `createdAt` and
     // `eventId`, never down, in NostrEvent::isNewerThan's order.
     bool setSyncApplied(const QString &dTag, qint64 createdAt, const QString &eventId);
+    // Records `relays` as the write relays of the relay list `eventId` that
+    // `pubkey` published at `createdAt`, only while `pubkey` is the account
+    // set and only over an older list in NostrEvent::isNewerThan's order
+    // (the lower id of two at the same time), never a newer or the same one.
+    bool setSyncWriteRelays(const QString &pubkey, const QStringList &relays, qint64 createdAt,
+                            const QString &eventId);
     bool recordSynced(const QDateTime &time);
     // Remembers `guids` in place of the last list and marks the unread
     // articles with any of them read, as saveItems() does for articles that
