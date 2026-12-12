@@ -418,14 +418,20 @@ const QList<QStringList> migrations = {
         " AND NOT EXISTS (SELECT 1 FROM saved_views_owner)",
         // Which views had their rules or names edited here while that row
         // was there, an id each, which a pull keeps as they are here
-        // (Sync::apply()). A library marked before has no record of which
-        // views changed, so every view it holds counts as changed, and
-        // does again if this runs again while the row is there.
-        // They go with that row, whatever deletes it.
-        "CREATE TABLE IF NOT EXISTS saved_views_edited (id TEXT PRIMARY KEY)",
+        // (Sync::apply()), with the count of edits (views_edits) its last
+        // edit made, so a publish drafted after it forgets it
+        // (Sync::recordPublished()). A library marked before has no record
+        // of which views changed, so every view it holds counts as changed,
+        // as of the edits counted so far, and does again if this runs again
+        // while the row is there; migrate() then forgets the ones the list
+        // last pulled or published has as they are here
+        // (forgetViewsAsListed()). They go with that row, whatever deletes
+        // it.
+        "CREATE TABLE IF NOT EXISTS saved_views_edited (id TEXT PRIMARY KEY, views_edits INTEGER NOT NULL)",
         "CREATE TRIGGER IF NOT EXISTS saved_views_edited_unmarked AFTER DELETE ON saved_views_unpublished BEGIN"
         " DELETE FROM saved_views_edited; END",
-        "INSERT OR IGNORE INTO saved_views_edited (id) SELECT id FROM saved_views"
+        "INSERT OR IGNORE INTO saved_views_edited (id, views_edits) SELECT id,"
+        " COALESCE((SELECT views_edits FROM saved_views_owner WHERE id = 1), 0) FROM saved_views"
         " WHERE EXISTS (SELECT 1 FROM saved_views_unpublished)",
     },
 };
@@ -497,6 +503,11 @@ constexpr int windows1252ReferenceVersion = 19;
 constexpr int libraryUpdateVersion = 21;
 static_assert(searchIndexVersion < libraryUpdateVersion && windows1252ReferenceVersion < libraryUpdateVersion,
               "library_update is made by the time migrate() records the work in it");
+
+// The migration that records which saved views were edited here, after
+// which migrate() forgets those the list of views last pulled or
+// published has as they are here (Store::forgetViewsAsListed()).
+constexpr int viewsEditedVersion = 22;
 
 // Whether every article is indexed again after the migration to `version`.
 // The index is filled with INSERT OR REPLACE, so filling it again over what
@@ -1133,6 +1144,11 @@ bool Store::migrate() {
             rollback();
             return fail(QStringLiteral("migration %1 failed: %2").arg(version + 1).arg(message));
         }
+        if (version + 1 == viewsEditedVersion && !forgetViewsAsListed()) {
+            const QString message = m_error;
+            rollback();
+            return fail(QStringLiteral("migration %1 failed: %2").arg(version + 1).arg(message));
+        }
         // Migrations 16 and 17 worked out again the flags of the articles
         // that read differently once the rules ignored soft hyphens, and
         // then every invisible character. Neither does now: migration 18,
@@ -1406,6 +1422,43 @@ bool Store::decodeStoredLatin1Entities() {
     // of the articles whose text changed, worked out above, are the only
     // ones the decoding moves; a pass still owed for rules saved earlier
     // runs when it would have.
+    return true;
+}
+
+bool Store::forgetViewsAsListed() {
+    StoreQuery query(m_db);
+    // The list the relays hold, as Sync::apply() takes it to tell what the
+    // web app deleted: only the one applied last says what they hold now.
+    query.prepare(QStringLiteral("SELECT r.content FROM sync_remote r JOIN sync_applied a"
+                                 " ON a.d_tag = r.d_tag AND a.event_id = r.event_id WHERE r.d_tag = ?"
+                                 " AND EXISTS (SELECT 1 FROM saved_views_edited)"));
+    query.addBindValue(QString::fromLatin1(Sync::dTag(Sync::viewsKind)));
+    if (!query.exec())
+        return fail(query.lastError().text());
+    if (!query.next())
+        return true;
+    const auto listed = Sync::parseViews(query.value(0).toString());
+    query.finish();
+    if (!listed)
+        return true;
+    QHash<QString, QString> published;
+    for (const SavedView &view : *listed)
+        if (!published.contains(view.id))
+            published.insert(view.id, Sync::publishedView(view));
+    const QList<SavedView> views = savedViews();
+    if (!m_error.isEmpty())
+        return false;
+    // Compared as SavedViews::save() tells a view edited, by what a publish
+    // sends of it, so its place and mute words count for nothing.
+    query.prepare(QStringLiteral("DELETE FROM saved_views_edited WHERE id = ?"));
+    for (const SavedView &view : views) {
+        const auto it = published.constFind(view.id);
+        if (it == published.cend() || *it != Sync::publishedView(view))
+            continue;
+        query.addBindValue(view.id);
+        if (!query.exec())
+            return fail(query.lastError().text());
+    }
     return true;
 }
 
@@ -3392,6 +3445,16 @@ std::optional<bool> Store::savedViewsOfAnother(const QString &pubkey) {
     return query.next();
 }
 
+std::optional<QString> Store::savedViewsOwner() {
+    m_error.clear();
+    StoreQuery query(m_db);
+    if (!query.exec(QStringLiteral("SELECT pubkey FROM saved_views_owner WHERE id = 1"))) {
+        fail(query.lastError().text());
+        return std::nullopt;
+    }
+    return query.next() ? query.value(0).toString() : QString();
+}
+
 std::optional<bool> Store::subscriptionEditsOfAnother(const QString &pubkey) {
     m_error.clear();
     StoreQuery query(m_db);
@@ -3748,7 +3811,9 @@ bool Store::replaceSavedViews(const QList<SavedView> &views) {
         if (!query.exec())
             return fail(query.lastError().text());
     }
-    return true;
+    return query.exec(QStringLiteral("DELETE FROM saved_views_edited WHERE NOT EXISTS (SELECT 1 FROM saved_views v"
+                                     " WHERE v.id = saved_views_edited.id)"))
+        || fail(query.lastError().text());
 }
 
 bool Store::markViewsEdited(const QString &pubkey, const QStringList &edited) {
@@ -3781,24 +3846,34 @@ bool Store::markViewsEdited(const QString &pubkey, const QStringList &edited) {
     }
     if (!query.exec(QStringLiteral("INSERT OR IGNORE INTO saved_views_unpublished (id) VALUES (1)")))
         return fail(query.lastError().text());
-    query.prepare(QStringLiteral("INSERT OR IGNORE INTO saved_views_edited (id) VALUES (?)"));
+    // A view deleted here is forgotten already, by replaceSavedViews().
+    query.prepare(QStringLiteral("INSERT INTO saved_views_edited (id, views_edits)"
+                                 " VALUES (?, (SELECT views_edits FROM saved_views_owner WHERE id = 1))"
+                                 " ON CONFLICT(id) DO UPDATE SET views_edits = excluded.views_edits"));
     for (const QString &id : edited) {
         query.addBindValue(id);
         if (!query.exec())
             return fail(query.lastError().text());
     }
-    // A view deleted here has nothing here to keep; one that comes back
-    // from the relays comes as they have it.
-    return query.exec(QStringLiteral("DELETE FROM saved_views_edited WHERE id NOT IN (SELECT id FROM saved_views)"))
-        || fail(query.lastError().text());
+    return true;
+}
+
+bool Store::unmarkViewsEdited(const QString &pubkey, qint64 viewsEdits) {
+    StoreQuery query(m_db);
+    query.prepare(QStringLiteral("DELETE FROM saved_views_edited WHERE views_edits <= ? AND EXISTS (SELECT 1"
+                                 " FROM sync_account a JOIN saved_views_owner o ON o.id = 1 AND o.pubkey = a.pubkey"
+                                 " WHERE a.id = 1 AND a.pubkey = ?)"));
+    query.addBindValue(viewsEdits);
+    query.addBindValue(pubkey);
+    return query.exec() || fail(query.lastError().text());
 }
 
 std::optional<QSet<QString>> Store::savedViewsEditedHere() {
     m_error.clear();
     StoreQuery query(m_db);
     // Only while the views and their mark are the sync account's, as
-    // syncAccount() derives viewsEditedBit, and only views still here: a
-    // pull may drop one, and one that comes back comes as the relays have it.
+    // syncAccount() derives viewsEditedBit, and only views still here,
+    // which replaceSavedViews() keeps so.
     if (!query.exec(QStringLiteral("SELECT e.id FROM saved_views_edited e"
                                    " WHERE e.id IN (SELECT id FROM saved_views) AND EXISTS (SELECT 1"
                                    " FROM saved_views_unpublished JOIN saved_views_owner o ON o.id = 1"

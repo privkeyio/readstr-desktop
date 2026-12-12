@@ -125,8 +125,15 @@ QString move(QList<SavedView> &views, const QString &id, qsizetype index);
 // `problem`, and -1 when the library failed (Store::lastError()).
 // With `expectedPubkey`, the pubkey of the sync account the change was
 // worked out under (empty for none), it refuses too, saying
-// accountChanged(), when the account set is another by then.
+// accountChanged(), when the account set is another by then. With `owner`
+// holding the account the views belonged to (Store::savedViewsOwner(),
+// empty for nobody) when the change was worked out, it refuses likewise
+// when they belong to another by then, as after another process signed in
+// with another npub, dropping them, and out again, which leaves no account
+// set to tell; with `owner` holding none, it is given the one they belong
+// to as soon as it is read, saved or not, for the change's undo and redo to
+// be checked against.
 QString accountChanged();
 int save(Store &store, const std::function<QString(QList<SavedView> &)> &change, QString *problem,
-         const std::optional<QString> &expectedPubkey = std::nullopt);
+         const std::optional<QString> &expectedPubkey = std::nullopt, std::optional<QString> *owner = nullptr);
 }

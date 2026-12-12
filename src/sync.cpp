@@ -1243,7 +1243,10 @@ Outcome apply(Store &store, const SyncAccount &account, const NostrResult &resul
                 // same id; every other view takes the relays' version. Views
                 // only on the relays still come in, among them one deleted
                 // here while signed out, as nothing tells it apart from one
-                // made in the web app.
+                // made in the web app. A view edited here that the merge
+                // leaves out, as one cut to maxViews, is no longer recorded
+                // as edited (replaceSavedViews()), so it comes back as the
+                // relays have it.
                 const auto edited = store.savedViewsEditedHere();
                 if (!edited)
                     return false;
@@ -1692,6 +1695,11 @@ QString viewsContent(const QList<SavedView> &views, qint64 now) {
     return compact({{"views", publishedViews(views)}, {"lastUpdated", now}});
 }
 
+QString publishedView(SavedView view) {
+    view.view.remove("order");
+    return viewsContent({view}, 0);
+}
+
 namespace {
 // drafts(), meant for inside one transaction.
 Drafts draftsInTransaction(Store &store, const QString &pubkey, const QList<int> &kinds,
@@ -1879,8 +1887,11 @@ QString recordPublished(Store &store, const QString &pubkey, const NostrEvent &e
         // waits to go out. Counted rather than compared with the library,
         // which a view that does not come back from JSON as it went in
         // would never match, so every start would publish the views again.
+        // Even so, the views it carried as edited here are no longer held
+        // against a pull, only those edited after it was built.
         if (event.kind == viewsKind && (account.publishPending & viewsEditedBit) && viewsEdits >= 0
-            && viewsEdits == account.viewsEdits && !store.markPublishPending(pubkey, viewsEditedBit, false))
+            && !(viewsEdits == account.viewsEdits ? store.markPublishPending(pubkey, viewsEditedBit, false)
+                                                  : store.unmarkViewsEdited(pubkey, viewsEdits)))
             return false;
         // So are the feeds and categories it carried as changed here, each
         // unless it was changed again after the draft, after which a pull

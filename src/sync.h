@@ -287,6 +287,10 @@ QString readStatusContent(const QStringList &guids, qint64 now);
 // Kind 30406's content: the views without their mute words, which never
 // leave this machine.
 QString viewsContent(const QList<SavedView> &views, qint64 now);
+// What a publish sends of `view`, less its place, which a pull numbers
+// again, and its mute words: views with the same are the same to the web
+// app.
+QString publishedView(SavedView view);
 
 struct Drafts {
     QList<NostrEvent> events;
@@ -325,9 +329,11 @@ Drafts drafts(Store &store, const QString &pubkey, const QList<int> &kinds, cons
 // its content to build the next one on, for a read status its GUIDs as the
 // last list (marking nothing read), and for saved views that they went out
 // as edited (viewsEditedBit) when `viewsEdits`, Drafts::viewsEdits, says
-// no edit came after the draft, and for a subscription list that the rows
-// of `carried`, Drafts::subscriptionEdits, went out as changed here, which
-// clears each mark not changed again since (Store::clearPendingEdits()).
+// no edit came after the draft, or else that the views edited before it
+// went out (Store::unmarkViewsEdited()), and for a subscription list that
+// the rows of `carried`, Drafts::subscriptionEdits, went out as changed
+// here, which clears each mark not changed again since
+// (Store::clearPendingEdits()).
 // Empty on success, else why not.
 // `superseded` says whether a newer version applied meanwhile won instead,
 // so what this one carried may be missing from what the relays hold, and

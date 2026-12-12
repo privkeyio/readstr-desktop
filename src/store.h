@@ -553,6 +553,10 @@ public:
     // published yet (viewsEditedBit), even one that deleted every view;
     // null on failure. Views made before any account was set are nobody's.
     std::optional<bool> savedViewsOfAnother(const QString &pubkey);
+    // The pubkey of the account the saved views belong to, the one they were
+    // last pulled or edited under, even one no longer set; empty for views
+    // of nobody's, and null on failure.
+    std::optional<QString> savedViewsOwner();
     // Every feed and category marked as changed here and not published,
     // with the number of its last change; null on failure.
     std::optional<PendingEdits> pendingEdits();
@@ -599,7 +603,9 @@ public:
     std::optional<SyncRemote> syncRemote(const QString &dTag);
     QList<SavedView> savedViews();
     // Meant for inside transaction(), like applyReadGuids(), so a failure
-    // part way rolls the delete back with the rest.
+    // part way rolls the delete back with the rest. A view no longer here,
+    // as one a pull dropped, is no longer recorded as edited here
+    // (markViewsEdited()): one that comes back comes as the relays have it.
     bool replaceSavedViews(const QList<SavedView> &views);
     // Changes to the categories and tags, each in one transaction that
     // counts the change (SyncAccount::subscriptionsEdits), marks each feed
@@ -662,9 +668,16 @@ public:
     // the edit (SyncAccount::viewsEdits); fails when the account set is
     // another. Meant for the transaction that edits them (SavedViews::save()),
     // after the views are saved: it records the ids in `edited`, the views
-    // whose rules or names changed, until a publish clears the mark, and
-    // forgets those of views no longer here.
+    // whose rules or names changed, with the count of edits this one makes,
+    // until a publish drafted after it carries them (unmarkViewsEdited()).
     bool markViewsEdited(const QString &pubkey, const QStringList &edited = {});
+    // Forgets the views recorded as edited here (markViewsEdited()) by an
+    // edit counted no later than `viewsEdits` (SyncAccount::viewsEdits), as
+    // a publish drafted then carried them, while `pubkey` is the account set
+    // and the views are its. The mark stays (viewsEditedBit), as later edits
+    // wait to go out; Sync::recordPublished() clears it with
+    // markPublishPending() when no edit came after.
+    bool unmarkViewsEdited(const QString &pubkey, qint64 viewsEdits);
     // The ids of the saved views whose rules or names were edited here and
     // not published since (markViewsEdited()), while the views and their
     // mark are the sync account's (viewsEditedBit); none otherwise. Null on
@@ -824,6 +837,12 @@ private:
     // that was made from the content while references from &#128; to &#159;
     // read as control characters, now that they read as Windows-1252.
     bool redecodeWindows1252Summaries();
+    // Migration 22's work: of the saved views it recorded as edited here,
+    // forgets those the list of views the relays hold, as last pulled or
+    // published and cached (sync_remote), has as they are here, so a pull
+    // takes a web edit of them. With no such list cached, or one that is
+    // not the list applied last, it forgets none.
+    bool forgetViewsAsListed();
     // The rules as saved, compiled once for as long as they stay the same.
     const KeywordFilter::Rules *compiledFilterRules();
     // The filter rules as kept, one JSON text each, in order.

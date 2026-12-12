@@ -157,16 +157,12 @@ bool unchanged(const QList<SavedView> &views, qsizetype at, const SavedView *exp
 // `before` had them, or that are new; their place and mute words left out,
 // as a pull numbers the views again and never touches the mute words.
 QStringList editedViews(const QList<SavedView> &before, const QList<SavedView> &after) {
-    const auto published = [](SavedView view) {
-        view.view.remove("order");
-        return Sync::viewsContent({view}, 0);
-    };
     QHash<QString, QString> was;
     for (const SavedView &view : before)
-        was.insert(view.id, published(view));
+        was.insert(view.id, Sync::publishedView(view));
     QStringList ids;
     for (const SavedView &view : after)
-        if (const auto it = was.constFind(view.id); it == was.cend() || *it != published(view))
+        if (const auto it = was.constFind(view.id); it == was.cend() || *it != Sync::publishedView(view))
             ids << view.id;
     return ids;
 }
@@ -388,7 +384,7 @@ QString move(QList<SavedView> &views, const QString &id, qsizetype index) {
 QString accountChanged() { return tr("the sync account changed"); }
 
 int save(Store &store, const std::function<QString(QList<SavedView> &)> &change, QString *problem,
-         const std::optional<QString> &expectedPubkey) {
+         const std::optional<QString> &expectedPubkey, std::optional<QString> *owner) {
     problem->clear();
     const bool saved = store.transaction([&] {
         // Read before the views, in this transaction, so a change worked
@@ -400,6 +396,20 @@ int save(Store &store, const std::function<QString(QList<SavedView> &)> &change,
         if (expectedPubkey && account.pubkey != *expectedPubkey) {
             *problem = accountChanged();
             return false;
+        }
+        if (owner) {
+            const std::optional<QString> belongs = store.savedViewsOwner();
+            if (!belongs)
+                return false;
+            // Recorded as soon as it is read, whether the change is saved or
+            // not, so an undo or redo queued behind a change refused here is
+            // checked against the owner that change saw.
+            if (!owner->has_value()) {
+                *owner = *belongs;
+            } else if (**owner != *belongs) {
+                *problem = accountChanged();
+                return false;
+            }
         }
         QList<SavedView> views = store.savedViews();
         if (!store.lastError().isEmpty())

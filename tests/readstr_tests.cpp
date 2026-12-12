@@ -16229,12 +16229,56 @@ private slots:
         QCOMPARE(views.at(1).view.value("name").toString(), QString("Y web"));
     }
 
+    // A view edited here that a pull leaves out, cut by a full list, is no
+    // longer recorded as edited: when a later list brings it back, it comes
+    // as the relays have it, and a rename of it in the web app arrives.
+    void syncForgetsAnEditedViewThePullLeavesOut()
+    {
+        QTemporaryDir dir;
+        const QString path = dir.path() + "/readstr.db";
+        Store store;
+        QVERIFY(store.open(path));
+        QVERIFY(store.setSyncAccount(syncNpub(), syncPubkey(), {}));
+        const qint64 now = QDateTime::currentSecsSinceEpoch() - 3600;
+        const auto pull = [&store](const QJsonArray &views, qint64 at) {
+            return Sync::apply(store, store.syncAccount(), syncResult({viewsEvent(views, at)}));
+        };
+        const QJsonObject x{{"id", "x"}, {"name", "X"}};
+        Sync::Outcome outcome = pull({x}, now);
+        QVERIFY2(outcome.error.isEmpty() && outcome.problems.isEmpty(), qPrintable(outcome.problems.join("; ")));
+        QString problem;
+        QCOMPARE(SavedViews::save(store, [](QList<SavedView> &views) {
+            views[0].view.insert("name", "X here");
+            return QString();
+        }, &problem), 1);
+        QCOMPARE(store.savedViewsEditedHere(), std::optional<QSet<QString>>(QSet<QString>{"x"}));
+
+        QJsonArray full;
+        for (int i = 0; i < Sync::maxViews; ++i)
+            full << QJsonObject{{"id", QString("v%1").arg(i)}, {"name", QString("V%1").arg(i)}};
+        outcome = pull(full, now + 10);
+        QVERIFY(outcome.error.isEmpty());
+        QCOMPARE(store.savedViews().size(), Sync::maxViews);
+        QCOMPARE(rawCount(path, "SELECT count(*) FROM saved_views_edited"), 0);
+
+        outcome = pull({x}, now + 20);
+        QVERIFY2(outcome.error.isEmpty() && outcome.problems.isEmpty(), qPrintable(outcome.problems.join("; ")));
+        outcome = pull({QJsonObject{{"id", "x"}, {"name", "X web"}}}, now + 30);
+        QVERIFY2(outcome.error.isEmpty() && outcome.problems.isEmpty(), qPrintable(outcome.problems.join("; ")));
+        QCOMPARE(store.savedViewsEditedHere(), std::optional<QSet<QString>>(QSet<QString>()));
+        const QList<SavedView> views = store.savedViews();
+        QVERIFY(!views.isEmpty());
+        QCOMPARE(views.first().id, QString("x"));
+        QCOMPARE(views.first().view.value("name").toString(), QString("X web"));
+    }
+
     // The views edited here are recorded with the mark and go with it: a
     // publish built after the last edit clears them, one built before an
-    // edit made while it was out keeps them all; signing out and in again
-    // as the same npub keeps them, though they hold only while the views
-    // are the account set's; another npub's drop takes them. A view
-    // deleted here is forgotten.
+    // edit made while it was out clears only the views it carried, so a
+    // rename of one of them in the web app arrives, and the next publish
+    // sends it; signing out and in again as the same npub keeps them,
+    // though they hold only while the views are the account set's; another
+    // npub's drop takes them. A view deleted here is forgotten.
     void savedViewsEditedHereLastUntilPublished()
     {
         QTemporaryDir dir;
@@ -16263,9 +16307,24 @@ private slots:
         QCOMPARE(add("b"), 1);
         QCOMPARE(publish(drafts), QString());
         QVERIFY(store.syncAccount().publishPending & viewsEditedBit);
-        QCOMPARE(edited(), (QSet<QString>{"a", "b"}));
-        drafts = Sync::drafts(store, syncPubkey(), {Sync::viewsKind}, {}, ++now);
+        QCOMPARE(edited(), QSet<QString>{"b"});
+        const Sync::Outcome outcome =
+            Sync::apply(store, store.syncAccount(),
+                        syncResult({viewsEvent({QJsonObject{{"id", "a"}, {"name", "A web"}}}, now + 10)}));
+        QVERIFY2(outcome.error.isEmpty() && outcome.problems.isEmpty(), qPrintable(outcome.problems.join("; ")));
+        const auto names = [](const QList<SavedView> &views) {
+            QStringList list;
+            for (const SavedView &view : views)
+                list << view.id + "=" + view.view.value("name").toString();
+            return list;
+        };
+        QCOMPARE(names(store.savedViews()), (QStringList{"a=A web", "b=b"}));
+        QCOMPARE(edited(), QSet<QString>{"b"});
+        now += 20;
+        drafts = Sync::drafts(store, syncPubkey(), {Sync::viewsKind}, {}, now);
         QCOMPARE(drafts.events.size(), 1);
+        QCOMPARE(names(Sync::parseViews(drafts.events.first().content).value_or(QList<SavedView>())),
+                 (QStringList{"a=A web", "b=b"}));
         QCOMPARE(publish(drafts), QString());
         QCOMPARE(store.syncAccount().publishPending & viewsEditedBit, 0);
         QCOMPARE(edited(), QSet<QString>());
@@ -16717,6 +16776,61 @@ private slots:
             QCOMPARE(store.schemaVersion(), 22);
             QCOMPARE(store.syncAccount().publishPending & viewsEditedBit, viewsEditedBit);
             QCOMPARE(rawCount(marked, "SELECT count(*) FROM saved_views_unpublished"), 1);
+        }
+    }
+
+    // A library marked before it recorded which views changed, holding the
+    // list the relays had as it applied it last, counts as changed only
+    // the views a publish would send otherwise than that list has them:
+    // not one only moved or given mute words here, whose rename in the web
+    // app then arrives. Holding a list that is not the one applied last, it
+    // counts every view.
+    void storeMigratesTheViewsEditedAgainstTheListHeld()
+    {
+        for (const bool current : {true, false}) {
+            QTemporaryDir dir;
+            const QString path = dir.path() + "/readstr.db";
+            const qint64 now = QDateTime::currentSecsSinceEpoch() - 3600;
+            const auto pull = [](Store &store, const QJsonArray &views, qint64 at) {
+                const Sync::Outcome outcome =
+                    Sync::apply(store, store.syncAccount(), syncResult({viewsEvent(views, at)}));
+                return outcome.error + outcome.problems.join("; ");
+            };
+            {
+                Store store;
+                QVERIFY(store.open(path));
+                QVERIFY(store.setSyncAccount(syncNpub(), syncPubkey(), {}));
+                QCOMPARE(pull(store, {QJsonObject{{"id", "x"}, {"name", "X"}}, QJsonObject{{"id", "y"}, {"name", "Y"}}},
+                              now),
+                         QString());
+                QString problem;
+                QCOMPARE(SavedViews::save(store, [](QList<SavedView> &views) {
+                    views[0].exclude = {"mute"};
+                    views[1].view.insert("name", "Y here");
+                    return SavedViews::move(views, "y", 0);
+                }, &problem), 1);
+            }
+            if (!current)
+                QCOMPARE(rawExec(path, "UPDATE sync_remote SET event_id = 'other'"), QString());
+            for (const char *statement :
+                 {"DROP TABLE saved_views_unpublished", "DROP TABLE saved_views_edited",
+                  "UPDATE sync_account SET publish_pending = publish_pending | 8", "PRAGMA user_version = 21"})
+                QCOMPARE(rawExec(path, statement), QString());
+            Store store;
+            QVERIFY2(store.open(path), qPrintable(store.lastError()));
+            QCOMPARE(store.schemaVersion(), 22);
+            QVERIFY(store.syncAccount().publishPending & viewsEditedBit);
+            QCOMPARE(store.savedViewsEditedHere(),
+                     std::optional<QSet<QString>>(current ? QSet<QString>{"y"} : QSet<QString>{"x", "y"}));
+            if (!current)
+                continue;
+            QCOMPARE(pull(store, {QJsonObject{{"id", "x"}, {"name", "X web"}}, QJsonObject{{"id", "y"}, {"name", "Y"}}},
+                          now + 10),
+                     QString());
+            QStringList names;
+            for (const SavedView &view : store.savedViews())
+                names << view.id + "=" + view.view.value("name").toString() + "/" + view.exclude.join(",");
+            QCOMPARE(names, (QStringList{"x=X web/mute", "y=Y here/"}));
         }
     }
 
@@ -17186,6 +17300,195 @@ private slots:
         QVERIFY(store.open());
         QVERIFY(store.savedViews().isEmpty());
         QVERIFY(!(store.syncAccount().publishPending & viewsEditedBit));
+    }
+
+    // With no account set, an undo of a view change is refused once the
+    // views belong to another npub, which another process signed in with,
+    // dropping them, and out again before the window noticed: it would
+    // otherwise bring back the last npub's view as the new one's, marked to
+    // publish. While they are still the same npub's, it is done and marked.
+    void backendRefusesASignedOutViewUndoOnceTheViewsAreAnothers()
+    {
+        for (const bool switched : {true, false}) {
+            QTemporaryDir dir;
+            FakeRelay relay;
+            const EnvironmentGuard guard({"READSTR_HOME"});
+            qputenv("READSTR_HOME", dir.path().toUtf8());
+            seedSyncAccount();
+            seedLibrary();
+            seedViews({savedView("web", {{"order", 0}})});
+            {
+                Store store;
+                QVERIFY(store.open());
+                QVERIFY(store.clearSyncAccount());
+            }
+            Backend backend;
+            backend.setRelays({relay.url()});
+            QStringList statuses;
+            connect(&backend, &Backend::statusChanged, &backend, [&] { statuses << backend.status(); });
+            backend.deleteView("web");
+            QTRY_COMPARE(backend.status(), QString("Deleted the view web"));
+            Store store;
+            QVERIFY(store.open());
+            if (switched) {
+                const QString other(64, 'd');
+                QVERIFY(store.setSyncAccount(Nip19::npub(other), other, {}, true));
+                QVERIFY(store.clearSyncAccount());
+                QCOMPARE(store.savedViewsOwner(), std::optional<QString>(other));
+            }
+            backend.undo();
+            if (switched) {
+                QTRY_VERIFY(statuses.contains("Cannot undo: the sync account changed")
+                            || !store.savedViews().isEmpty());
+                QVERIFY(statuses.contains("Cannot undo: the sync account changed"));
+                QVERIFY(store.savedViews().isEmpty());
+                QCOMPARE(rawCount(Paths::databaseFile(), "SELECT count(*) FROM saved_views_unpublished"), 0);
+                QCOMPARE(rawCount(Paths::databaseFile(), "SELECT count(*) FROM saved_views_edited"), 0);
+            } else {
+                QTRY_COMPARE(backend.status(), QString("Undid: deleted the view web"));
+                QCOMPARE(store.savedViews().size(), 1);
+                QCOMPARE(store.savedViewsOwner(), std::optional<QString>(syncPubkey()));
+                QCOMPARE(rawCount(Paths::databaseFile(), "SELECT count(*) FROM saved_views_unpublished"), 1);
+                QCOMPARE(rawCount(Paths::databaseFile(), "SELECT count(*) FROM saved_views_edited WHERE id = 'web'"),
+                         1);
+            }
+        }
+    }
+
+    // A change refused still records the owner it found, so its undo or
+    // redo, reached once the views went to another npub, is refused too.
+    void savedViewsRecordTheOwnerARefusedChangeSaw()
+    {
+        QTemporaryDir dir;
+        Store store;
+        QVERIFY(store.open(dir.path() + "/readstr.db"));
+        QVERIFY(store.setSyncAccount(syncNpub(), syncPubkey(), {}));
+        QString problem;
+        QCOMPARE(SavedViews::save(store, [](QList<SavedView> &views) {
+            return SavedViews::add(views, savedView("web", {}));
+        }, &problem), 1);
+        QVERIFY(store.clearSyncAccount());
+        std::optional<QString> owner;
+        QCOMPARE(SavedViews::save(store, [](QList<SavedView> &views) {
+            return SavedViews::remove(views, "gone");
+        }, &problem, QString(), &owner), 0);
+        QCOMPARE(owner, std::optional<QString>(syncPubkey()));
+        const QString other(64, 'd');
+        QVERIFY(store.setSyncAccount(Nip19::npub(other), other, {}, true));
+        QVERIFY(store.clearSyncAccount());
+        QCOMPARE(SavedViews::save(store, [](QList<SavedView> &views) {
+            return SavedViews::add(views, savedView("mine", {}));
+        }, &problem, QString(), &owner), 0);
+        QCOMPARE(problem, SavedViews::accountChanged());
+        QCOMPARE(owner, std::optional<QString>(syncPubkey()));
+        QVERIFY(store.savedViews().isEmpty());
+    }
+
+    // With no account set, a view made from the views the window read is
+    // refused once another process gave them to another npub, signing in,
+    // dropping them, and out again, before the window read them again: it
+    // would otherwise go into that npub's views, marked to publish.
+    void backendRefusesAViewMadeFromViewsOfTheLastOwner()
+    {
+        QTemporaryDir dir;
+        FakeRelay relay;
+        const EnvironmentGuard guard({"READSTR_HOME"});
+        qputenv("READSTR_HOME", dir.path().toUtf8());
+        seedSyncAccount();
+        seedLibrary();
+        seedViews({savedView("web", {{"order", 0}})});
+        {
+            Store store;
+            QVERIFY(store.open());
+            QVERIFY(store.clearSyncAccount());
+        }
+        Backend backend;
+        backend.setRelays({relay.url()});
+        QCOMPARE(backend.viewCount(), 1);
+        Store store;
+        QVERIFY(store.open());
+        const QString other(64, 'd');
+        QVERIFY(store.setSyncAccount(Nip19::npub(other), other, {}, true));
+        QVERIFY(store.clearSyncAccount());
+        QVariantMap form = backend.viewForm("");
+        form.insert("name", "Mine");
+        QVERIFY(backend.saveView("", form));
+        QTRY_COMPARE(backend.status(), QString("Cannot save the view: the sync account changed"));
+        QVERIFY(store.savedViews().isEmpty());
+        QCOMPARE(rawCount(Paths::databaseFile(), "SELECT count(*) FROM saved_views_unpublished"), 0);
+        QCOMPARE(backend.viewCount(), 0);
+        QVERIFY(!backend.canUndo());
+    }
+
+    // An undo asked for while the change it reverses still waits on the
+    // worker never runs once that change is refused: not when the view was
+    // removed by another process meanwhile, which the undo of the delete
+    // would bring back, nor when the views went to another npub too, which
+    // signed in, dropping them, and out again, under which it would come
+    // back marked to publish.
+    void backendSkipsAViewUndoQueuedBehindARefusedChange()
+    {
+        for (const bool switched : {false, true}) {
+            QTemporaryDir dir;
+            FakeRelay relay;
+            const EnvironmentGuard guard({"READSTR_HOME"});
+            qputenv("READSTR_HOME", dir.path().toUtf8());
+            seedSyncAccount();
+            seedLibrary();
+            seedViews({savedView("web", {{"order", 0}})});
+            {
+                Store store;
+                QVERIFY(store.open());
+                QVERIFY(store.clearSyncAccount());
+            }
+            // The pass of a filter rule holds the worker, so the delete and
+            // its undo wait behind it while the library changes.
+            QSemaphore reached, go;
+            std::atomic<bool> armed{false};
+            Store::filterWriteHook = [&] {
+                if (!armed.exchange(false))
+                    return;
+                reached.release();
+                go.tryAcquire(1, 60000);
+            };
+            const auto unhook = qScopeGuard([] { Store::filterWriteHook = nullptr; });
+            Backend backend;
+            const auto release = qScopeGuard([&go] { go.release(); });
+            backend.setRelays({relay.url()});
+            QStringList statuses;
+            connect(&backend, &Backend::statusChanged, &backend, [&] { statuses << backend.status(); });
+
+            armed = true;
+            QVERIFY(backend.saveFilterRule(-1, {{"pattern", "oldest"}, {"target", "title"}, {"type", "contains"},
+                                                {"action", "hide"}}));
+            QVERIFY(reached.tryAcquire(1, 60000));
+            backend.deleteView("web");
+            backend.undo();
+            // Reached last, it tells the undo of the delete was reached.
+            backend.undo();
+            Store store;
+            QVERIFY(store.open());
+            if (switched) {
+                const QString other(64, 'd');
+                QVERIFY(store.setSyncAccount(Nip19::npub(other), other, {}, true));
+                QVERIFY(store.clearSyncAccount());
+            } else {
+                QString problem;
+                QCOMPARE(SavedViews::save(store, [](QList<SavedView> &views) {
+                    return SavedViews::remove(views, "web");
+                }, &problem), 1);
+            }
+            go.release();
+            QTRY_COMPARE(backend.status(), QString("Undid: added a filter rule"));
+            QVERIFY2(statuses.contains(switched ? "Cannot delete the view: the sync account changed"
+                                                : "Cannot delete the view: The view is gone"),
+                     qPrintable(statuses.join("; ")));
+            QVERIFY2(!statuses.contains("Undid: deleted the view web"), qPrintable(statuses.join("; ")));
+            QVERIFY(store.savedViews().isEmpty());
+            QCOMPARE(rawCount(Paths::databaseFile(), "SELECT count(*) FROM saved_views_edited"), 0);
+            if (switched)
+                QCOMPARE(rawCount(Paths::databaseFile(), "SELECT count(*) FROM saved_views_unpublished"), 0);
+        }
     }
 
     // A pull that not every relay answered may have missed a newer list
