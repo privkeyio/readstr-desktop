@@ -187,10 +187,14 @@ struct Outcome {
 // added, articles only marked read, and saved views added or updated,
 // keeping their mute words (keywords.exclude), which never come from a
 // relay, and removed only when the list the relays held before had them as
-// they are here (mergeViews()). Like the web app's mergeViewLists, the
-// merged views are cut to maxViews with the remote ones first, so a full
-// remote list drops the views only here, and their mute words with them.
-// A truncated result still
+// they are here (mergeViews()). A view whose rules or names were edited
+// here and not published yet (Store::savedViewsEditedHere()) is not updated
+// but takes its place from the list, so a web edit of the same view loses
+// to it until it is published, and on a device that does not publish it
+// stays as edited here; a view deleted here still comes back from the
+// relays. Like the web app's mergeViewLists, the merged views are cut to
+// maxViews with the remote ones first, so a full remote list drops the
+// views only here, and their mute words with them. A truncated result still
 // applies, but counts as a problem and is not recorded as the last sync, and
 // neither is one with a payload refused, though the kinds that fit apply.
 // beforeWrites runs after the first freshness check and before any write;
@@ -214,9 +218,12 @@ std::optional<QList<SavedView>> parseViews(const QString &content);
 // local mute words, then the local ones the remote lacks, since deletions
 // do not sync, cut to maxViews. A local one `previous`, the list the relays
 // held before `remote`, holds as it is here, less its place, was deleted in
-// the web app and is left out; one changed or made here stays.
+// the web app and is left out; one changed or made here stays. A view in
+// both lists whose id is in `keepLocal`, one edited here and not published
+// yet, is the one here, rules, names and mute words, with the remote one's
+// place and slot. Of local views sharing an id, the first one counts.
 QList<SavedView> mergeViews(const QList<SavedView> &local, const QList<SavedView> &remote,
-                            const QList<SavedView> &previous = {});
+                            const QList<SavedView> &previous = {}, const QSet<QString> &keepLocal = {});
 
 // The d tag of one of the three kinds, or null.
 const char *dTag(int kind);
@@ -280,6 +287,10 @@ QString readStatusContent(const QStringList &guids, qint64 now);
 // Kind 30406's content: the views without their mute words, which never
 // leave this machine.
 QString viewsContent(const QList<SavedView> &views, qint64 now);
+// What a publish sends of `view`, less its place, which a pull numbers
+// again, and its mute words: views with the same are the same to the web
+// app.
+QString publishedView(SavedView view);
 
 struct Drafts {
     QList<NostrEvent> events;
@@ -318,9 +329,11 @@ Drafts drafts(Store &store, const QString &pubkey, const QList<int> &kinds, cons
 // its content to build the next one on, for a read status its GUIDs as the
 // last list (marking nothing read), and for saved views that they went out
 // as edited (viewsEditedBit) when `viewsEdits`, Drafts::viewsEdits, says
-// no edit came after the draft, and for a subscription list that the rows
-// of `carried`, Drafts::subscriptionEdits, went out as changed here, which
-// clears each mark not changed again since (Store::clearPendingEdits()).
+// no edit came after the draft, or else that the views edited before it
+// went out (Store::unmarkViewsEdited()), and for a subscription list that
+// the rows of `carried`, Drafts::subscriptionEdits, went out as changed
+// here, which clears each mark not changed again since
+// (Store::clearPendingEdits()).
 // Empty on success, else why not.
 // `superseded` says whether a newer version applied meanwhile won instead,
 // so what this one carried may be missing from what the relays hold, and
