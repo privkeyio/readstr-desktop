@@ -59,10 +59,10 @@ struct RelayPool::Batch {
         int answered = 0;
         int unreachable = 0;
         QStringList errors;
-        // The relays asked only as the query's extraRelays, by key, and of
-        // those, the ones that refused it (NostrResult::refusedRelays).
+        // The relays asked only as the query's extraRelays, and those that
+        // answered with EOSE (NostrResult::answeredRelays), by key.
         QSet<QString> untrusted;
-        QSet<QString> refused;
+        QSet<QString> answeredRelays;
         // By id, or for a replaceable event by its address, holding only
         // the newest version.
         QHash<QString, NostrEvent> events;
@@ -596,15 +596,15 @@ void RelayPool::relayDone(const std::shared_ptr<Batch> &batch, int queryIndex, c
     if (state.delivered)
         return;
     ++state.done;
-    if (error.isEmpty())
+    if (error.isEmpty()) {
         ++state.answered;
-    else
+        state.answeredRelays.insert(relay);
+    } else {
         state.errors << error;
+    }
     // A relay of the pool's own that refuses is a setup to fix, and may
     // hold what this pull missed, so it is not let off.
-    if (refused && state.untrusted.contains(relay))
-        state.refused.insert(relay);
-    if (!reached || state.refused.contains(relay))
+    if (!reached || (refused && state.untrusted.contains(relay)))
         ++state.unreachable;
     if (state.done >= state.relays.size()) {
         deliver(batch, queryIndex, {});
@@ -639,6 +639,8 @@ void RelayPool::deliver(const std::shared_ptr<Batch> &batch, int queryIndex, con
         if (const QPointer<Connection> connection = batch->connections.value(relay)) {
             // A follow-up's grace ends before a connection times out, so a
             // relay still connecting then is counted as one that failed to.
+            // Should it connect later, it still never answered this pull, so
+            // a publish after it leaves the relay out (answeredRelays).
             if (state.query.startInGrace && connection->connecting())
                 ++state.unreachable;
             connection->cancel(queryIndex);
@@ -650,7 +652,7 @@ void RelayPool::deliver(const std::shared_ptr<Batch> &batch, int queryIndex, con
     result.relays = int(state.relays.size());
     result.answered = state.answered;
     result.unreachable = state.unreachable;
-    result.refusedRelays = state.refused;
+    result.answeredRelays = state.answeredRelays;
     result.truncated = state.truncated;
     result.deferred = state.deferred;
     for (auto it = state.oversized.cbegin(); it != state.oversized.cend(); ++it)

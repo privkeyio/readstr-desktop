@@ -185,7 +185,8 @@ QStringList extraRelays(const SyncAccount &account);
 std::optional<NostrQuery> followUp(const SyncAccount &account, const NostrResult &result, const RelayPool &pool);
 // Two results for the same request as one: the newest version of each
 // event, a version that fits over one past the size cap, as one query keeps
-// them, and every relay of both counted, the refused ones of both kept.
+// them, and every relay of both counted, the ones that answered of both
+// kept.
 NostrResult merged(const NostrResult &first, const NostrResult &second);
 // RelayPool's limits, raised so the three events at their caps fit, and the
 // relay list beside them.
@@ -212,9 +213,9 @@ struct Outcome {
     // Every relay that connected answered and nothing was cut off
     // (NostrResult::settled()).
     bool settled = false;
-    // The relays that refused the pull (NostrResult::refusedRelays), which
-    // the publish after it leaves out.
-    QSet<QString> refusedRelays;
+    // The relays that answered the pull (NostrResult::answeredRelays), the
+    // only ones someone else named that the publish after it goes to.
+    QSet<QString> answeredRelays;
     // Set when nothing could be pulled or saved.
     QString error;
 };

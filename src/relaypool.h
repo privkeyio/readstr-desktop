@@ -60,17 +60,19 @@ struct NostrResult {
     int relays = 0;
     int answered = 0;
     // Relays that failed without ever connecting, which cannot hold
-    // anything this pull missed, and those in refusedRelays. The others
-    // that did not answer may.
+    // anything this pull missed. Also counted: a relay named only in the
+    // query's extraRelays, never the pool's own, that refused the
+    // subscription with CLOSED "auth-required:" (NIP-42) or "restricted:"
+    // before sending any event, as it will not hand this app what it holds
+    // however long it waits; and one still connecting when a startInGrace
+    // query's grace ends, which may hold something the pull missed but is
+    // let go so the pull does not wait on it, and as it never answered gets
+    // no publish. Any other relay that did not answer is not counted.
     int unreachable = 0;
-    // Relays named only in the query's extraRelays, never the pool's own,
-    // that refused the subscription with CLOSED "auth-required:" (NIP-42) or
-    // "restricted:" before sending any event, by RelayPool::relayKey(). Such
-    // a relay will not hand this app what it holds however long it waits,
-    // so it is counted with the unreachable ones; nor should it be sent a
-    // replacement for what it may hold, so a publish after this pull leaves
-    // it out.
-    QSet<QString> refusedRelays;
+    // The relays that answered with EOSE, by RelayPool::relayKey(). Of the
+    // relays someone else named, a publish after the pull goes only to
+    // these, as any other may hold what it would replace unseen.
+    QSet<QString> answeredRelays;
     // Set when no relay answered; the reasons, joined.
     QString error;
     // The events were cut off at the query's count or size cap.
@@ -90,8 +92,9 @@ struct NostrResult {
     bool complete() const { return ok() && answered == relays && !truncated && !deferred; }
     // Every relay that connected answered with EOSE, as the web app asks of
     // a pull before it publishes a replacement, and nothing was cut off or
-    // left out. Only a relay in refusedRelays is let off, which the web app
-    // never asks, and a publish after the pull does not reach either.
+    // left out. Only the relays someone else named that `unreachable` lets
+    // off are spared, which the web app never asks, and a publish after the
+    // pull does not reach them either, as they are not in answeredRelays.
     bool settled() const { return ok() && answered + unreachable == relays && !truncated && !deferred; }
 };
 
@@ -215,8 +218,9 @@ private:
     friend class Connection;
     void pump(const std::shared_ptr<Batch> &batch);
     // `reached` is false for a relay that never connected; `refused` is set
-    // for one that closed the subscription as NostrResult::refusedRelays
-    // says, before any event, which counts only for a relay not the pool's.
+    // for one that closed the subscription with "auth-required:" or
+    // "restricted:" before any event, which counts as unreachable
+    // (NostrResult::unreachable) only for a relay not the pool's.
     void relayDone(const std::shared_ptr<Batch> &batch, int queryIndex, const QString &relay, const QString &error,
                    bool reached, bool refused = false);
     void startGrace(const std::shared_ptr<Batch> &batch, int queryIndex);

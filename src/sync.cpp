@@ -567,7 +567,7 @@ NostrResult merged(const NostrResult &first, const NostrResult &second) {
     out.relays += second.relays;
     out.answered += second.answered;
     out.unreachable += second.unreachable;
-    out.refusedRelays.unite(second.refusedRelays);
+    out.answeredRelays.unite(second.answeredRelays);
     out.truncated = out.truncated || second.truncated;
     out.deferred = out.deferred || second.deferred;
     QStringList errors;
@@ -1185,7 +1185,7 @@ Outcome apply(Store &store, const SyncAccount &account, const NostrResult &resul
             views = &event;
     }
     outcome.settled = result.settled();
-    outcome.refusedRelays = result.refusedRelays;
+    outcome.answeredRelays = result.answeredRelays;
     for (const QList<NostrEvent> *events : {&result.events, &result.oversized})
         for (const NostrEvent &event : *events) {
             const char *tag = Sync::dTag(event.kind);

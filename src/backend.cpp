@@ -2713,10 +2713,9 @@ struct Backend::PublishRun {
     // drafts carry (Sync::Drafts::viewsEdits, subscriptionEdits).
     qint64 viewsEdits = -1;
     PendingEdits subscriptionEdits;
-    // Relays that refused the pull before it (Sync::Outcome::refusedRelays),
-    // which may hold what this run would replace unseen. Kept for the run
-    // only, as every run pulls first and asks them again.
-    QSet<QString> refusedRelays;
+    // Relays that answered the pull before it (Sync::Outcome::answeredRelays).
+    // Kept for the run only, as every run pulls first and asks them again.
+    QSet<QString> answeredRelays;
 };
 
 namespace {
@@ -2880,7 +2879,7 @@ void Backend::continuePublish(const Sync::Outcome &outcome) {
     auto run = std::make_shared<PublishRun>();
     run->epoch = m_publishEpoch;
     run->account = m_syncAccount;
-    run->refusedRelays = outcome.refusedRelays;
+    run->answeredRelays = outcome.answeredRelays;
     QList<int> kinds(m_publishKinds.cbegin(), m_publishKinds.cend());
     m_publishKinds.clear();
     std::sort(kinds.begin(), kinds.end());
@@ -2969,9 +2968,15 @@ void Backend::publishNext(const std::shared_ptr<PublishRun> &run) {
         // Read articles turned off while a relay still connects are not sent
         // to it either.
         const auto stillWanted = [self, kind, readsOff] { return self && !readsOff(self, kind); };
+        // Of the relays someone else named, only those that answered the
+        // pull in full: any other, such as one that refused it, one still
+        // connecting when a follow-up's grace ended, or a write relay the
+        // pull found only in its follow-up, may hold a newer event from
+        // another device that this would replace unmerged. The configured
+        // relays always get it.
         QStringList extraRelays = Sync::extraRelays(run->account);
         extraRelays.removeIf(
-            [&run](const QString &relay) { return run->refusedRelays.contains(RelayPool::relayKey(relay)); });
+            [&run](const QString &relay) { return !run->answeredRelays.contains(RelayPool::relayKey(relay)); });
         self->m_syncRelays->publish(event, extraRelays, [self, run, event](const PublishResult &result) {
             if (!self || run->epoch != self->m_publishEpoch)
                 return;
