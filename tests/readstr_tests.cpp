@@ -982,12 +982,12 @@ private slots:
         {
             Store store;
             QVERIFY2(store.open(path), qPrintable(store.lastError()));
-            QCOMPARE(store.schemaVersion(), 22);
+            QCOMPARE(store.schemaVersion(), 23);
             QVERIFY(store.addFeed("https://a.example.com/feed", "A"));
         }
         Store again;
         QVERIFY2(again.open(path), qPrintable(again.lastError()));
-        QCOMPARE(again.schemaVersion(), 22);
+        QCOMPARE(again.schemaVersion(), 23);
         QCOMPARE(again.feeds().size(), 1);
 
         QSqlDatabase raw = QSqlDatabase::addDatabase("QSQLITE", "raw");
@@ -1091,7 +1091,7 @@ private slots:
         }
         Store store;
         QVERIFY2(store.open(path), qPrintable(store.lastError()));
-        QCOMPARE(store.schemaVersion(), 22);
+        QCOMPARE(store.schemaVersion(), 23);
         QVERIFY2(store.updateLibrary(), qPrintable(store.lastError()));
         QCOMPARE(searchTitles(store, "engine"), QStringList{"Kept title"});
         QCOMPARE(searchTitles(store, "lovelace"), QStringList{"Kept title"});
@@ -1138,7 +1138,7 @@ private slots:
 
         Store store;
         QVERIFY2(store.open(path), qPrintable(store.lastError()));
-        QCOMPARE(store.schemaVersion(), 22);
+        QCOMPARE(store.schemaVersion(), 23);
         QVERIFY2(store.updateLibrary(), qPrintable(store.lastError()));
         QCOMPARE(searchTitles(store, "cooperate"), QStringList{title});
         QCOMPARE(searchTitles(store, "café"), QStringList{title});
@@ -1185,7 +1185,7 @@ private slots:
 
         Store store;
         QVERIFY2(store.open(path), qPrintable(store.lastError()));
-        QCOMPARE(store.schemaVersion(), 22);
+        QCOMPARE(store.schemaVersion(), 23);
         QVERIFY2(store.updateLibrary(), qPrintable(store.lastError()));
         const auto row = [&path](const char *guid, const QString &column) {
             QString value;
@@ -1270,7 +1270,7 @@ private slots:
 
         Store store;
         QVERIFY2(store.open(path), qPrintable(store.lastError()));
-        QCOMPARE(store.schemaVersion(), 22);
+        QCOMPARE(store.schemaVersion(), 23);
         QCOMPARE(rawCount(path, QString("SELECT COUNT(*) FROM items WHERE guid = '%1' AND title = 'Crème'"
                                         " AND is_read = 1").arg(creme.guid)),
                  1);
@@ -1314,7 +1314,7 @@ private slots:
 
         Store store;
         QVERIFY2(store.open(path), qPrintable(store.lastError()));
-        QCOMPARE(store.schemaVersion(), 22);
+        QCOMPARE(store.schemaVersion(), 23);
         QCOMPARE(rawCount(path, QString("SELECT COUNT(*) FROM items WHERE guid = '%1' AND title = 'Café notes'")
                                     .arg(decoded)),
                  1);
@@ -1401,7 +1401,7 @@ private slots:
 
         Store store;
         QVERIFY2(store.open(path), qPrintable(store.lastError()));
-        QCOMPARE(store.schemaVersion(), 22);
+        QCOMPARE(store.schemaVersion(), 23);
         QCOMPARE(rawCount(path, "SELECT COUNT(*) FROM items WHERE title = 'éé'"), 2);
         QCOMPARE(rawCount(path, QString("SELECT COUNT(*) FROM items WHERE guid = '%1'").arg(decoded)), 1);
         QCOMPARE(rawCount(path, QString("SELECT COUNT(*) FROM items WHERE guid IN ('%1', '%2')").arg(first, second)),
@@ -1427,7 +1427,7 @@ private slots:
 
         Store store;
         QVERIFY2(store.open(path), qPrintable(store.lastError()));
-        QCOMPARE(store.schemaVersion(), 22);
+        QCOMPARE(store.schemaVersion(), 23);
         QCOMPARE(rawCount(path, QString("SELECT COUNT(*) FROM feeds WHERE title = '%1' AND url = '%1'"
                                         " AND description = 'Café'")
                                     .arg(url)),
@@ -1468,7 +1468,7 @@ private slots:
 
         Store store;
         QVERIFY2(store.open(path), qPrintable(store.lastError()));
-        QCOMPARE(store.schemaVersion(), 22);
+        QCOMPARE(store.schemaVersion(), 23);
         QCOMPARE(store.articles({}).size(), 1);
         QCOMPARE(store.articles({}).first().title, QString("Tea notes"));
         const auto counts = store.counts();
@@ -1534,7 +1534,7 @@ private slots:
 
             Store store;
             QVERIFY2(store.open(path), qPrintable(store.lastError()));
-            QCOMPARE(store.schemaVersion(), 22);
+            QCOMPARE(store.schemaVersion(), 23);
             QVERIFY2(store.updateLibrary(), qPrintable(store.lastError()));
             const QString flags = "SELECT filter_flags FROM items WHERE guid = '%1'";
             QCOMPARE(rawCount(path, flags.arg("content")), 1);
@@ -1581,7 +1581,7 @@ private slots:
 
             Store store;
             QVERIFY2(store.open(path), qPrintable(store.lastError()));
-            QCOMPARE(store.schemaVersion(), 22);
+            QCOMPARE(store.schemaVersion(), 23);
             QVERIFY2(store.updateLibrary(), qPrintable(store.lastError()));
             QCOMPARE(rawCount(path, "SELECT filter_flags FROM items"), 0);
             QCOMPARE(store.articles({}).size(), 1);
@@ -1635,7 +1635,7 @@ private slots:
 
         Store store;
         QVERIFY2(store.open(path), qPrintable(store.lastError()));
-        QCOMPARE(store.schemaVersion(), 22);
+        QCOMPARE(store.schemaVersion(), 23);
         QVERIFY2(store.updateLibrary(), qPrintable(store.lastError()));
         const QStringList guids{"hex", "padded", "upper", "markdown", "title"};
         const auto flags = [&path, &guids] {
@@ -1707,7 +1707,7 @@ private slots:
 
         Store store;
         QVERIFY2(store.open(path), qPrintable(store.lastError()));
-        QCOMPARE(store.schemaVersion(), 22);
+        QCOMPARE(store.schemaVersion(), 23);
         QVERIFY2(store.updateLibrary(), qPrintable(store.lastError()));
         const QStringList guids{"content", "hex", "title", "summary", "author", "highlight", "plain"};
         const auto flags = [&path, &guids] {
@@ -1768,7 +1768,7 @@ private slots:
 
                 Store store;
                 QVERIFY2(store.open(path), qPrintable(store.lastError()));
-                QCOMPARE(store.schemaVersion(), 22);
+                QCOMPARE(store.schemaVersion(), 23);
                 QVERIFY2(store.updateLibrary(), qPrintable(store.lastError()));
                 QCOMPARE(rawCount(path, "SELECT filter_flags FROM items"), 0);
                 QCOMPARE(store.articles({}).size(), 1);
@@ -1802,7 +1802,7 @@ private slots:
         QCOMPARE(rawExec(path, "PRAGMA user_version = 16"), QString());
         Store store;
         QVERIFY2(store.open(path), qPrintable(store.lastError()));
-        QCOMPARE(store.schemaVersion(), 22);
+        QCOMPARE(store.schemaVersion(), 23);
         QCOMPARE(rawCount(path, "SELECT filter_flags FROM items"), 2);
         QVERIFY2(store.updateLibrary(), qPrintable(store.lastError()));
         QCOMPARE(rawCount(path, "SELECT filter_flags FROM items"), 0);
@@ -1833,7 +1833,7 @@ private slots:
 
         Store store;
         QVERIFY2(store.open(path), qPrintable(store.lastError()));
-        QCOMPARE(store.schemaVersion(), 22);
+        QCOMPARE(store.schemaVersion(), 23);
         QCOMPARE(rawCount(path, "SELECT refilter FROM library_update"), 1);
         // The window closes as the rule is removed, which stops the pass.
         bool saved = false;
@@ -1890,7 +1890,7 @@ private slots:
             QVERIFY(!store.updateLibrary());
             QVERIFY2(store.lastError().contains("refused"), qPrintable(store.lastError()));
         }
-        QCOMPARE(rawCount(path, "PRAGMA user_version"), 22);
+        QCOMPARE(rawCount(path, "PRAGMA user_version"), 23);
         QCOMPARE(rawCount(path, "SELECT count(*) FROM library_update WHERE refilter = 1 AND reindex = 1 AND after = 0"),
                  1);
         QCOMPARE(rawCount(path, "SELECT count(*) FROM items WHERE filter_flags != 0"), 0);
@@ -1900,7 +1900,7 @@ private slots:
         QCOMPARE(rawExec(path, "DROP TRIGGER refuse"), QString());
         Store store;
         QVERIFY2(store.open(path), qPrintable(store.lastError()));
-        QCOMPARE(store.schemaVersion(), 22);
+        QCOMPARE(store.schemaVersion(), 23);
         QVERIFY2(store.updateLibrary(), qPrintable(store.lastError()));
         QCOMPARE(rawCount(path, "SELECT count(*) FROM library_update"), 0);
         QCOMPARE(rawCount(path, "SELECT count(*) FROM items WHERE filter_flags = 1"), 2);
@@ -1965,7 +1965,7 @@ private slots:
 
         Store store;
         QVERIFY2(store.open(path), qPrintable(store.lastError()));
-        QCOMPARE(store.schemaVersion(), 22);
+        QCOMPARE(store.schemaVersion(), 23);
         QVERIFY2(store.updateLibrary(), qPrintable(store.lastError()));
         const QStringList guids{"fullwidth", "nbsp", "ligature", "decomposed", "author", "highlight", "plain"};
         const auto flags = [&path, &guids] {
@@ -2029,7 +2029,7 @@ private slots:
             QVERIFY(!store.updateLibrary());
             QVERIFY2(store.lastError().contains("refused"), qPrintable(store.lastError()));
         }
-        QCOMPARE(rawCount(path, "PRAGMA user_version"), 22);
+        QCOMPARE(rawCount(path, "PRAGMA user_version"), 23);
         QCOMPARE(rawCount(path, "SELECT count(*) FROM library_update WHERE after = 0"), 1);
         QCOMPARE(rawCount(path, "SELECT count(*) FROM items WHERE filter_flags != 0"), 0);
         QCOMPARE(indexed(path, "profit"), 0);
@@ -2037,7 +2037,7 @@ private slots:
         QCOMPARE(rawExec(path, "DROP TRIGGER refuse"), QString());
         Store store;
         QVERIFY2(store.open(path), qPrintable(store.lastError()));
-        QCOMPARE(store.schemaVersion(), 22);
+        QCOMPARE(store.schemaVersion(), 23);
         QVERIFY2(store.updateLibrary(), qPrintable(store.lastError()));
         QCOMPARE(rawCount(path, "SELECT count(*) FROM items WHERE filter_flags = 1"), 2);
         QCOMPARE(indexed(path, "profit"), 2);
@@ -2082,7 +2082,7 @@ private slots:
             QVERIFY(!store.updateLibrary());
             QVERIFY2(store.lastError().contains("CHECK"), qPrintable(store.lastError()));
         }
-        QCOMPARE(rawCount(path, "PRAGMA user_version"), 22);
+        QCOMPARE(rawCount(path, "PRAGMA user_version"), 23);
         QCOMPARE(rawCount(path, "SELECT count(*) FROM library_update WHERE after = 0"), 1);
         QCOMPARE(rawCount(path, "SELECT count(*) FROM items WHERE filter_flags != 0"), 0);
         QCOMPARE(rawCount(path, "SELECT count(*) FROM items_fts"), 2);
@@ -2099,7 +2099,7 @@ private slots:
             QCOMPARE(rawExec(path, statement), QString());
         Store store;
         QVERIFY2(store.open(path), qPrintable(store.lastError()));
-        QCOMPARE(store.schemaVersion(), 22);
+        QCOMPARE(store.schemaVersion(), 23);
         QVERIFY2(store.updateLibrary(), qPrintable(store.lastError()));
         QCOMPARE(rawCount(path, "SELECT count(*) FROM items WHERE filter_flags = 1"), 2);
         QCOMPARE(indexed(path, "profit"), 2);
@@ -2160,7 +2160,7 @@ private slots:
         {
             Store store;
             QVERIFY2(store.open(path), qPrintable(store.lastError()));
-            QCOMPARE(store.schemaVersion(), 22);
+            QCOMPARE(store.schemaVersion(), 23);
             QCOMPARE(rawCount(path, "SELECT count(*) FROM items WHERE filter_flags <> 0"), 0);
             QCOMPARE(indexed(path, "stale"), count);
             const std::optional<LibraryUpdate> left = store.libraryUpdate();
@@ -2331,7 +2331,7 @@ private slots:
 
         Store store;
         QVERIFY2(store.open(path), qPrintable(store.lastError()));
-        QCOMPARE(store.schemaVersion(), 22);
+        QCOMPARE(store.schemaVersion(), 23);
         QVERIFY2(store.updateLibrary(), qPrintable(store.lastError()));
         QCOMPARE(rawCount(path, "SELECT count(*) FROM library_update"), 0);
         QCOMPARE(rawCount(path, "SELECT filter_flags FROM items WHERE guid = 'surrogate'"), 1);
@@ -2436,7 +2436,7 @@ private slots:
 
         Store store;
         QVERIFY2(store.open(path), qPrintable(store.lastError()));
-        QCOMPARE(store.schemaVersion(), 22);
+        QCOMPARE(store.schemaVersion(), 23);
         QCOMPARE(rawCount(path, "SELECT count(*) FROM library_update"), 1);
         QCOMPARE(rawCount(path, "SELECT after FROM library_update"), 0);
         QCOMPARE(rawCount(path, "SELECT last_item FROM library_update"), newest);
@@ -2485,7 +2485,7 @@ private slots:
         QCOMPARE(rawExec(path, "DROP TRIGGER refuse"), QString());
         Store store;
         QVERIFY2(store.open(path), qPrintable(store.lastError()));
-        QCOMPARE(store.schemaVersion(), 22);
+        QCOMPARE(store.schemaVersion(), 23);
         QCOMPARE(rawCount(path, "SELECT count(*) FROM library_update WHERE refilter = 1 AND reindex = 1"), 1);
         QVERIFY2(store.updateLibrary(), qPrintable(store.lastError()));
         QCOMPARE(rawCount(path, "SELECT count(*) FROM items WHERE filter_flags = 1"), 1);
@@ -2691,7 +2691,7 @@ private slots:
 
         Store store;
         QVERIFY2(store.open(path), qPrintable(store.lastError()));
-        QCOMPARE(store.schemaVersion(), 22);
+        QCOMPARE(store.schemaVersion(), 23);
         QVERIFY2(store.updateLibrary(), qPrintable(store.lastError()));
         const QString column = "SELECT %1 FROM items WHERE guid = '%2'";
         const auto text = [&path](const QString &sql) {
@@ -2781,7 +2781,7 @@ private slots:
         QVERIFY(feed > 0);
         Store store;
         QVERIFY2(store.open(path), qPrintable(store.lastError()));
-        QCOMPARE(store.schemaVersion(), 22);
+        QCOMPARE(store.schemaVersion(), 23);
         for (const auto &[older, newer] : pairs) {
             const ParsedItem live = item(older, content);
             QCOMPARE(store.saveItems(feed, {item(newer, content), live}), 1);
@@ -3299,7 +3299,7 @@ private slots:
 
         Store store;
         QVERIFY2(store.open(path), qPrintable(store.lastError()));
-        QCOMPARE(store.schemaVersion(), 22);
+        QCOMPARE(store.schemaVersion(), 23);
         QCOMPARE(rawCount(path, QString("SELECT COUNT(*) FROM sync_read WHERE guid = '%1'").arg(newOne)), 1);
         QCOMPARE(rawCount(path, QString("SELECT is_read FROM items WHERE guid = '%1'").arg(newOne)), 0);
         QCOMPARE(rawCount(path, QString("SELECT is_read FROM items WHERE guid = '%1'").arg(newTwo)), 1);
@@ -3333,7 +3333,7 @@ private slots:
 
         Store store;
         QVERIFY2(store.open(path), qPrintable(store.lastError()));
-        QCOMPARE(store.schemaVersion(), 22);
+        QCOMPARE(store.schemaVersion(), 23);
         QCOMPARE(rawCount(path, QString("SELECT COUNT(*) FROM items WHERE guid = '%1'").arg(newKey)), 2);
         QCOMPARE(rawCount(path, QString("SELECT COUNT(*) FROM sync_read WHERE guid = '%1'").arg(newKey)), 1);
         QCOMPARE(rawCount(path, "SELECT COUNT(*) FROM items WHERE is_read = 1"), 0);
@@ -4679,7 +4679,7 @@ private slots:
             for (int i = 0; i < 8; ++i)
                 threads << QThread::create([&failures, path] {
                     Store store;
-                    if (!store.open(path) || store.schemaVersion() != 22) {
+                    if (!store.open(path) || store.schemaVersion() != 23) {
                         qWarning("%s", qPrintable(store.lastError()));
                         ++failures;
                     }
@@ -4734,7 +4734,7 @@ private slots:
 
         Store writer;
         QVERIFY2(writer.open(path), qPrintable(writer.lastError()));
-        QCOMPARE(writer.schemaVersion(), 22);
+        QCOMPARE(writer.schemaVersion(), 23);
         QCOMPARE(writer.articles({0, false, false, 0}).size(), workers * perRound);
 
         // A reader in the middle of a transaction neither blocks a writer
@@ -11763,7 +11763,7 @@ private slots:
             QCOMPARE(rawExec(path, statement), QString());
         Store store;
         QVERIFY2(store.open(path), qPrintable(store.lastError()));
-        QCOMPARE(store.schemaVersion(), 22);
+        QCOMPARE(store.schemaVersion(), 23);
         QVERIFY(store.filterRules() && store.filterRules()->isEmpty());
         // No rules hide anything, so there is no pass to make.
         bool ran = true;
@@ -11784,7 +11784,7 @@ private slots:
             QCOMPARE(rawExec(path, statement), QString());
         Store again;
         QVERIFY2(again.open(path), qPrintable(again.lastError()));
-        QCOMPARE(again.schemaVersion(), 22);
+        QCOMPARE(again.schemaVersion(), 23);
         QCOMPARE(rawCount(path, "SELECT saves FROM filter_state WHERE applied IS NOT NULL"), 0);
         QVERIFY(again.applyFilterRules({}, &ran));
         QVERIFY(!ran);
@@ -16744,7 +16744,7 @@ private slots:
         for (const QString &path : {marked, unowned, owned}) {
             Store store;
             QVERIFY2(store.open(path), qPrintable(store.lastError()));
-            QCOMPARE(store.schemaVersion(), 22);
+            QCOMPARE(store.schemaVersion(), 23);
             if (path != marked)
                 QVERIFY(store.setSyncAccount(syncNpub(), syncPubkey(), {}));
             QCOMPARE(store.syncAccount().publishPending & viewsEditedBit, path == owned ? 0 : viewsEditedBit);
@@ -16763,7 +16763,7 @@ private slots:
         for (const QString &path : {marked, owned}) {
             Store store;
             QVERIFY2(store.open(path), qPrintable(store.lastError()));
-            QCOMPARE(store.schemaVersion(), 22);
+            QCOMPARE(store.schemaVersion(), 23);
             QCOMPARE(store.syncAccount().publishPending & viewsEditedBit, path == owned ? 0 : viewsEditedBit);
             QCOMPARE(rawCount(path, "SELECT count(*) FROM saved_views_unpublished"), path == owned ? 0 : 1);
             QCOMPARE(rawCount(path, "SELECT count(*) FROM saved_views_edited"), path == owned ? 0 : 2);
@@ -16773,7 +16773,7 @@ private slots:
         {
             Store store;
             QVERIFY2(store.open(marked), qPrintable(store.lastError()));
-            QCOMPARE(store.schemaVersion(), 22);
+            QCOMPARE(store.schemaVersion(), 23);
             QCOMPARE(store.syncAccount().publishPending & viewsEditedBit, viewsEditedBit);
             QCOMPARE(rawCount(marked, "SELECT count(*) FROM saved_views_unpublished"), 1);
         }
@@ -16821,7 +16821,7 @@ private slots:
                 QCOMPARE(rawExec(path, statement), QString());
             Store store;
             QVERIFY2(store.open(path), qPrintable(store.lastError()));
-            QCOMPARE(store.schemaVersion(), 22);
+            QCOMPARE(store.schemaVersion(), 23);
             QVERIFY(store.syncAccount().publishPending & viewsEditedBit);
             QCOMPARE(rawCount(path, "SELECT count(*) FROM saved_views_unpublished"), 1);
             QCOMPARE(store.savedViewsEditedHere(),
@@ -18316,7 +18316,7 @@ private slots:
             QCOMPARE(rawExec(path, statement), QString());
         Store store;
         QVERIFY2(store.open(path), qPrintable(store.lastError()));
-        QCOMPARE(store.schemaVersion(), 22);
+        QCOMPARE(store.schemaVersion(), 23);
         QList<Feed> feeds = store.feeds();
         QCOMPARE(feeds.size(), 1);
         const qint64 id = feeds.first().id;
@@ -23132,6 +23132,897 @@ private slots:
         QVERIFY(store.syncAccount().npub.isEmpty());
     }
 
+    // NIP-65: the write relays of the account's relay list are asked like an
+    // nprofile's hints, and only those, each public, once, and within caps.
+    void syncReadsTheWriteRelaysOfARelayList()
+    {
+        const auto event = [](const QList<QStringList> &tags, qint64 createdAt = 1700000000, char key = 1) {
+            return *NostrEvent::fromJson(signedEvent(Sync::relayListKind, "", tags, createdAt, key));
+        };
+        QCOMPARE(Sync::writeRelays(event({{"r", "wss://both.example.com/"},
+                                          {"r", "wss://read.example.com", "read"},
+                                          {"r", "wss://write.example.com", "write"},
+                                          {"r", "wss://blank.example.com", ""},
+                                          {"r", "wss://odd.example.com", "sometimes"},
+                                          {"r", "wss://both.example.com"},
+                                          {"r", "ws://cleartext.example.com"},
+                                          {"r", "wss://10.0.0.1"},
+                                          {"r", "wss://localhost"},
+                                          {"r", "wss://hidden.onion"},
+                                          {"r", "wss://hidden.onion."},
+                                          {"r", "wss://u:p@creds.example.com"},
+                                          {"r", "https://web.example.com"},
+                                          {"r", "nonsense"},
+                                          {"r"},
+                                          {"r", "wss://" + QString(Sync::maxRelayUrlLength, 'a') + ".example.com"},
+                                          {"relay", "wss://other-tag.example.com"}})),
+                 (QStringList{"wss://both.example.com", "wss://write.example.com", "wss://blank.example.com"}));
+        // At most maxWriteRelays kept, and no "r" tag past maxRelayListTags
+        // read, however many the list has.
+        QList<QStringList> many;
+        for (int i = 0; i < 50; ++i)
+            many << QStringList{"r", QString("wss://r%1.example.com").arg(i)};
+        QCOMPARE(Sync::writeRelays(event(many)).size(), Sync::maxWriteRelays);
+        QList<QStringList> reads;
+        for (int i = 0; i < Sync::maxRelayListTags; ++i)
+            reads << QStringList{"r", QString("wss://r%1.example.com").arg(i), "read"};
+        reads << QStringList{"t", "between"} << QStringList{"r", "wss://late.example.com"};
+        QVERIFY(Sync::writeRelays(event(reads)).isEmpty());
+        reads.removeAt(0);
+        QCOMPARE(Sync::writeRelays(event(reads)), QStringList{"wss://late.example.com"});
+
+        // The newest list of the author's, never another author's.
+        const QList<NostrEvent> lists{event({{"r", "wss://old.example.com"}}, 100),
+                                      event({{"r", "wss://new.example.com"}}, 200),
+                                      event({{"r", "wss://stranger.example.com"}}, 300, 2)};
+        QCOMPARE(Sync::relayList(lists, syncPubkey())->createdAt, 200);
+        QVERIFY(!Sync::relayList(lists, QString(64, 'a')));
+
+        // A pull and a publish ask the hints, then the write relays, each once.
+        SyncAccount account;
+        account.pubkey = syncPubkey();
+        account.relays = {"wss://hint.example.com", "wss://both.example.com"};
+        account.writeRelays = {"wss://both.example.com", "wss://write.example.com"};
+        QCOMPARE(Sync::extraRelays(account),
+                 (QStringList{"wss://hint.example.com", "wss://both.example.com", "wss://write.example.com"}));
+        QCOMPARE(Sync::query(account).extraRelays, Sync::extraRelays(account));
+
+        // The follow-up asks only the relays a newer list names that the
+        // pull did not ask, as many as the cap leaves room for.
+        RelayPool pool;
+        pool.setRelays({"wss://configured.example.com/"});
+        RelayPool::Limits limits;
+        limits.maxRelays = 6;
+        pool.setLimits(limits);
+        account.writeRelaysAt = 150;
+        account.writeRelaysId = QString(64, '0');
+        NostrResult result;
+        result.relays = result.answered = 4;
+        result.events = {event({{"r", "wss://configured.example.com"},
+                                {"r", "wss://hint.example.com/"},
+                                {"r", "wss://write.example.com"},
+                                {"r", "wss://new1.example.com"},
+                                {"r", "wss://new2.example.com"},
+                                {"r", "wss://new3.example.com"}},
+                               200)};
+        std::optional<NostrQuery> more = Sync::followUp(account, result, pool);
+        QVERIFY(more);
+        QVERIFY(more->extraRelaysOnly);
+        QVERIFY(more->startInGrace);
+        QVERIFY(!Sync::query(account).startInGrace);
+        QCOMPARE(more->extraRelays, (QStringList{"wss://new1.example.com", "wss://new2.example.com"}));
+        QCOMPARE(more->kinds, Sync::query(account).kinds);
+        // None once the cap is reached, nor for a list no newer than the
+        // account's, nor for one naming no relay the pull did not ask.
+        result.relays = 6;
+        QVERIFY(!Sync::followUp(account, result, pool));
+        result.relays = 4;
+        account.writeRelaysAt = 200;
+        account.writeRelaysId = result.events.first().id;
+        QVERIFY(!Sync::followUp(account, result, pool));
+        account.writeRelaysAt = 0;
+        account.writeRelaysId.clear();
+        result.events = {event({{"r", "wss://write.example.com"}}, 200)};
+        QVERIFY(!Sync::followUp(account, result, pool));
+        result.events = {event({{"r", "wss://new1.example.com"}}, 200, 2)};
+        QVERIFY(!Sync::followUp(account, result, pool));
+        result.events = {event({{"r", "wss://new1.example.com"}}, 200)};
+        QVERIFY(Sync::followUp(account, result, pool));
+        result.answered = 0;
+        result.error = "no relay answered";
+        QVERIFY(!Sync::followUp(account, result, pool));
+    }
+
+    // Two results for one request merge as one query keeps its events.
+    void syncMergesAFollowUpsResult()
+    {
+        const auto sync = [](int kind, const char *dTag, qint64 createdAt) {
+            return *NostrEvent::fromJson(syncEvent(kind, dTag, {{"rss", QJsonArray{}}}, createdAt));
+        };
+        NostrResult first, second;
+        first.relays = 3;
+        first.answered = 1;
+        first.unreachable = 1;
+        first.events = {sync(Sync::subscriptionsKind, Sync::subscriptionsTag, 200),
+                        sync(Sync::readStatusKind, Sync::readStatusTag, 100)};
+        NostrEvent huge = sync(Sync::viewsKind, Sync::viewsTag, 500);
+        first.oversized = {huge};
+        second.relays = 2;
+        second.answered = 1;
+        second.truncated = true;
+        second.events = {sync(Sync::subscriptionsKind, Sync::subscriptionsTag, 100),
+                         sync(Sync::readStatusKind, Sync::readStatusTag, 300),
+                         sync(Sync::viewsKind, Sync::viewsTag, 50)};
+        NostrResult both = Sync::merged(first, second);
+        QCOMPARE(both.relays, 5);
+        QCOMPARE(both.answered, 2);
+        QCOMPARE(both.unreachable, 1);
+        QVERIFY(both.truncated);
+        QVERIFY(both.ok());
+        QHash<int, qint64> dates;
+        for (const NostrEvent &event : std::as_const(both.events))
+            dates.insert(event.kind, event.createdAt);
+        QCOMPARE(dates, (QHash<int, qint64>{{Sync::subscriptionsKind, 200},
+                                            {Sync::readStatusKind, 300},
+                                            {Sync::viewsKind, 50}}));
+        // A version that fits wins over one past the cap, as in one query.
+        QVERIFY(both.oversized.isEmpty());
+        second.events.removeLast();
+        QCOMPARE(Sync::merged(first, second).oversized.size(), 1);
+
+        // Failing only when neither answered.
+        second.answered = 0;
+        second.error = "no relay answered";
+        QVERIFY(Sync::merged(first, second).ok());
+        first.answered = 0;
+        first.error = "refused";
+        QCOMPARE(Sync::merged(first, second).error, QString("refused; no relay answered"));
+    }
+
+    // The relay list belongs to the account: a newer one replaces it, an
+    // older one never does, and another account, or none, starts without.
+    void syncKeepsTheNewestRelayListForItsAccount()
+    {
+        QTemporaryDir dir;
+        const EnvironmentGuard guard({"READSTR_HOME"});
+        qputenv("READSTR_HOME", dir.path().toUtf8());
+        seedSyncAccount();
+        Store store;
+        QVERIFY(store.open());
+        const auto list = [](qint64 createdAt, const QString &relay, char key = 1) {
+            return signedEvent(Sync::relayListKind, "", {{"r", relay}}, createdAt, key);
+        };
+        SyncAccount account = store.syncAccount();
+        QVERIFY(account.writeRelays.isEmpty());
+        QCOMPARE(account.writeRelaysAt, 0);
+        QVERIFY(Sync::apply(store, account, syncResult({list(200, "wss://new.example.com")})).error.isEmpty());
+        account = store.syncAccount();
+        QCOMPARE(account.writeRelays, QStringList{"wss://new.example.com"});
+        QCOMPARE(account.writeRelaysAt, 200);
+        QVERIFY(Sync::apply(store, account, syncResult({list(100, "wss://old.example.com")})).error.isEmpty());
+        QVERIFY(Sync::apply(store, account, syncResult({list(300, "wss://stranger.example.com", 2)})).error.isEmpty());
+        // A list read before the newer one was recorded does not undo it.
+        QVERIFY(store.setSyncWriteRelays(syncPubkey(), {"wss://old.example.com"}, 150, QString(64, '0')));
+        QVERIFY(store.setSyncWriteRelays(syncPubkey(), {"wss://same.example.com"}, 200, account.writeRelaysId));
+        QVERIFY(store.setSyncWriteRelays(syncPubkey(), {"wss://same.example.com"}, 200, QString(64, 'f')));
+        QCOMPARE(store.syncAccount().writeRelays, QStringList{"wss://new.example.com"});
+        // One with no write relay left says there are none now.
+        QVERIFY(Sync::apply(store, account, syncResult({list(250, "wss://10.0.0.1")})).error.isEmpty());
+        account = store.syncAccount();
+        QVERIFY(account.writeRelays.isEmpty());
+        QCOMPARE(account.writeRelaysAt, 250);
+        QVERIFY(Sync::apply(store, account, syncResult({list(260, "wss://new.example.com")})).error.isEmpty());
+        QCOMPARE(store.syncAccount().writeRelays, QStringList{"wss://new.example.com"});
+
+        // Signing in again as the same npub keeps it; another npub, or none,
+        // starts without it, and a pull for the account before records none.
+        QVERIFY(store.setSyncAccount(syncNpub(), syncPubkey(), {"wss://hint.example.com"}));
+        QCOMPARE(store.syncAccount().writeRelays, QStringList{"wss://new.example.com"});
+        const QString other = QString(64, 'b');
+        QVERIFY(store.setSyncAccount(Nip19::npub(other), other, {}));
+        QVERIFY(store.syncAccount().writeRelays.isEmpty());
+        QCOMPARE(rawCount(Paths::databaseFile(), "SELECT COUNT(*) FROM sync_relay_list"), 0);
+        QVERIFY(store.setSyncWriteRelays(syncPubkey(), {"wss://new.example.com"}, 400, QString(64, 'a')));
+        QCOMPARE(rawCount(Paths::databaseFile(), "SELECT COUNT(*) FROM sync_relay_list"), 0);
+        QVERIFY(store.setSyncAccount(syncNpub(), syncPubkey(), {}));
+        QVERIFY(store.syncAccount().writeRelays.isEmpty());
+        QVERIFY(store.setSyncWriteRelays(syncPubkey(), {"wss://new.example.com"}, 400, QString(64, 'a')));
+        QCOMPARE(store.syncAccount().writeRelays, QStringList{"wss://new.example.com"});
+        QVERIFY(store.clearSyncAccount());
+        QCOMPARE(rawCount(Paths::databaseFile(), "SELECT COUNT(*) FROM sync_relay_list"), 0);
+        QVERIFY(store.setSyncAccount(syncNpub(), syncPubkey(), {}));
+        QVERIFY(store.syncAccount().writeRelays.isEmpty());
+    }
+
+    // Of two relay lists made at the same second, the one with the lower id
+    // wins, as NIP-01 has it, whichever order the relays send them in.
+    void syncKeepsTheSameOfTwoRelayListsMadeAtOnce()
+    {
+        QTemporaryDir dir;
+        const EnvironmentGuard guard({"READSTR_HOME"});
+        qputenv("READSTR_HOME", dir.path().toUtf8());
+        seedSyncAccount();
+        Store store;
+        QVERIFY(store.open());
+        const QJsonObject a = signedEvent(Sync::relayListKind, "", {{"r", "wss://a.example.com"}}, 500);
+        const QJsonObject b = signedEvent(Sync::relayListKind, "", {{"r", "wss://b.example.com"}}, 500);
+        const bool aWins = NostrEvent::fromJson(a)->isNewerThan(*NostrEvent::fromJson(b));
+        const QJsonObject winner = aWins ? a : b, loser = aWins ? b : a;
+        const QString winnerId = winner.value("id").toString(), loserId = loser.value("id").toString();
+        const QStringList winnerRelays{aWins ? "wss://a.example.com" : "wss://b.example.com"};
+        const QStringList loserRelays{aWins ? "wss://b.example.com" : "wss://a.example.com"};
+        for (const QList<QJsonObject> &order : {QList<QJsonObject>{loser, winner}, QList<QJsonObject>{winner, loser}}) {
+            QVERIFY(store.clearSyncAccount());
+            QVERIFY(store.setSyncAccount(syncNpub(), syncPubkey(), {}));
+            for (const QJsonObject &list : order)
+                QVERIFY(Sync::apply(store, store.syncAccount(), syncResult({list})).error.isEmpty());
+            QCOMPARE(store.syncAccount().writeRelays, winnerRelays);
+            QCOMPARE(store.syncAccount().writeRelaysId, winnerId);
+            QVERIFY(Sync::apply(store, store.syncAccount(), syncResult(order)).error.isEmpty());
+            QCOMPARE(store.syncAccount().writeRelaysId, winnerId);
+        }
+        QVERIFY(store.setSyncWriteRelays(syncPubkey(), loserRelays, 500, loserId));
+        QCOMPARE(store.syncAccount().writeRelays, winnerRelays);
+
+        // The follow-up judges them the same way.
+        RelayPool pool;
+        pool.setRelays({"wss://configured.example.com"});
+        SyncAccount account = store.syncAccount();
+        QVERIFY(!Sync::followUp(account, syncResult({loser}), pool));
+        account.writeRelays = loserRelays;
+        account.writeRelaysId = loserId;
+        const std::optional<NostrQuery> more = Sync::followUp(account, syncResult({winner}), pool);
+        QVERIFY(more);
+        QCOMPARE(more->extraRelays, winnerRelays);
+    }
+
+    // A relay list goes by its author alone, as kinds 10000-19999 do: a d
+    // tag on one is not matched against the query's pairs, nor does it keep
+    // two of them apart.
+    void syncTakesARelayListThatHasADTag()
+    {
+        const qint64 now = QDateTime::currentSecsSinceEpoch() - 3600;
+        FakeRelay relay;
+        relay.events = {signedEvent(Sync::relayListKind, "", {{"d", "stray"}, {"r", "wss://w.example.com"}}, now)};
+        RelayPool pool;
+        pool.setRelays({relay.url()});
+        pool.setLimits(Sync::limits());
+        SyncAccount account;
+        account.pubkey = syncPubkey();
+        const NostrResult found = pool.query(Sync::query(account));
+        QVERIFY2(found.ok(), qPrintable(found.error));
+        QCOMPARE(found.events.size(), 1);
+        const NostrEvent *list = Sync::relayList(found.events, syncPubkey());
+        QVERIFY(list);
+        QCOMPARE(Sync::writeRelays(*list), QStringList{"wss://w.example.com"});
+
+        const NostrResult both = Sync::merged(
+            found, syncResult({signedEvent(Sync::relayListKind, "", {{"r", "wss://v.example.com"}}, now + 1)}));
+        QCOMPARE(both.events.size(), 1);
+        QCOMPARE(both.events.first().createdAt, now + 1);
+    }
+
+    // A relay list carries its relays in tags, so one with content is passed
+    // over, and one with as many tags as an event may have still leaves the
+    // room the three sync events at their caps need.
+    void syncKeepsRoomForTheSyncEventsBesideARelayList()
+    {
+        const qint64 now = QDateTime::currentSecsSinceEpoch() - 3600;
+        FakeRelay relay;
+        QList<QStringList> tags{{"r", "wss://w.example.com"}};
+        QStringList full{"x"};
+        for (int i = 1; i < NostrEvent::maxTagValues; ++i)
+            full << "ab";
+        while (tags.size() < NostrEvent::maxTags)
+            tags << full;
+        const QString pad(Sync::maxContentLength - 200, 'x');
+        relay.events = {
+            signedEvent(Sync::relayListKind, QString(Sync::maxContentLength - 10, 'y'), {{"r", "wss://big.example.com"}},
+                        now + 10),
+            signedEvent(Sync::relayListKind, "", tags, now),
+            syncEvent(Sync::subscriptionsKind, Sync::subscriptionsTag,
+                      {{"rss", QJsonArray{"https://c.example.com/rss"}}, {"nostr", QJsonArray{}}, {"p", pad}}, now),
+            syncEvent(Sync::readStatusKind, Sync::readStatusTag, {{"itemGuids", QJsonArray{"g"}}, {"p", pad}}, now),
+            syncEvent(Sync::viewsKind, Sync::viewsTag, {{"views", QJsonArray{}}, {"p", pad}}, now)};
+        QVERIFY(NostrEvent::fromJson(relay.events.at(1)));
+        RelayPool pool;
+        pool.setRelays({relay.url()});
+        pool.setLimits(Sync::limits());
+        SyncAccount account;
+        account.pubkey = syncPubkey();
+        const NostrResult found = pool.query(Sync::query(account));
+        QVERIFY2(found.ok(), qPrintable(found.error));
+        QVERIFY(!found.truncated);
+        QVERIFY(found.settled());
+        QList<int> kinds;
+        for (const NostrEvent &event : found.events)
+            kinds << event.kind;
+        std::sort(kinds.begin(), kinds.end());
+        QCOMPARE(kinds, (QList<int>{Sync::relayListKind, Sync::subscriptionsKind, Sync::readStatusKind,
+                                    Sync::viewsKind}));
+        QCOMPARE(Sync::relayList(found.events, syncPubkey())->createdAt, now);
+    }
+
+    // One relay written several ways takes one of the write relays' places,
+    // and the follow-up does not ask again a relay the pull asked under
+    // another spelling.
+    void syncNamesEachWriteRelayOnce()
+    {
+        const auto event = [](const QList<QStringList> &tags, qint64 createdAt = 1700000000) {
+            return *NostrEvent::fromJson(signedEvent(Sync::relayListKind, "", tags, createdAt));
+        };
+        QCOMPARE(Sync::writeRelays(event({{"r", "wss://relay.example.com"},
+                                          {"r", "wss://relay.example.com/"},
+                                          {"r", "WSS://Relay.Example.Com"},
+                                          {"r", "wss://relay.example.com."},
+                                          {"r", "wss://relay.example.com.:443/"},
+                                          {"r", "wss://relay.example.com:443"},
+                                          {"r", "wss://relay.example.com/#a"},
+                                          {"r", "wss://relay.example.com/?x=1"},
+                                          {"r", "wss://relay.example.com/?"},
+                                          {"r", "wss://other.example.com:444"},
+                                          {"r", "wss://other.example.com/nostr"},
+                                          {"r", "wss://hidden.onion:443"}})),
+                 (QStringList{"wss://relay.example.com", "wss://other.example.com:444",
+                              "wss://other.example.com/nostr"}));
+        QCOMPARE(RelayPool::relayUrl(" wss://relay.example.com/ ").toString(), QString("wss://relay.example.com"));
+        QCOMPARE(RelayPool::relayUrl("wss://relay.example.com/nostr/").toString(),
+                 QString("wss://relay.example.com/nostr/"));
+        QVERIFY(RelayPool::isOnion(QUrl("wss://Hidden.Onion.")));
+        QVERIFY(!RelayPool::isOnion(QUrl("wss://onion.example.com")));
+
+        RelayPool pool;
+        pool.setRelays({"wss://relay.example.com:443/"});
+        SyncAccount account;
+        account.pubkey = syncPubkey();
+        account.relays = {"wss://hint.example.com."};
+        NostrResult result;
+        result.relays = result.answered = 2;
+        result.events = {event({{"r", "wss://relay.example.com."}, {"r", "wss://hint.example.com:443"}})};
+        QVERIFY(!Sync::followUp(account, result, pool));
+        account.writeRelays = {"wss://hint.example.com", "wss://new.example.com"};
+        QCOMPARE(Sync::extraRelays(account), (QStringList{"wss://hint.example.com.", "wss://new.example.com"}));
+    }
+
+    // A follow-up has its pull's answer already, so a relay that says
+    // nothing holds it up for the grace period only, not the whole timeout.
+    void relayPoolGivesAFollowUpOnlyTheGracePeriod()
+    {
+        FakeRelay silent;
+        silent.silent = true;
+        RelayPool::publicRelaysForTests = {silent.url()};
+        const auto unhook = qScopeGuard([] { RelayPool::publicRelaysForTests.clear(); });
+        RelayPool::Limits limits;
+        limits.connectTimeoutMs = 20000;
+        limits.subscriptionTimeoutMs = 20000;
+        limits.graceMs = 300;
+        RelayPool pool;
+        pool.setLimits(limits);
+        NostrQuery query;
+        query.author = syncPubkey();
+        query.kinds = {Sync::relayListKind};
+        query.extraRelays = {silent.url()};
+        query.extraRelaysOnly = true;
+        query.startInGrace = true;
+        QElapsedTimer timer;
+        timer.start();
+        const NostrResult result = pool.query(query);
+        QVERIFY2(timer.elapsed() < 5000, qPrintable(QString::number(timer.elapsed())));
+        QCOMPARE(result.relays, 1);
+        QCOMPARE(result.answered, 0);
+        QVERIFY(!result.ok());
+        QCOMPARE(silent.requests.size(), 1);
+    }
+
+    // A write relay that refuses the subscription with CLOSED, as one that
+    // asks for authentication does, cannot hand over anything newer, so the
+    // pull is settled and the read status still goes out, though not to it,
+    // as it never answered and may hold a newer one.
+    void backendPublishesPastAWriteRelayThatRefusesToAnswer()
+    {
+        const qint64 now = QDateTime::currentSecsSinceEpoch();
+        QTemporaryDir dir;
+        FakeRelay configured, refusing;
+        configured.honourFilters = true;
+        configured.keepPublished = true;
+        refusing.closeWith = "auth-required: x";
+        const EnvironmentGuard guard({"READSTR_HOME"});
+        qputenv("READSTR_HOME", dir.path().toUtf8());
+        RelayPool::publicRelaysForTests = {refusing.url()};
+        const auto unhook = qScopeGuard([] { RelayPool::publicRelaysForTests.clear(); });
+        seedSyncAccount(true);
+        {
+            Store store;
+            QVERIFY(store.open());
+            const qint64 feed = store.addFeed("https://a.invalid/feed", "A");
+            QVERIFY(store.recordFetch(feed, {}, {}, {}));
+            ParsedItem item;
+            item.guid = "g1";
+            item.title = "g1";
+            QCOMPARE(store.saveItems(feed, {item}), 1);
+        }
+        configured.events = {
+            signedEvent(Sync::relayListKind, "", {{"r", refusing.url()}}, now - 100),
+            syncEvent(Sync::readStatusKind, Sync::readStatusTag, {{"itemGuids", QJsonArray{"r1"}}}, now - 50)};
+
+        SyncAccount account;
+        account.pubkey = syncPubkey();
+        RelayPool pool;
+        pool.setRelays({configured.url()});
+        NostrResult found = pool.query(Sync::query(account));
+        const std::optional<NostrQuery> more = Sync::followUp(account, found, pool);
+        QVERIFY(more);
+        const NostrResult refused = pool.query(*more);
+        QCOMPARE(refused.relays, 1);
+        QCOMPARE(refused.unreachable, 1);
+        QVERIFY(refused.answeredRelays.isEmpty());
+        QVERIFY(refused.error.contains("auth-required: x"));
+        QVERIFY(Sync::merged(found, refused).settled());
+        QCOMPARE(Sync::merged(found, refused).answeredRelays, QSet<QString>{configured.url()});
+
+        FakeKeyStore keys;
+        keys.keys.insert(syncNpub(), QByteArray(32, '\1'));
+        Backend backend;
+        backend.setRelays({configured.url()});
+        backend.setPublishDelays(100, 100);
+        backend.setKeyStore(&keys);
+        QTRY_VERIFY(backend.signingKeyStored());
+        backend.setPublishReads(true);
+        QTRY_VERIFY(backend.publishReads());
+        backend.selectSource(0);
+        backend.markViewRead();
+        const auto published = [&configured](int kind) {
+            return std::any_of(configured.published.cbegin(), configured.published.cend(),
+                               [kind](const QJsonObject &event) { return event.value("kind").toInt() == kind; });
+        };
+        const QString held = "not every relay answered";
+        QTRY_VERIFY_WITH_TIMEOUT(published(Sync::readStatusKind) || backend.publishError().contains(held), 15000);
+        QVERIFY2(published(Sync::readStatusKind), qPrintable(backend.publishError()));
+        QTRY_VERIFY_WITH_TIMEOUT(!backend.publishing(), 10000);
+        QVERIFY2(backend.publishError().isEmpty(), qPrintable(backend.publishError()));
+        const auto readStatus =
+            std::find_if(configured.published.cbegin(), configured.published.cend(), [](const QJsonObject &event) {
+                return event.value("kind").toInt() == Sync::readStatusKind;
+            });
+        const QJsonArray guids = QJsonDocument::fromJson(readStatus->value("content").toString().toUtf8())
+                                     .object()
+                                     .value("itemGuids")
+                                     .toArray();
+        QVERIFY2(guids.contains("r1") && guids.contains("g1"),
+                 QJsonDocument(guids).toJson(QJsonDocument::Compact).constData());
+        QVERIFY(refusing.requests.size() >= 2);
+        QVERIFY(refusing.published.isEmpty());
+        Store store;
+        QVERIFY(store.open());
+        QCOMPARE(store.syncAccount().writeRelays, QStringList{refusing.url()});
+    }
+
+    // Only a relay named in a query's extraRelays, refusing with
+    // "auth-required:" or "restricted:" before any event, is let off; any
+    // other CLOSED leaves the pull unsettled, as on the web app, which
+    // counts a relay done only at its EOSE.
+    void relayPoolLetsOffOnlyAnExtraRelayThatRefusesBeforeAnyEvent()
+    {
+        FakeRelay good, closing;
+        const QJsonObject article = signedEvent(30023, "body", {{"d", "a"}}, 1700000000);
+        good.events = {article};
+        RelayPool::publicRelaysForTests = {closing.url()};
+        const auto unhook = qScopeGuard([] { RelayPool::publicRelaysForTests.clear(); });
+        RelayPool pool;
+        NostrQuery query;
+        query.author = article.value("pubkey").toString();
+        query.kinds = {30023};
+
+        // One of the pool's own, whatever it says.
+        pool.setRelays({good.url(), closing.url()});
+        for (const char *reason : {"rate-limited: x", "error: x", "auth-required: x", "restricted: x"}) {
+            closing.closeWith = reason;
+            const NostrResult result = pool.query(query);
+            QVERIFY2(result.ok(), qPrintable(result.error));
+            QCOMPARE(result.relays, 2);
+            QCOMPARE(result.answered, 1);
+            QCOMPARE(result.unreachable, 0);
+            QVERIFY2(!result.settled(), reason);
+            QCOMPARE(result.answeredRelays, QSet<QString>{good.url()});
+        }
+
+        // A relay someone else named, giving another reason, or refusing
+        // only after it sent an event, which shows it hands over some.
+        pool.setRelays({good.url()});
+        query.extraRelays = {closing.url()};
+        closing.events = {article};
+        for (const char *reason : {"rate-limited: x", "error: x", "blocked: x"}) {
+            closing.closeWith = reason;
+            const NostrResult result = pool.query(query);
+            QVERIFY2(!result.settled(), reason);
+            QCOMPARE(result.answeredRelays, QSet<QString>{good.url()});
+        }
+        closing.closeAfterEvents = true;
+        for (const char *reason : {"auth-required: x", "restricted: x"}) {
+            closing.closeWith = reason;
+            const NostrResult result = pool.query(query);
+            QVERIFY2(result.ok(), qPrintable(result.error));
+            QCOMPARE(result.events.size(), 1);
+            QVERIFY2(!result.settled(), reason);
+            QCOMPARE(result.unreachable, 0);
+            QCOMPARE(result.answeredRelays, QSet<QString>{good.url()});
+        }
+        closing.closeAfterEvents = false;
+        for (const char *reason : {"auth-required: x", "restricted: x"}) {
+            closing.closeWith = reason;
+            const NostrResult result = pool.query(query);
+            QVERIFY2(result.settled(), reason);
+            QCOMPARE(result.unreachable, 1);
+            QCOMPARE(result.answeredRelays, QSet<QString>{good.url()});
+        }
+    }
+
+    // A relay of the pool's own that closes the pull's subscription for
+    // any reason may hold a newer read status from another device, so the
+    // read status waits rather than replace it.
+    void backendHoldsReadsPastAConfiguredRelayThatClosesThePull()
+    {
+        for (const char *reason : {"rate-limited: x", "error: x"}) {
+            QTemporaryDir dir;
+            FakeRelay configured, closing;
+            configured.honourFilters = true;
+            configured.keepPublished = true;
+            closing.closeWith = reason;
+            const EnvironmentGuard guard({"READSTR_HOME"});
+            qputenv("READSTR_HOME", dir.path().toUtf8());
+            seedSyncAccount(true);
+            {
+                Store store;
+                QVERIFY(store.open());
+                const qint64 feed = store.addFeed("https://a.invalid/feed", "A");
+                QVERIFY(store.recordFetch(feed, {}, {}, {}));
+                ParsedItem item;
+                item.guid = "g1";
+                item.title = "g1";
+                QCOMPARE(store.saveItems(feed, {item}), 1);
+            }
+            FakeKeyStore keys;
+            keys.keys.insert(syncNpub(), QByteArray(32, '\1'));
+            Backend backend;
+            backend.setRelays({configured.url(), closing.url()});
+            backend.setPublishDelays(100, 100);
+            backend.setKeyStore(&keys);
+            QTRY_VERIFY(backend.signingKeyStored());
+            backend.setPublishReads(true);
+            QTRY_VERIFY(backend.publishReads());
+            backend.selectSource(0);
+            backend.markViewRead();
+            const QString held = "not every relay answered, so the read status is not replaced";
+            QTRY_VERIFY_WITH_TIMEOUT(backend.publishError().contains(held), 15000);
+            QTRY_VERIFY_WITH_TIMEOUT(!backend.publishing(), 10000);
+            QVERIFY(closing.requests.size() >= 1);
+            for (const FakeRelay *relay : {&configured, &closing})
+                QVERIFY2(std::none_of(relay->published.cbegin(), relay->published.cend(),
+                                      [](const QJsonObject &event) {
+                                          return event.value("kind").toInt() == Sync::readStatusKind;
+                                      }),
+                         reason);
+        }
+    }
+
+    // A follow-up's grace ends before a relay that is still connecting
+    // times out, and that relay counts as one that could not be reached,
+    // so the pull that first finds it is settled.
+    void relayPoolCountsAFollowUpRelayStillConnectingAsUnreachable()
+    {
+        FakeRelay good;
+        good.events = {signedEvent(30023, "body", {{"d", "a"}}, 1700000000)};
+        // Takes the connection but never answers the WebSocket handshake.
+        QTcpServer stalled;
+        QVERIFY(stalled.listen(QHostAddress::LocalHost));
+        const QString never = QStringLiteral("ws://127.0.0.1:%1").arg(stalled.serverPort());
+        RelayPool::publicRelaysForTests = {good.url(), never};
+        const auto unhook = qScopeGuard([] { RelayPool::publicRelaysForTests.clear(); });
+        RelayPool::Limits limits;
+        limits.connectTimeoutMs = 20000;
+        limits.subscriptionTimeoutMs = 20000;
+        limits.graceMs = 300;
+        RelayPool pool;
+        pool.setLimits(limits);
+        NostrQuery query;
+        query.author = good.events.first().toObject().value("pubkey").toString();
+        query.kinds = {30023};
+        query.extraRelays = {good.url(), never};
+        query.extraRelaysOnly = true;
+        query.startInGrace = true;
+        QElapsedTimer timer;
+        timer.start();
+        NostrResult result = pool.query(query);
+        QVERIFY2(timer.elapsed() < 5000, qPrintable(QString::number(timer.elapsed())));
+        QCOMPARE(result.relays, 2);
+        QCOMPARE(result.answered, 1);
+        QCOMPARE(result.unreachable, 1);
+        QVERIFY(result.settled());
+        QCOMPARE(result.answeredRelays, QSet<QString>{good.url()});
+
+        // Only a follow-up's: elsewhere a relay still connecting when the
+        // grace ends may yet hold something.
+        query.startInGrace = false;
+        result = pool.query(query);
+        QCOMPARE(result.answered, 1);
+        QCOMPARE(result.unreachable, 0);
+        QVERIFY(!result.settled());
+        query.extraRelays = {never};
+        query.startInGrace = true;
+        result = pool.query(query);
+        QCOMPARE(result.unreachable, 1);
+        QVERIFY(!result.ok());
+    }
+
+    // One relay written with an explicit :443 or a trailing dot on its host
+    // is one relay to the pool: asked, counted, and sent a publish once.
+    void relayPoolAsksARelayWrittenTwoWaysOnce()
+    {
+        QCOMPARE(RelayPool::relayKey("wss://r.example.com:443/"), QString("wss://r.example.com"));
+        QCOMPARE(RelayPool::relayKey("wss://R.example.com."), QString("wss://r.example.com"));
+        QCOMPARE(RelayPool::relayKey("wss://r.example.com:444/nostr/"), QString("wss://r.example.com:444/nostr/"));
+        QCOMPARE(RelayPool::relayKey("ws://127.0.0.1:443"), QString("ws://127.0.0.1:443"));
+        QVERIFY(!RelayPool::isUsableRelay(RelayPool::relayUrl("wss://u:p@r.example.com.:443")));
+        QVERIFY(RelayPool::isPublicRelay(RelayPool::relayUrl("wss://r.invalid.")));
+
+        // Taken as public, so only its key keeps the extra spellings from
+        // being asked again.
+        FakeRelay relay;
+        RelayPool::publicRelaysForTests = {relay.url()};
+        const auto unhook = qScopeGuard([] { RelayPool::publicRelaysForTests.clear(); });
+        const QString port = QString::number(relay.serverPort());
+        const QStringList others{"ws://127.0.0.1:" + port + "/", "WS://127.0.0.1:" + port};
+        for (const QString &other : others)
+            QCOMPARE(RelayPool::relayKey(other), relay.url());
+        RelayPool pool;
+        pool.setRelays({relay.url()});
+        NostrQuery query;
+        query.author = syncPubkey();
+        query.kinds = {Sync::relayListKind};
+        query.extraRelays = others;
+        const NostrResult result = pool.query(query);
+        QVERIFY2(result.ok(), qPrintable(result.error));
+        QCOMPARE(result.relays, 1);
+        QCOMPARE(result.answered, 1);
+        QCOMPARE(result.answeredRelays, QSet<QString>{relay.url()});
+        QVERIFY(!result.deferred);
+        QCOMPARE(relay.requests.size(), 1);
+
+        PublishResult published;
+        bool done = false;
+        pool.publish(*NostrEvent::fromJson(signedEvent(Sync::relayListKind, "", {}, 1700000000)), others,
+                     [&](const PublishResult &result) {
+                         published = result;
+                         done = true;
+                     });
+        QTRY_VERIFY_WITH_TIMEOUT(done, 10000);
+        QVERIFY2(published.ok(), qPrintable(published.error()));
+        QCOMPARE(published.relays.size(), 1);
+        QCOMPARE(published.relays.first().relay, relay.url());
+        QCOMPARE(relay.published.size(), 1);
+        QCOMPARE(relay.requests.size(), 1);
+    }
+
+    // The first pull that finds the relay list asks its write relays at
+    // once, for the events held only there, and later pulls ask them with
+    // the rest; a read relay, an older list, a forged one, or another
+    // author's is never asked.
+    void syncPullsFromTheWriteRelaysItFinds()
+    {
+        const qint64 now = QDateTime::currentSecsSinceEpoch() - 3600;
+        QTemporaryDir dir;
+        FakeRelay configured, forger, write, read;
+        const EnvironmentGuard guard({"READSTR_HOME", "READSTR_RELAYS"});
+        qputenv("READSTR_HOME", dir.path().toUtf8());
+        qputenv("READSTR_RELAYS", (configured.url() + "," + forger.url()).toUtf8());
+        RelayPool::publicRelaysForTests = {write.url(), read.url()};
+        const auto unhook = qScopeGuard([] { RelayPool::publicRelaysForTests.clear(); });
+
+        // A forged list, and another author's, naming the read relay as one
+        // to write to, are dropped; the forger is given up on.
+        QJsonObject forged = signedEvent(Sync::relayListKind, "", {{"r", read.url()}}, now + 10);
+        forged.insert("created_at", now + 20);
+        forger.events = {forged};
+        configured.events = {
+            signedEvent(Sync::relayListKind, "",
+                        {{"r", write.url()}, {"r", read.url(), "read"}, {"r", "wss://10.0.0.1"},
+                         {"r", "wss://hidden.onion"}, {"r", "ws://cleartext.example.com"}},
+                        now),
+            signedEvent(Sync::relayListKind, "", {{"r", read.url()}}, now + 30, 2)};
+        write.events = {syncEvent(Sync::subscriptionsKind, Sync::subscriptionsTag,
+                                  {{"rss", QJsonArray{"https://written.example.com/rss"}}, {"nostr", QJsonArray{}}},
+                                  now)};
+        read.events = {syncEvent(Sync::subscriptionsKind, Sync::subscriptionsTag,
+                                 {{"rss", QJsonArray{"https://read.example.com/rss"}}, {"nostr", QJsonArray{}}},
+                                 now + 5)};
+
+        QString out, err;
+        QCOMPARE(run({"sync", "login", syncNpub()}, out, err), 0);
+        out.clear();
+        QCOMPARE(run({"sync", "--json"}, out, err), 0);
+        QCOMPARE(forger.requests.size(), 1);
+        QJsonObject json = QJsonDocument::fromJson(out.toUtf8()).object();
+        QCOMPARE(json.value("added").toInt(), 1);
+        QCOMPARE(configured.requests.size(), 1);
+        QCOMPARE(write.requests.size(), 1);
+        QCOMPARE(write.requests.first().size(), 4);
+        QCOMPARE(read.connections, 0);
+        {
+            Store store;
+            QVERIFY(store.open());
+            QCOMPARE(store.feeds().size(), 1);
+            QCOMPARE(store.feeds().first().url, QString("https://written.example.com/rss"));
+            const SyncAccount account = store.syncAccount();
+            QCOMPARE(account.writeRelays, QStringList{write.url()});
+            QCOMPARE(account.writeRelaysAt, now);
+        }
+
+        // The next pull asks the write relay with the rest, at once, and an
+        // older list naming the read relay does not replace the one kept.
+        forger.events.clear();
+        configured.events = {signedEvent(Sync::relayListKind, "", {{"r", read.url()}}, now - 10)};
+        write.events << syncEvent(Sync::readStatusKind, Sync::readStatusTag, {{"itemGuids", QJsonArray{"g"}}}, now);
+        out.clear();
+        err.clear();
+        QCOMPARE(run({"sync", "--json"}, out, err), 0);
+        QVERIFY2(err.isEmpty(), qPrintable(err));
+        json = QJsonDocument::fromJson(out.toUtf8()).object();
+        QCOMPARE(json.value("pendingRead").toInt(), 1);
+        QCOMPARE(configured.requests.size(), 2);
+        QCOMPARE(write.requests.size(), 2);
+        QCOMPARE(read.connections, 0);
+        Store store;
+        QVERIFY(store.open());
+        QCOMPARE(store.syncAccount().writeRelays, QStringList{write.url()});
+
+        // Signing in as another npub forgets the list, so it is not asked.
+        QCOMPARE(run({"sync", "login", Nip19::npub(QString(64, 'b'))}, out, err), 0);
+        QVERIFY(store.syncAccount().writeRelays.isEmpty());
+        QVERIFY(!Sync::query(store.syncAccount()).extraRelays.contains(write.url()));
+    }
+
+    // The window pulls from the write relays it finds before it publishes,
+    // and publishes to them too.
+    void backendPublishesToTheWriteRelaysItFinds()
+    {
+        QTemporaryDir dir;
+        FakeRelay configured, write;
+        configured.honourFilters = write.honourFilters = true;
+        const EnvironmentGuard guard({"READSTR_HOME"});
+        qputenv("READSTR_HOME", dir.path().toUtf8());
+        RelayPool::publicRelaysForTests = {write.url()};
+        const auto unhook = qScopeGuard([] { RelayPool::publicRelaysForTests.clear(); });
+        seedSyncAccount(true);
+        const qint64 now = QDateTime::currentSecsSinceEpoch() - 100;
+        configured.events = {signedEvent(Sync::relayListKind, "", {{"r", write.url(), "write"}}, now)};
+        write.events = {syncEvent(Sync::subscriptionsKind, Sync::subscriptionsTag,
+                                  {{"rss", QJsonArray{"https://written.example.com/rss"}}, {"nostr", QJsonArray{}}},
+                                  now)};
+
+        FakeKeyStore keys;
+        keys.keys.insert(syncNpub(), QByteArray(32, '\1'));
+        Backend backend;
+        backend.setRelays({configured.url()});
+        backend.setKeyStore(&keys);
+        QTRY_VERIFY(backend.signingKeyStored());
+        backend.publishNow();
+        QTRY_VERIFY_WITH_TIMEOUT(!configured.published.isEmpty(), 10000);
+        QTRY_VERIFY_WITH_TIMEOUT(!backend.publishing(), 10000);
+        QVERIFY2(backend.publishError().isEmpty(), qPrintable(backend.publishError()));
+        QCOMPARE(write.published.size(), configured.published.size());
+        QCOMPARE(write.published.first().value("id"), configured.published.first().value("id"));
+        const QJsonObject list =
+            QJsonDocument::fromJson(configured.published.first().value("content").toString().toUtf8()).object();
+        QCOMPARE(list.value("rss").toArray(), QJsonArray{"https://written.example.com/rss"});
+        Store store;
+        QVERIFY(store.open());
+        QCOMPARE(store.syncAccount().writeRelays, QStringList{write.url()});
+    }
+
+    // A newer relay list found only in the follow-up names a write relay
+    // the pull never asked, which may hold a newer event from another
+    // device, so the publish after that pull leaves it out until a pull
+    // hears it out; the configured relay and the write relay that answered
+    // get it.
+    void backendPublishesOnlyToWriteRelaysThePullHeardOut()
+    {
+        QTemporaryDir dir;
+        FakeRelay configured, write, unasked;
+        configured.honourFilters = write.honourFilters = unasked.honourFilters = true;
+        const EnvironmentGuard guard({"READSTR_HOME"});
+        qputenv("READSTR_HOME", dir.path().toUtf8());
+        RelayPool::publicRelaysForTests = {write.url(), unasked.url()};
+        const auto unhook = qScopeGuard([] { RelayPool::publicRelaysForTests.clear(); });
+        seedSyncAccount(true);
+        const qint64 now = QDateTime::currentSecsSinceEpoch() - 100;
+        configured.events = {signedEvent(Sync::relayListKind, "", {{"r", write.url()}}, now - 50)};
+        write.events = {signedEvent(Sync::relayListKind, "", {{"r", write.url()}, {"r", unasked.url()}}, now)};
+        unasked.events = {syncEvent(Sync::subscriptionsKind, Sync::subscriptionsTag,
+                                    {{"rss", QJsonArray{"https://unasked.example.com/rss"}}, {"nostr", QJsonArray{}}},
+                                    now)};
+
+        FakeKeyStore keys;
+        keys.keys.insert(syncNpub(), QByteArray(32, '\1'));
+        Backend backend;
+        backend.setRelays({configured.url()});
+        backend.setKeyStore(&keys);
+        QTRY_VERIFY(backend.signingKeyStored());
+        backend.publishNow();
+        QTRY_VERIFY_WITH_TIMEOUT(!configured.published.isEmpty(), 10000);
+        QTRY_VERIFY_WITH_TIMEOUT(!backend.publishing(), 10000);
+        QVERIFY2(backend.publishError().isEmpty(), qPrintable(backend.publishError()));
+        QCOMPARE(write.requests.size(), 1);
+        QCOMPARE(write.published.size(), configured.published.size());
+        QCOMPARE(write.published.first().value("id"), configured.published.first().value("id"));
+        QCOMPARE(unasked.connections, 0);
+        QVERIFY(unasked.requests.isEmpty());
+        QVERIFY(unasked.published.isEmpty());
+        Store store;
+        QVERIFY(store.open());
+        QCOMPARE(store.syncAccount().writeRelays, (QStringList{write.url(), unasked.url()}));
+    }
+
+    // A write relay still connecting when the follow-up's grace ends counts
+    // as unreachable, so the pull is settled, but it never answered, so the
+    // publish after it is not sent there, however soon it would connect.
+    void backendPublishesNothingToAWriteRelayStillConnecting()
+    {
+        QTemporaryDir dir;
+        FakeRelay configured;
+        configured.honourFilters = true;
+        // Takes connections but never answers the WebSocket handshake.
+        QTcpServer stalled;
+        QVERIFY(stalled.listen(QHostAddress::LocalHost));
+        int opened = 0;
+        connect(&stalled, &QTcpServer::newConnection, &stalled, [&stalled, &opened] {
+            while (stalled.nextPendingConnection())
+                ++opened;
+        });
+        const QString never = QStringLiteral("ws://127.0.0.1:%1").arg(stalled.serverPort());
+        const EnvironmentGuard guard({"READSTR_HOME"});
+        qputenv("READSTR_HOME", dir.path().toUtf8());
+        RelayPool::publicRelaysForTests = {never};
+        const auto unhook = qScopeGuard([] { RelayPool::publicRelaysForTests.clear(); });
+        seedSyncAccount(true);
+        {
+            Store store;
+            QVERIFY(store.open());
+            const qint64 feed = store.addFeed("https://a.invalid/feed", "A");
+            QVERIFY(store.recordFetch(feed, {}, {}, {}));
+            ParsedItem item;
+            item.guid = "g1";
+            item.title = "g1";
+            QCOMPARE(store.saveItems(feed, {item}), 1);
+        }
+        const qint64 now = QDateTime::currentSecsSinceEpoch() - 100;
+        configured.events = {signedEvent(Sync::relayListKind, "", {{"r", never}}, now)};
+
+        FakeKeyStore keys;
+        keys.keys.insert(syncNpub(), QByteArray(32, '\1'));
+        Backend backend;
+        backend.setRelays({configured.url()});
+        backend.setPublishDelays(100, 100);
+        backend.setKeyStore(&keys);
+        QTRY_VERIFY(backend.signingKeyStored());
+        backend.setPublishReads(true);
+        QTRY_VERIFY(backend.publishReads());
+        backend.selectSource(0);
+        backend.markViewRead();
+        const auto published = [&configured](int kind) {
+            return std::any_of(configured.published.cbegin(), configured.published.cend(),
+                               [kind](const QJsonObject &event) { return event.value("kind").toInt() == kind; });
+        };
+        const QString held = "not every relay answered";
+        QTRY_VERIFY_WITH_TIMEOUT(published(Sync::readStatusKind) || backend.publishError().contains(held), 15000);
+        QVERIFY2(published(Sync::readStatusKind), qPrintable(backend.publishError()));
+        QTRY_VERIFY_WITH_TIMEOUT(!backend.publishing(), 10000);
+        QVERIFY2(backend.publishError().isEmpty(), qPrintable(backend.publishError()));
+        QCOMPARE(opened, 1);
+        Store store;
+        QVERIFY(store.open());
+        QCOMPARE(store.syncAccount().writeRelays, QStringList{never});
+    }
+
     // The web app's three events, pulled and merged into a library that
     // already has some of it: subscriptions only added (its `deleted` list
     // ignored), articles only marked read, views kept with local mute words.
@@ -23197,9 +24088,10 @@ private slots:
         QCOMPARE(json.value("views").toInt(), 1);
         QVERIFY(json.value("syncedAt").toString().endsWith('Z'));
         QCOMPARE(json.value("errors").toArray(), QJsonArray());
-        // One request for the three events, a filter for each kind and d tag.
+        // One request for the three events, a filter for each kind and d tag,
+        // and one for the relay list, which has no d tag.
         QCOMPARE(relay.requests.size(), 1);
-        QCOMPARE(relay.requests.first().size(), 3);
+        QCOMPARE(relay.requests.first().size(), 4);
         const QList<std::pair<int, const char *>> pairs{
             {30404, "readstr-subscriptions"}, {30405, "readstr-read-status"}, {30406, "readstr-views"}};
         for (qsizetype i = 0; i < pairs.size(); ++i) {
@@ -23208,6 +24100,9 @@ private slots:
             QCOMPARE(filter.value("#d").toArray(), QJsonArray{pairs.at(i).second});
             QCOMPARE(filter.value("limit").toInt(), 100);
         }
+        const QJsonObject relayListFilter = relay.requests.first().at(3).toObject();
+        QCOMPARE(relayListFilter.value("kinds").toArray(), QJsonArray{10002});
+        QVERIFY(!relayListFilter.contains("#d"));
 
         Store store;
         QVERIFY(store.open());
@@ -23842,7 +24737,7 @@ private slots:
         }
         Store store;
         QVERIFY2(store.open(path), qPrintable(store.lastError()));
-        QCOMPARE(store.schemaVersion(), 22);
+        QCOMPARE(store.schemaVersion(), 23);
         QCOMPARE(store.articles({}).first().title, QString("Old"));
         QVERIFY(store.articles({}).first().starred);
         const SyncAccount none = store.syncAccount();
@@ -25267,7 +26162,7 @@ private slots:
         }
         Store store;
         QVERIFY2(store.open(path), qPrintable(store.lastError()));
-        QCOMPARE(store.schemaVersion(), 22);
+        QCOMPARE(store.schemaVersion(), 23);
         QList<Article> articles = store.articles({});
         QCOMPARE(articles.size(), 1);
         QCOMPARE(articles.first().title, QString("Old"));
@@ -25330,7 +26225,7 @@ private slots:
         }
         Store store;
         QVERIFY2(store.open(path), qPrintable(store.lastError()));
-        QCOMPARE(store.schemaVersion(), 22);
+        QCOMPARE(store.schemaVersion(), 23);
         const QList<Feed> feeds = store.feeds();
         QCOMPARE(feeds.size(), 2);
         for (const Feed &feed : feeds) {
@@ -25640,7 +26535,7 @@ private slots:
         {
             Store store;
             QVERIFY2(store.open(path), qPrintable(store.lastError()));
-            QCOMPARE(store.schemaVersion(), 22);
+            QCOMPARE(store.schemaVersion(), 23);
             const QList<Feed> feeds = store.feeds();
             QCOMPARE(feeds.size(), 1);
             QCOMPARE(feeds.first().title, QString("Ada"));
@@ -31220,7 +32115,7 @@ while IFS= read -r line; do printf '%s\n' "${line%$'\r'}"; done <&3 > "$READSTR_
         {
             Store store;
             QVERIFY2(store.open(path), qPrintable(store.lastError()));
-            QCOMPARE(store.schemaVersion(), 22);
+            QCOMPARE(store.schemaVersion(), 23);
             QVERIFY(store.setSyncAccount(syncNpub(), syncPubkey(), {}));
             QCOMPARE(store.feed(a)->tags, QStringList{"pulled"});
             QCOMPARE(store.syncAccount().publishPending & subscriptionsEditedBit, 0);
@@ -31279,7 +32174,7 @@ while IFS= read -r line; do printf '%s\n' "${line%$'\r'}"; done <&3 > "$READSTR_
             QCOMPARE(rawExec(path, statement), QString());
         Store store;
         QVERIFY2(store.open(path), qPrintable(store.lastError()));
-        QCOMPARE(store.schemaVersion(), 22);
+        QCOMPARE(store.schemaVersion(), 23);
         const auto generation = [](const QString &db) {
             return rawCount(db, "SELECT generation FROM subscriptions_owner WHERE id = 1");
         };

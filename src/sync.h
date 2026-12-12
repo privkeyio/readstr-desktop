@@ -147,9 +147,49 @@ bool namesCategory(const QString &content, const QString &name);
 // The account for an npub or nprofile (with or without "nostr:"), with the
 // nprofile's relay hints, or null.
 std::optional<SyncAccount> account(const QString &text);
-// One request for the account's three events.
+// One request for the account's three events and its relay list.
 NostrQuery query(const SyncAccount &account);
-// RelayPool's limits, raised so the three events at their caps fit.
+
+// NIP-65: the relays an author lists to read from and write to, which the
+// user's other Nostr clients publish, though the web app does not. Its
+// write relays are where those clients, and a web app set to the same
+// relays, publish, so a pull and a publish ask them too.
+inline constexpr int relayListKind = 10002;
+// Of a relay list, the "r" tags read, the write relays kept (as many as an
+// nprofile's hints, Nip19::maxRelayHints), and the longest URL taken.
+inline constexpr int maxRelayListTags = 100;
+inline constexpr int maxWriteRelays = 8;
+inline constexpr int maxRelayUrlLength = 512;
+// NIP-65 lists carry their relays in tags and leave the content empty, so a
+// list with more is passed over, and cannot take the room the sync events
+// need in a pull (limits()).
+inline constexpr qsizetype maxRelayListContentLength = 1024;
+// The write relays of relay list `event` as a pull or publish may ask
+// them, someone else's relays as an nprofile's hints are: each "r" tag with
+// no marker or "write", public (RelayPool::isPublicRelay()) and no onion
+// service, with no query or fragment, written as the pool tells relays
+// apart (RelayPool::relayKey()), each once, in order.
+QStringList writeRelays(const NostrEvent &event);
+// The newest relay list of `pubkey`'s among `events`, or null.
+const NostrEvent *relayList(const QList<NostrEvent> &events, const QString &pubkey);
+// The relays a pull or publish asks besides the pool's own: the nprofile's
+// hints, then the account's write relays.
+QStringList extraRelays(const SyncAccount &account);
+// The one follow-up to query(account) that `result` calls for, or null:
+// when it holds a relay list newer than the account's naming write relays
+// the query did not ask, as on the first pull, the same request to just
+// those, as many as the pool's cap leaves room for beside the relays it
+// asked, so the events held only there come in the same pull. It waits
+// only the pool's grace period, as the pull was answered already. Its own
+// relay list is never followed up, so a pull asks twice at most.
+std::optional<NostrQuery> followUp(const SyncAccount &account, const NostrResult &result, const RelayPool &pool);
+// Two results for the same request as one: the newest version of each
+// event, a version that fits over one past the size cap, as one query keeps
+// them, and every relay of both counted, the ones that answered of both
+// kept.
+NostrResult merged(const NostrResult &first, const NostrResult &second);
+// RelayPool's limits, raised so the three events at their caps fit, and the
+// relay list beside them.
 RelayPool::Limits limits();
 
 struct Outcome {
@@ -173,6 +213,9 @@ struct Outcome {
     // Every relay that connected answered and nothing was cut off
     // (NostrResult::settled()).
     bool settled = false;
+    // The relays that answered the pull (NostrResult::answeredRelays), the
+    // only ones someone else named that the publish after it goes to.
+    QSet<QString> answeredRelays;
     // Set when nothing could be pulled or saved.
     QString error;
 };

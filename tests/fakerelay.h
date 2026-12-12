@@ -38,6 +38,8 @@ public:
     QList<QJsonValue> events;
     bool silent = false;
     QString closeWith;
+    // Sends the events before the CLOSED of closeWith, in place of EOSE.
+    bool closeAfterEvents = false;
     // Answers as an honest relay does instead: for each filter, only the
     // events of its kinds (and d tags, when it names them), newest first,
     // and no more than its limit.
@@ -171,11 +173,12 @@ private:
 
     void respond(QWebSocket *socket, const QJsonArray &message) {
         const QString id = message.at(1).toString();
-        if (!closeWith.isEmpty()) {
+        const auto sendClosed = [&] {
             m_live.removeIf([socket, id](const Live &live) { return live.socket == socket && live.id == id; });
             send(socket, {"CLOSED", id, closeWith});
-            return;
-        }
+        };
+        if (!closeWith.isEmpty() && !closeAfterEvents)
+            return sendClosed();
         QList<QJsonValue> answered;
         if (!honourFilters) {
             answered = events;
@@ -194,6 +197,8 @@ private:
             socket->close();
             return;
         }
+        if (!closeWith.isEmpty())
+            return sendClosed();
         send(socket, {"EOSE", id});
         if (dropAfter && ++m_answered == dropAfter) {
             dropAfter = 0;

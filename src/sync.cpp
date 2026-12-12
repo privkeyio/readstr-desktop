@@ -6,6 +6,7 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QSet>
+#include <QUrl>
 #include <algorithm>
 #include <cmath>
 #include <iterator>
@@ -428,16 +429,166 @@ NostrQuery query(const SyncAccount &account) {
     // No small limit: a relay that keeps old versions sends them too, newest
     // first, and the pool keeps only the newest of each.
     query.limit = 100;
-    query.extraRelays = account.relays;
+    query.extraRelays = extraRelays(account);
     query.maxContentLength = maxContentLength;
+    // The relay list comes with them, from the same relays, so a pull finds
+    // where else the account publishes without a request of its own.
+    query.kinds << relayListKind;
+    query.dTags << std::pair(relayListKind, QString());
+    query.maxContentLengthByKind.insert(relayListKind, maxRelayListContentLength);
     return query;
+}
+
+namespace {
+static_assert(maxWriteRelays == Nip19::maxRelayHints, "as many write relays as an nprofile's hints");
+
+// Each event of a pull goes by its kind, author and d tag, as all of them
+// are replaceable. Only kinds 30000-39999 have a d tag: a relay list goes
+// by none, as RelayPool keeps one per author whatever d tag it carries.
+QString address(const NostrEvent &event) {
+    const bool addressable = event.kind >= 30000 && event.kind < 40000;
+    return QStringLiteral("%1:%2:%3")
+        .arg(event.kind)
+        .arg(event.pubkey, addressable ? event.tag(QStringLiteral("d")) : QString());
+}
+
+// Whether relay list `list` is newer than the one recorded for `account`,
+// in NostrEvent::isNewerThan's order, as the store records it.
+bool newerList(const NostrEvent &list, const SyncAccount &account) {
+    if (account.writeRelaysId.isEmpty())
+        return true;
+    NostrEvent recorded;
+    recorded.createdAt = account.writeRelaysAt;
+    recorded.id = account.writeRelaysId;
+    return list.isNewerThan(recorded);
+}
+
+// The newest of each address in `events`.
+void keepNewest(QList<NostrEvent> &into, const QList<NostrEvent> &events) {
+    QHash<QString, qsizetype> at;
+    for (qsizetype i = 0; i < into.size(); ++i)
+        at.insert(address(into.at(i)), i);
+    for (const NostrEvent &event : events) {
+        const QString key = address(event);
+        const auto found = at.constFind(key);
+        if (found == at.cend()) {
+            at.insert(key, into.size());
+            into << event;
+        } else if (event.isNewerThan(into.at(*found))) {
+            into[*found] = event;
+        }
+    }
+}
+}
+
+QStringList writeRelays(const NostrEvent &event) {
+    QStringList relays;
+    int read = 0;
+    for (const QStringList &tag : event.tags) {
+        if (tag.value(0) != QLatin1String("r"))
+            continue;
+        if (++read > maxRelayListTags || relays.size() >= maxWriteRelays)
+            break;
+        // No marker means both; "read" is where the author reads only.
+        const QString marker = tag.value(2);
+        if ((!marker.isEmpty() && marker != QLatin1String("write")) || tag.value(1).size() > maxRelayUrlLength)
+            continue;
+        // A query or fragment means nothing to a relay, and would only let
+        // one relay be named again under another key.
+        const QUrl url = RelayPool::relayUrl(tag.value(1));
+        const QString key = url.toString(QUrl::FullyEncoded);
+        if (!url.hasQuery() && !url.hasFragment() && RelayPool::isPublicRelay(url) && !RelayPool::isOnion(url)
+            && !relays.contains(key))
+            relays << key;
+    }
+    return relays;
+}
+
+const NostrEvent *relayList(const QList<NostrEvent> &events, const QString &pubkey) {
+    const NostrEvent *newest = nullptr;
+    for (const NostrEvent &event : events)
+        if (event.kind == relayListKind && event.pubkey == pubkey && (!newest || event.isNewerThan(*newest)))
+            newest = &event;
+    return newest;
+}
+
+QStringList extraRelays(const SyncAccount &account) {
+    QStringList relays = account.relays;
+    QSet<QString> keys;
+    for (const QString &relay : account.relays)
+        keys.insert(RelayPool::relayKey(relay));
+    for (const QString &relay : account.writeRelays) {
+        const QString key = RelayPool::relayKey(relay);
+        if (!keys.contains(key)) {
+            keys.insert(key);
+            relays << relay;
+        }
+    }
+    return relays;
+}
+
+std::optional<NostrQuery> followUp(const SyncAccount &account, const NostrResult &result, const RelayPool &pool) {
+    // A pull no relay answered fails as it would have, rather than on what
+    // the follow-up finds. A list no newer than the account's was asked
+    // already, its relays with the hints.
+    const NostrEvent *list = result.ok() ? relayList(result.events, account.pubkey) : nullptr;
+    if (!list || !newerList(*list, account))
+        return std::nullopt;
+    QSet<QString> asked;
+    for (const QStringList &relays : {pool.relays(), extraRelays(account)})
+        for (const QString &relay : relays)
+            asked.insert(RelayPool::relayKey(relay));
+    // Within the cap, as the next pull, which asks them with the rest,
+    // takes them.
+    const int room = pool.limits().maxRelays - result.relays;
+    QStringList unasked;
+    for (const QString &relay : writeRelays(*list))
+        if (!asked.contains(relay) && unasked.size() < room)
+            unasked << relay;
+    if (unasked.isEmpty())
+        return std::nullopt;
+    NostrQuery more = query(account);
+    more.extraRelays = unasked;
+    more.extraRelaysOnly = true;
+    // The pull has its answer already, so a silent relay here gets the
+    // grace period the others got once one answered, not the full timeout.
+    more.startInGrace = true;
+    return more;
+}
+
+NostrResult merged(const NostrResult &first, const NostrResult &second) {
+    NostrResult out = first;
+    keepNewest(out.events, second.events);
+    keepNewest(out.oversized, second.oversized);
+    QSet<QString> kept;
+    for (const NostrEvent &event : std::as_const(out.events))
+        kept.insert(address(event));
+    out.oversized.removeIf([&kept](const NostrEvent &event) { return kept.contains(address(event)); });
+    out.relays += second.relays;
+    out.answered += second.answered;
+    out.unreachable += second.unreachable;
+    out.answeredRelays.unite(second.answeredRelays);
+    out.truncated = out.truncated || second.truncated;
+    out.deferred = out.deferred || second.deferred;
+    QStringList errors;
+    for (const QString &error : {first.error, second.error})
+        if (!error.isEmpty())
+            errors << error;
+    out.error = out.answered ? QString() : errors.join(QStringLiteral("; "));
+    return out;
 }
 
 RelayPool::Limits limits() {
     RelayPool::Limits limits;
     // UTF-8 takes at most three bytes per UTF-16 unit of content.
     limits.maxMessageBytes = 3 * maxContentLength + 256 * 1024;
-    limits.maxBytesPerQuery = 3 * 2 * (maxContentLength + NostrEvent::maxTagCharacters + 4096);
+    // The three sync events at their caps, and the relay list at the most
+    // NostrEvent::size() can make of its capped content and any tags
+    // fromJson() takes, so however it is written it never crowds them out.
+    const qint64 relayList = 2
+        * (maxRelayListContentLength + 300 + NostrEvent::maxTagCharacters
+           + qint64(8) * NostrEvent::maxTags * NostrEvent::maxTagValues);
+    limits.maxBytesPerQuery = 3 * 2 * (maxContentLength + NostrEvent::maxTagCharacters + 4096) + relayList;
     return limits;
 }
 
@@ -1034,6 +1185,7 @@ Outcome apply(Store &store, const SyncAccount &account, const NostrResult &resul
             views = &event;
     }
     outcome.settled = result.settled();
+    outcome.answeredRelays = result.answeredRelays;
     for (const QList<NostrEvent> *events : {&result.events, &result.oversized})
         for (const NostrEvent &event : *events) {
             const char *tag = Sync::dTag(event.kind);
@@ -1043,6 +1195,14 @@ Outcome apply(Store &store, const SyncAccount &account, const NostrResult &resul
 
     if (beforeWrites)
         beforeWrites();
+    // A newer relay list than the one recorded names the write relays the
+    // next pull and publish ask, whatever else in this one applies.
+    if (const NostrEvent *list = relayList(result.events, account.pubkey);
+        list && newerList(*list, current)
+        && !store.setSyncWriteRelays(account.pubkey, writeRelays(*list), list->createdAt, list->id)) {
+        outcome.error = store.lastError();
+        return outcome;
+    }
 
     bool refused = false;
     const auto refuse = [&](int kind) {

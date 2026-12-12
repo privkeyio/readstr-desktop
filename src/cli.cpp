@@ -639,7 +639,10 @@ int sync(const QString &command, const QStringList &arguments, QTextStream &out,
         return fail(command, "not syncing with any npub; run 'readstr sync login NPUB' first", err);
     RelayPool relays;
     relays.setLimits(Sync::limits());
-    const Sync::Outcome outcome = Sync::apply(store, account, relays.query(Sync::query(account)));
+    NostrResult found = relays.query(Sync::query(account));
+    if (const std::optional<NostrQuery> more = Sync::followUp(account, found, relays))
+        found = Sync::merged(found, relays.query(*more));
+    const Sync::Outcome outcome = Sync::apply(store, account, found);
     QStringList errors = outcome.problems;
     if (!outcome.error.isEmpty())
         errors.prepend(outcome.error);

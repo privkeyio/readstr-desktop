@@ -31,7 +31,8 @@ QList<QJsonObject> NostrQuery::filters() const {
     for (const auto &[kind, dTag] : dTags) {
         QJsonObject pair = object;
         pair.insert("kinds", QJsonArray{kind});
-        pair.insert("#d", QJsonArray{dTag});
+        if (kind >= 30000 && kind < 40000)
+            pair.insert("#d", QJsonArray{dTag});
         perPair << pair;
     }
     return perPair;
@@ -58,6 +59,10 @@ struct RelayPool::Batch {
         int answered = 0;
         int unreachable = 0;
         QStringList errors;
+        // The relays asked only as the query's extraRelays, and those that
+        // answered with EOSE (NostrResult::answeredRelays), by key.
+        QSet<QString> untrusted;
+        QSet<QString> answeredRelays;
         // By id, or for a replaceable event by its address, holding only
         // the newest version.
         QHash<QString, NostrEvent> events;
@@ -115,6 +120,9 @@ public:
     }
 
     ~Connection() override { detach(); }
+
+    // Still opening its first connection, neither connected nor failed.
+    bool connecting() const { return !m_reached && m_failure.isEmpty(); }
 
     // Lets go of the pool for good. Deleted from the event loop rather than
     // with the pool, since a callback may delete the pool from inside one of
@@ -183,6 +191,8 @@ private:
         QTimer *timer = nullptr;
         // An event or answer came for it.
         bool heard = false;
+        // An EVENT came for it.
+        bool sentEvent = false;
     };
 
     void open() {
@@ -235,6 +245,7 @@ private:
             return;
         subscription->heard = true;
         if (type == QLatin1String("EVENT") && message.size() >= 3) {
+            subscription->sentEvent = true;
             const auto event = NostrEvent::fromJson(message.at(2));
             if (event && m_pool && !m_pool->accept(m_batch, subscription->query, *event)) {
                 m_hostile = true;
@@ -248,17 +259,24 @@ private:
             m_answered = true;
             const QString reason =
                 message.size() >= 3 ? FeedParser::cleanText(message.at(2).toString().left(400)).left(200) : QString();
-            finish(id, reason.isEmpty() ? QStringLiteral("closed the subscription") : reason);
+            // A relay that wants authentication (NIP-42) or keeps the
+            // events to some will not send them to this app, which never
+            // authenticates; one that sent an event first or gives another
+            // reason, such as "rate-limited:", may still hold more.
+            const bool refused = !subscription->sentEvent
+                && (reason.startsWith(QLatin1String("auth-required:"))
+                    || reason.startsWith(QLatin1String("restricted:")));
+            finish(id, reason.isEmpty() ? QStringLiteral("closed the subscription") : reason, refused);
         }
     }
 
-    void finish(const QString &id, const QString &error) {
+    void finish(const QString &id, const QString &error, bool refused = false) {
         const auto subscription = m_subscriptions.take(id);
         if (!subscription.timer)
             return;
         subscription.timer->stop();
         subscription.timer->deleteLater();
-        report(subscription.query, error);
+        report(subscription.query, error, refused);
     }
 
     // The relay closed the connection or it broke. Subscriptions it had
@@ -316,9 +334,10 @@ private:
             report(subscription.query, m_failure);
     }
 
-    void report(int query, const QString &error) {
+    void report(int query, const QString &error, bool refused = false) {
         if (m_pool)
-            m_pool->relayDone(m_batch, query, error.isEmpty() ? QString() : m_relay + ": " + error, m_reached);
+            m_pool->relayDone(m_batch, query, m_relay, error.isEmpty() ? QString() : m_relay + ": " + error,
+                              m_reached, refused);
     }
 
     static constexpr int maxReconnects = 2;
@@ -386,8 +405,38 @@ bool RelayPool::isUsableRelay(const QUrl &url) {
 }
 
 bool RelayPool::isPublicRelay(const QUrl &url) {
+#ifdef READSTR_TESTS
+    if (publicRelaysForTests.contains(url.toString(QUrl::FullyEncoded)))
+        return true;
+#endif
     return url.isValid() && url.scheme().toLower() == QLatin1String("wss") && url.userInfo().isEmpty()
         && !url.host().isEmpty() && !Fetcher::isLocalHost(url.host());
+}
+
+QUrl RelayPool::relayUrl(const QString &relay) {
+    QUrl url(relay.trimmed(), QUrl::StrictMode);
+    if (url.path() == QLatin1String("/"))
+        url.setPath({});
+    if (url.scheme() == QLatin1String("wss") && url.port() == 443)
+        url.setPort(-1);
+    QString host = url.host();
+    if (host.endsWith('.')) {
+        while (host.endsWith('.'))
+            host.chop(1);
+        url.setHost(host);
+    }
+    return url;
+}
+
+QString RelayPool::relayKey(const QString &relay) {
+    return relayUrl(relay).toString(QUrl::FullyEncoded);
+}
+
+bool RelayPool::isOnion(const QUrl &url) {
+    QString host = url.host().toLower();
+    if (host.endsWith('.'))
+        host.chop(1);
+    return host == QLatin1String("onion") || host.endsWith(QLatin1String(".onion"));
 }
 
 void RelayPool::queryEachHeld(const QList<NostrQuery> &queries,
@@ -444,11 +493,7 @@ void RelayPool::pump(const std::shared_ptr<Batch> &batch) {
         // Connections this query would add, which exist only after the loop.
         int opening = 0;
         auto add = [&](const QString &candidate, bool trusted) {
-            QUrl url(candidate.trimmed(), QUrl::StrictMode);
-            // "wss://host/" and "wss://host" are the same endpoint, but
-            // "/nostr/" and "/nostr" need not be.
-            if (url.path() == QLatin1String("/"))
-                url.setPath({});
+            const QUrl url = relayUrl(candidate);
             const QString key = url.toString(QUrl::FullyEncoded);
             if (!(trusted ? isUsableRelay(url) : isPublicRelay(url)) || state.relays.contains(key)
                 || state.relays.size() >= m_limits.maxRelays)
@@ -462,9 +507,12 @@ void RelayPool::pump(const std::shared_ptr<Batch> &batch) {
             }
             opening += !known;
             state.relays << key;
+            if (!trusted)
+                state.untrusted.insert(key);
         };
-        for (const QString &relay : relays())
-            add(relay, true);
+        if (!state.query.extraRelaysOnly)
+            for (const QString &relay : relays())
+                add(relay, true);
         for (const QString &relay : std::as_const(state.query.extraRelays))
             add(relay, false);
         if (state.relays.isEmpty()) {
@@ -473,6 +521,8 @@ void RelayPool::pump(const std::shared_ptr<Batch> &batch) {
                 Qt::QueuedConnection);
             continue;
         }
+        if (state.query.startInGrace)
+            startGrace(batch, index);
         for (const QString &relay : std::as_const(state.relays)) {
             QPointer<Connection> &connection = batch->connections[relay];
             if (!connection)
@@ -490,10 +540,14 @@ bool RelayPool::accept(const std::shared_ptr<Batch> &batch, int queryIndex, cons
         || event.createdAt < state.query.since
         || event.createdAt > QDateTime::currentSecsSinceEpoch() + maxClockSkew
         || (!state.query.dTags.isEmpty()
-            && !state.query.dTags.contains(std::pair(event.kind, event.tag(QStringLiteral("d"))))))
+            && !state.query.dTags.contains(std::pair(event.kind, (event.kind >= 30000 && event.kind < 40000)
+                                                                     ? event.tag(QStringLiteral("d"))
+                                                                     : QString()))))
         return true;
     const QString address = replaceableKey(event);
-    if (state.query.maxContentLength > 0 && event.content.size() > state.query.maxContentLength) {
+    const qsizetype maxContentLength =
+        state.query.maxContentLengthByKind.value(event.kind, state.query.maxContentLength);
+    if (maxContentLength > 0 && event.content.size() > maxContentLength) {
         // Noted so the result can say it was refused, should no version of
         // its address that fits come. Only the newest one per address is
         // kept, since the sync judges it against its watermark, and only a
@@ -534,18 +588,23 @@ bool RelayPool::accept(const std::shared_ptr<Batch> &batch, int queryIndex, cons
     return true;
 }
 
-void RelayPool::relayDone(const std::shared_ptr<Batch> &batch, int queryIndex, const QString &error, bool reached) {
+void RelayPool::relayDone(const std::shared_ptr<Batch> &batch, int queryIndex, const QString &relay,
+                          const QString &error, bool reached, bool refused) {
     if (batch->over)
         return;
     Batch::Query &state = batch->queries[queryIndex];
     if (state.delivered)
         return;
     ++state.done;
-    if (error.isEmpty())
+    if (error.isEmpty()) {
         ++state.answered;
-    else
+        state.answeredRelays.insert(relay);
+    } else {
         state.errors << error;
-    if (!reached)
+    }
+    // A relay of the pool's own that refuses is a setup to fix, and may
+    // hold what this pull missed, so it is not let off.
+    if (!reached || (refused && state.untrusted.contains(relay)))
         ++state.unreachable;
     if (state.done >= state.relays.size()) {
         deliver(batch, queryIndex, {});
@@ -553,12 +612,18 @@ void RelayPool::relayDone(const std::shared_ptr<Batch> &batch, int queryIndex, c
     }
     // Once one relay has answered, the rest get a little longer rather than
     // the whole timeout, so one slow relay does not hold up every author.
-    if (state.answered == 1 && error.isEmpty() && !state.grace) {
-        state.grace = new QTimer(this);
-        state.grace->setSingleShot(true);
-        connect(state.grace, &QTimer::timeout, this, [this, batch, queryIndex] { deliver(batch, queryIndex, {}); });
-        state.grace->start(m_limits.graceMs);
-    }
+    if (state.answered == 1 && error.isEmpty())
+        startGrace(batch, queryIndex);
+}
+
+void RelayPool::startGrace(const std::shared_ptr<Batch> &batch, int queryIndex) {
+    Batch::Query &state = batch->queries[queryIndex];
+    if (state.grace)
+        return;
+    state.grace = new QTimer(this);
+    state.grace->setSingleShot(true);
+    connect(state.grace, &QTimer::timeout, this, [this, batch, queryIndex] { deliver(batch, queryIndex, {}); });
+    state.grace->start(m_limits.graceMs);
 }
 
 void RelayPool::deliver(const std::shared_ptr<Batch> &batch, int queryIndex, const QString &error) {
@@ -571,8 +636,15 @@ void RelayPool::deliver(const std::shared_ptr<Batch> &batch, int queryIndex, con
     if (state.grace)
         state.grace->deleteLater();
     for (const QString &relay : std::as_const(state.relays))
-        if (const QPointer<Connection> connection = batch->connections.value(relay))
+        if (const QPointer<Connection> connection = batch->connections.value(relay)) {
+            // A follow-up's grace ends before a connection times out, so a
+            // relay still connecting then is counted as one that failed to.
+            // Should it connect later, it still never answered this pull, so
+            // a publish after it leaves the relay out (answeredRelays).
+            if (state.query.startInGrace && connection->connecting())
+                ++state.unreachable;
             connection->cancel(queryIndex);
+        }
 
     NostrResult result;
     result.startedAt = state.startedAt;
@@ -580,6 +652,7 @@ void RelayPool::deliver(const std::shared_ptr<Batch> &batch, int queryIndex, con
     result.relays = int(state.relays.size());
     result.answered = state.answered;
     result.unreachable = state.unreachable;
+    result.answeredRelays = state.answeredRelays;
     result.truncated = state.truncated;
     result.deferred = state.deferred;
     for (auto it = state.oversized.cbegin(); it != state.oversized.cend(); ++it)
@@ -752,15 +825,9 @@ void RelayPool::publish(const NostrEvent &event, const QStringList &extraRelays,
     // cannot be reached without Tor and whose names would leak to DNS.
     QStringList chosen;
     const auto add = [&](const QString &candidate, bool trusted) {
-        QUrl url(candidate.trimmed(), QUrl::StrictMode);
-        if (url.path() == QLatin1String("/"))
-            url.setPath({});
+        const QUrl url = relayUrl(candidate);
         const QString key = url.toString(QUrl::FullyEncoded);
-        QString host = url.host().toLower();
-        if (host.endsWith('.'))
-            host.chop(1);
-        const bool onion = host == QLatin1String("onion") || host.endsWith(QLatin1String(".onion"));
-        if ((trusted ? isUsableRelay(url) : isPublicRelay(url) && !onion) && !chosen.contains(key)
+        if ((trusted ? isUsableRelay(url) : isPublicRelay(url) && !isOnion(url)) && !chosen.contains(key)
             && chosen.size() < m_limits.maxRelays)
             chosen << key;
     };

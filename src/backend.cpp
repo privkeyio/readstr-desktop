@@ -2598,15 +2598,26 @@ void Backend::sync() {
     emit syncChanged();
     setStatus(tr("Syncing with Nostr…"));
     const SyncAccount account = m_syncAccount;
-    m_syncRelays->queryEachHeld({Sync::query(account)}, [this, account](qsizetype, const NostrResult &found,
-                                                                       const RelayPool::Release &release) {
-        if (m_closing)
-            return;
+    const auto apply = [this, account](const NostrResult &found, const RelayPool::Release &release) {
         onWorker<Sync::Outcome>([account, found](Store &store) { return Sync::apply(store, account, found); },
                                 [this, release, pubkey = account.pubkey](const Sync::Outcome &outcome) {
                                     release();
                                     syncApplied(outcome, pubkey);
                                 });
+    };
+    m_syncRelays->queryEachHeld({Sync::query(account)}, [this, account, apply](qsizetype, const NostrResult &found,
+                                                                              const RelayPool::Release &release) {
+        if (m_closing)
+            return;
+        const std::optional<NostrQuery> more = Sync::followUp(account, found, *m_syncRelays);
+        if (!more)
+            return apply(found, release);
+        release();
+        m_syncRelays->queryEachHeld({*more}, [this, found, apply](qsizetype, const NostrResult &followed,
+                                                                  const RelayPool::Release &release) {
+            if (!m_closing)
+                apply(Sync::merged(found, followed), release);
+        });
     });
 }
 
@@ -2702,6 +2713,9 @@ struct Backend::PublishRun {
     // drafts carry (Sync::Drafts::viewsEdits, subscriptionEdits).
     qint64 viewsEdits = -1;
     PendingEdits subscriptionEdits;
+    // Relays that answered the pull before it (Sync::Outcome::answeredRelays).
+    // Kept for the run only, as every run pulls first and asks them again.
+    QSet<QString> answeredRelays;
 };
 
 namespace {
@@ -2865,6 +2879,7 @@ void Backend::continuePublish(const Sync::Outcome &outcome) {
     auto run = std::make_shared<PublishRun>();
     run->epoch = m_publishEpoch;
     run->account = m_syncAccount;
+    run->answeredRelays = outcome.answeredRelays;
     QList<int> kinds(m_publishKinds.cbegin(), m_publishKinds.cend());
     m_publishKinds.clear();
     std::sort(kinds.begin(), kinds.end());
@@ -2953,7 +2968,16 @@ void Backend::publishNext(const std::shared_ptr<PublishRun> &run) {
         // Read articles turned off while a relay still connects are not sent
         // to it either.
         const auto stillWanted = [self, kind, readsOff] { return self && !readsOff(self, kind); };
-        self->m_syncRelays->publish(event, run->account.relays, [self, run, event](const PublishResult &result) {
+        // Of the relays someone else named, only those that answered the
+        // pull in full: any other, such as one that refused it, one still
+        // connecting when a follow-up's grace ended, or a write relay the
+        // pull found only in its follow-up, may hold a newer event from
+        // another device that this would replace unmerged. The configured
+        // relays always get it.
+        QStringList extraRelays = Sync::extraRelays(run->account);
+        extraRelays.removeIf(
+            [&run](const QString &relay) { return !run->answeredRelays.contains(RelayPool::relayKey(relay)); });
+        self->m_syncRelays->publish(event, extraRelays, [self, run, event](const PublishResult &result) {
             if (!self || run->epoch != self->m_publishEpoch)
                 return;
             if (!result.ok() && result.cancelled) {
