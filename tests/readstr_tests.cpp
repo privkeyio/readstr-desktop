@@ -25604,6 +25604,361 @@ private slots:
         QCOMPARE(keys.calls.count("remove " + syncNpub()), removals);
     }
 
+    // Return on "Publish now", reached by Tab, publishes and leaves the
+    // keyboard there rather than handing it on to "Stop syncing", so a
+    // second Return does not ask to stop.
+    void syncDialogPublishNowKeepsTheKeyboard()
+    {
+        QTemporaryDir dir;
+        FakeRelay relay;
+        relay.delayMs = 1000;
+        const EnvironmentGuard guard({"READSTR_HOME"});
+        qputenv("READSTR_HOME", dir.path().toUtf8());
+        seedSyncAccount(true);
+        FakeKeyStore keys;
+        keys.keys.insert(syncNpub(), QByteArray(32, '\1'));
+        QTest::failOnWarning(QRegularExpression("Binding loop|qrc:/"));
+        Backend backend;
+        backend.setRelays({relay.url()});
+        backend.setKeyStore(&keys);
+        QQmlEngine engine;
+        std::unique_ptr<QObject> root = dialogProbe(engine, backend, "SyncDialog");
+        QVERIFY(root);
+        auto *window = qobject_cast<QQuickWindow *>(root.get());
+        QObject *dialog = root->property("dialog").value<QObject *>();
+        QQuickItem *publish = root->findChild<QQuickItem *>("publishNowButton");
+        QQuickItem *stop = root->findChild<QQuickItem *>("stopSyncButton");
+        QVERIFY(dialog && publish && stop);
+        QVERIFY(QMetaObject::invokeMethod(dialog, "open"));
+        QTRY_VERIFY(dialog->property("opened").toBool());
+        QTRY_VERIFY(!backend.signingBusy());
+        for (int i = 0; i < 20 && window->activeFocusItem() != publish; ++i)
+            QTest::keyClick(window, Qt::Key_Tab);
+        QCOMPARE(window->activeFocusItem(), publish);
+
+        QTest::keyClick(window, Qt::Key_Return);
+        QVERIFY(backend.publishing());
+        QTest::qWait(50);
+        QCOMPARE(window->activeFocusItem(), publish);
+        QTest::keyClick(window, Qt::Key_Return);
+        QTest::qWait(50);
+        QVERIFY(!dialog->property("confirmingStop").toBool());
+        QCOMPARE(window->activeFocusItem(), publish);
+        QTRY_VERIFY_WITH_TIMEOUT(!backend.publishing(), 20000);
+        QCOMPARE(window->activeFocusItem(), publish);
+        QVERIFY(!dialog->property("confirmingStop").toBool());
+        QVERIFY(keys.keys.contains(syncNpub()));
+    }
+
+    // "Keep them" from the keyboard gives the keyboard back to the npub
+    // field, so a second Return asks again rather than "Stop syncing".
+    void syncDialogKeepViewsReturnsToTheField()
+    {
+        QTemporaryDir dir;
+        const EnvironmentGuard guard({"READSTR_HOME"});
+        qputenv("READSTR_HOME", dir.path().toUtf8());
+        seedSyncAccount();
+        seedViews({savedView("web", {{"order", 0}}, {"mute"})});
+        FakeKeyStore keys;
+        keys.keys.insert(syncNpub(), QByteArray(32, '\1'));
+        QTest::failOnWarning(QRegularExpression("Binding loop|qrc:/"));
+        Backend backend;
+        backend.setKeyStore(&keys);
+        QQmlEngine engine;
+        std::unique_ptr<QObject> root = dialogProbe(engine, backend, "SyncDialog");
+        QVERIFY(root);
+        auto *window = qobject_cast<QQuickWindow *>(root.get());
+        QObject *dialog = root->property("dialog").value<QObject *>();
+        QQuickItem *keep = root->findChild<QQuickItem *>("keepViewsButton");
+        QVERIFY(dialog && keep);
+        QVERIFY(QMetaObject::invokeMethod(dialog, "open"));
+        QTRY_VERIFY(dialog->property("opened").toBool());
+        QTRY_VERIFY(!backend.signingBusy());
+        QQuickItem *field = window->activeFocusItem();
+        QVERIFY(field && field->inherits("QQuickTextInput"));
+        field->setProperty("text", Nip19::npub(QString(64, 'd')));
+
+        QTest::keyClick(window, Qt::Key_Return);
+        QTRY_VERIFY(dialog->property("confirmingDrop").toBool());
+        QTRY_COMPARE(window->activeFocusItem(), keep);
+        QTest::keyClick(window, Qt::Key_Return);
+        QVERIFY(!dialog->property("confirmingDrop").toBool());
+        QTest::qWait(50);
+        QCOMPARE(window->activeFocusItem(), field);
+
+        QTest::keyClick(window, Qt::Key_Return);
+        QTRY_VERIFY(dialog->property("confirmingDrop").toBool());
+        QVERIFY(!dialog->property("confirmingStop").toBool());
+        QCOMPARE(backend.syncNpub(), syncNpub());
+        QCOMPARE(backend.savedViews().size(), 1);
+    }
+
+    // Return held on "Add signing key" adds the key once; its repeats land
+    // on the bunker field the keyboard moves to, which does not take them.
+    void syncDialogHeldReturnOnAddKeyStaysOutOfTheBunkerField()
+    {
+        QTemporaryDir dir;
+        const EnvironmentGuard guard({"READSTR_HOME"});
+        qputenv("READSTR_HOME", dir.path().toUtf8());
+        seedSyncAccount();
+        FakeKeyStore keys;
+        QTest::failOnWarning(QRegularExpression("Binding loop|qrc:/"));
+        Backend backend;
+        backend.setKeyStore(&keys);
+        QQmlEngine engine;
+        std::unique_ptr<QObject> root = dialogProbe(engine, backend, "SyncDialog");
+        QVERIFY(root);
+        auto *window = qobject_cast<QQuickWindow *>(root.get());
+        QObject *dialog = root->property("dialog").value<QObject *>();
+        QQuickItem *keyField = root->findChild<QQuickItem *>("signingKeyField");
+        QQuickItem *add = root->findChild<QQuickItem *>("addSigningKeyButton");
+        QQuickItem *bunker = root->findChild<QQuickItem *>("bunkerField");
+        QVERIFY(dialog && keyField && add && bunker);
+        QVERIFY(QMetaObject::invokeMethod(dialog, "open"));
+        QTRY_VERIFY(dialog->property("opened").toBool());
+        QTRY_VERIFY(!backend.signingBusy());
+        keyField->setProperty("text", QString(QByteArray(32, '\1').toHex()));
+        for (int i = 0; i < 20 && window->activeFocusItem() != add; ++i)
+            QTest::keyClick(window, Qt::Key_Tab);
+        QCOMPARE(window->activeFocusItem(), add);
+        QSignalSpy accepted(bunker, SIGNAL(accepted()));
+
+        holdKey(window, Qt::Key_Return, 4);
+        QTRY_VERIFY(backend.signingKeyStored());
+        QTest::qWait(50);
+        QCOMPARE(window->activeFocusItem(), bunker);
+        QCOMPARE(accepted.count(), 0);
+        QVERIFY(!backend.remoteConnecting());
+        QCOMPARE(keys.keys.value(syncNpub()), QByteArray(32, '\1'));
+        QVERIFY(dialog->property("visible").toBool());
+    }
+
+    // Return on Add, reached by Tab, turns it off while the feed is looked
+    // for, and the keyboard moves on to Cancel rather than staying with the
+    // dialog.
+    void addFeedDialogAddTurnedOffHandsTheKeyboardOn()
+    {
+        QTemporaryDir dir;
+        const EnvironmentGuard guard({"READSTR_HOME"});
+        qputenv("READSTR_HOME", dir.path().toUtf8());
+        FakeHttpServer server;
+        server.route("/feed.xml", [](const FakeHttpServer::Request &) {
+            FakeHttpServer::Response response{404, {}, {}};
+            response.delayMs = 500;
+            return response;
+        });
+        QTest::failOnWarning(QRegularExpression("Binding loop|qrc:/"));
+        Backend backend;
+        QQmlEngine engine;
+        std::unique_ptr<QObject> root = dialogProbe(engine, backend, "AddFeedDialog");
+        QVERIFY(root);
+        auto *window = qobject_cast<QQuickWindow *>(root.get());
+        QObject *dialog = root->property("dialog").value<QObject *>();
+        QQuickItem *cancel = buttonWithText(root.get(), "Cancel"), *add = buttonWithText(root.get(), "Add");
+        QVERIFY(dialog && cancel && add);
+        QVERIFY(QMetaObject::invokeMethod(dialog, "open"));
+        QTRY_VERIFY(dialog->property("opened").toBool());
+        for (const QChar c : server.url("/feed.xml").toString())
+            QTest::keyClick(window, c.toLatin1());
+        QTRY_VERIFY(add->isEnabled());
+        QTest::keyClick(window, Qt::Key_Tab);
+        QTest::keyClick(window, Qt::Key_Tab);
+        QTRY_COMPARE(window->activeFocusItem(), add);
+
+        QTest::keyClick(window, Qt::Key_Return);
+        QVERIFY(backend.adding());
+        QVERIFY(!add->isEnabled());
+        QTRY_COMPARE(window->activeFocusItem(), cancel);
+        QVERIFY(ringed(cancel));
+        QTRY_VERIFY_WITH_TIMEOUT(!backend.adding(), 20000);
+        QCOMPARE(window->activeFocusItem(), cancel);
+        QVERIFY(dialog->property("visible").toBool());
+    }
+
+    // Ctrl, Shift or Alt with Return or Enter on a focused button neither
+    // clicks it nor passes the key on, so a platform theme that has those
+    // keys press buttons cannot click it either, and their releases stay
+    // with it too.
+    void dialogButtonKeepsAModifiedReturn()
+    {
+        QQmlEngine engine;
+        engine.rootContext()->setContextProperty(
+            "theme", QVariantMap{{"radius", 0}, {"background", "#000000"}, {"foreground", "#ffffff"}});
+        QQmlComponent component(&engine);
+        component.setData("import QtQuick\nimport QtQuick.Controls\n"
+                          "ApplicationWindow { width: 400; height: 300; visible: true\n"
+                          " property alias button: button\n property alias holder: holder\n"
+                          " property var passedOn: []\n"
+                          " Item { id: holder; anchors.fill: parent\n"
+                          "  function seen(kind, event) {\n"
+                          "   if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter) passedOn.push(kind + event.key) }\n"
+                          "  Keys.onPressed: event => seen(\"press \", event)\n"
+                          "  Keys.onReleased: event => seen(\"release \", event)\n"
+                          "  DialogButton { id: button; text: \"Go\" } } }\n",
+                          QUrl("qrc:/probe.qml"));
+        std::unique_ptr<QObject> root(component.create());
+        QVERIFY2(root, qPrintable(component.errorString()));
+        auto *window = qobject_cast<QQuickWindow *>(root.get());
+        window->requestActivate();
+        QVERIFY(QTest::qWaitForWindowActive(window));
+        auto *button = root->property("button").value<QQuickItem *>();
+        QVERIFY(button);
+        button->forceActiveFocus(Qt::TabFocusReason);
+        QCOMPARE(window->activeFocusItem(), button);
+        QSignalSpy clicks(button, SIGNAL(clicked()));
+
+        for (const auto &[key, modifiers] :
+             {std::pair{Qt::Key_Return, Qt::KeyboardModifiers(Qt::ControlModifier)},
+              {Qt::Key_Return, Qt::KeyboardModifiers(Qt::ShiftModifier)},
+              {Qt::Key_Return, Qt::KeyboardModifiers(Qt::AltModifier)},
+              {Qt::Key_Enter, Qt::KeyboardModifiers(Qt::KeypadModifier | Qt::ControlModifier)},
+              {Qt::Key_Enter, Qt::KeyboardModifiers(Qt::KeypadModifier | Qt::ShiftModifier)}})
+            QTest::keyClick(window, key, modifiers);
+        QTest::qWait(20);
+        QCOMPARE(clicks.count(), 0);
+        QCOMPARE(root->property("passedOn").toStringList(), QStringList());
+        QCOMPARE(window->activeFocusItem(), button);
+
+        QTest::keyClick(window, Qt::Key_Return);
+        QCOMPARE(clicks.count(), 1);
+        QCOMPARE(root->property("passedOn").toStringList(), QStringList());
+
+        // With the button not focused, the item around it hears Return.
+        auto *holder = root->property("holder").value<QQuickItem *>();
+        QVERIFY(holder);
+        holder->forceActiveFocus();
+        QCOMPARE(window->activeFocusItem(), holder);
+        QTest::keyClick(window, Qt::Key_Return);
+        QCOMPARE(clicks.count(), 1);
+        const QString key = QString::number(Qt::Key_Return);
+        QCOMPARE(root->property("passedOn").toStringList(), (QStringList{"press " + key, "release " + key}));
+    }
+
+    // A focused button turned off hands the keyboard on past a button that
+    // starts removing something.
+    void dialogButtonHandOffSkipsARemoval()
+    {
+        QQmlEngine engine;
+        engine.rootContext()->setContextProperty(
+            "theme", QVariantMap{{"radius", 0}, {"background", "#000000"}, {"foreground", "#ffffff"}});
+        QQmlComponent component(&engine);
+        component.setData("import QtQuick\nimport QtQuick.Controls\n"
+                          "ApplicationWindow { width: 400; height: 300; visible: true\n"
+                          " property alias first: first\n property alias last: last\n"
+                          " Row {\n"
+                          "  DialogButton { id: first; text: \"Go\" }\n"
+                          "  DialogButton { text: \"Remove\"; startsRemoval: true }\n"
+                          "  DialogButton { id: last; text: \"Keep\" } } }\n",
+                          QUrl("qrc:/probe.qml"));
+        std::unique_ptr<QObject> root(component.create());
+        QVERIFY2(root, qPrintable(component.errorString()));
+        auto *window = qobject_cast<QQuickWindow *>(root.get());
+        window->requestActivate();
+        QVERIFY(QTest::qWaitForWindowActive(window));
+        auto *first = root->property("first").value<QQuickItem *>();
+        auto *last = root->property("last").value<QQuickItem *>();
+        QVERIFY(first && last);
+        first->forceActiveFocus(Qt::TabFocusReason);
+        QCOMPARE(window->activeFocusItem(), first);
+
+        first->setEnabled(false);
+        QTRY_COMPARE(window->activeFocusItem(), last);
+    }
+
+    // A focused button turned off as its dialog closes leaves the keyboard
+    // where close() put it, outside the dialog, while the dialog fades out.
+    void dialogButtonTurnedOffAsTheDialogClosesStaysOut()
+    {
+        QQmlEngine engine;
+        engine.rootContext()->setContextProperty(
+            "theme", QVariantMap{{"radius", 0}, {"background", "#000000"}, {"foreground", "#ffffff"}});
+        QQmlComponent component(&engine);
+        component.setData("import QtQuick\nimport QtQuick.Controls\n"
+                          "ApplicationWindow { width: 400; height: 300; visible: true\n"
+                          " property alias dialog: dialog\n property alias button: button\n"
+                          " function offAndClose() { button.enabled = false; dialog.close() }\n"
+                          " Dialog { id: dialog; anchors.centerIn: parent\n"
+                          "  exit: Transition { NumberAnimation { property: \"opacity\"; to: 0; duration: 300 } }\n"
+                          "  footer: DialogButtonBox {\n"
+                          "   DialogButton { id: button; text: \"Go\" }\n"
+                          "   DialogButton { text: \"Next\" } } } }\n",
+                          QUrl("qrc:/probe.qml"));
+        std::unique_ptr<QObject> root(component.create());
+        QVERIFY2(root, qPrintable(component.errorString()));
+        auto *window = qobject_cast<QQuickWindow *>(root.get());
+        window->requestActivate();
+        QVERIFY(QTest::qWaitForWindowActive(window));
+        QObject *dialog = root->property("dialog").value<QObject *>();
+        auto *button = root->property("button").value<QQuickItem *>();
+        QVERIFY(dialog && button);
+        QVERIFY(QMetaObject::invokeMethod(dialog, "open"));
+        QTRY_VERIFY(dialog->property("opened").toBool());
+        button->forceActiveFocus(Qt::TabFocusReason);
+        QCOMPARE(window->activeFocusItem(), button);
+        QQuickItem *popup = button;
+        while (popup->parentItem() && !popup->parentItem()->inherits("QQuickOverlay"))
+            popup = popup->parentItem();
+        QVERIFY(popup->parentItem());
+        const auto inside = [popup](QQuickItem *item) { return item && (item == popup || popup->isAncestorOf(item)); };
+
+        QVERIFY(QMetaObject::invokeMethod(root.get(), "offAndClose"));
+        QTest::qWait(10);
+        QVERIFY(dialog->property("visible").toBool());
+        QVERIFY(!inside(window->activeFocusItem()));
+        QTRY_VERIFY(!dialog->property("visible").toBool());
+        QVERIFY(!inside(window->activeFocusItem()));
+    }
+
+    // In a window too short for the form, Tab scrolls each control it
+    // reaches into view, down to "Also publish my read articles" and back.
+    void syncDialogTabScrollsTheFocusedControlIntoView()
+    {
+        QTemporaryDir dir;
+        const EnvironmentGuard guard({"READSTR_HOME"});
+        qputenv("READSTR_HOME", dir.path().toUtf8());
+        seedSyncAccount();
+        FakeKeyStore keys;
+        keys.keys.insert(syncNpub(), QByteArray(32, '\1'));
+        QTest::failOnWarning(QRegularExpression("Binding loop|qrc:/"));
+        Backend backend;
+        backend.setKeyStore(&keys);
+        QQmlEngine engine;
+        std::unique_ptr<QObject> root = dialogProbe(engine, backend, "SyncDialog");
+        QVERIFY(root);
+        auto *window = qobject_cast<QQuickWindow *>(root.get());
+        root->setProperty("height", 360);
+        QObject *dialog = root->property("dialog").value<QObject *>();
+        auto *scroll = root->findChild<QQuickItem *>("syncDialogScroll");
+        QQuickItem *box = root->findChild<QQuickItem *>("publishReadsBox");
+        QVERIFY(dialog && scroll && box);
+        QVERIFY(QMetaObject::invokeMethod(dialog, "open"));
+        QTRY_VERIFY(dialog->property("opened").toBool());
+        QTRY_VERIFY(!backend.signingBusy());
+        QTRY_VERIFY(scroll->property("contentHeight").toReal() > scroll->height());
+        const auto inView = [scroll](QQuickItem *item) {
+            const qreal top = item->mapToItem(scroll, QPointF(0, 0)).y();
+            return top >= -0.5 && top + item->height() <= scroll->height() + 0.5;
+        };
+        QVERIFY(!inView(box));
+        QQuickItem *field = window->activeFocusItem();
+        QVERIFY(field && inView(field));
+
+        for (int i = 0; i < 20 && window->activeFocusItem() != box; ++i) {
+            QTest::keyClick(window, Qt::Key_Tab);
+            QQuickItem *focused = window->activeFocusItem();
+            QVERIFY(focused);
+            if (scroll->isAncestorOf(focused))
+                QVERIFY2(inView(focused), qPrintable(focused->objectName()));
+        }
+        QCOMPARE(window->activeFocusItem(), box);
+        QVERIFY(inView(box));
+
+        for (int i = 0; i < 20 && window->activeFocusItem() != field; ++i)
+            QTest::keyClick(window, Qt::Key_Backtab);
+        QCOMPARE(window->activeFocusItem(), field);
+        QVERIFY(inView(field));
+    }
+
     // Tab, then Return held on Cancel, cancels: its repeats do not confirm
     // as the dialog fades. Held with no Tab, Return confirms once, and with
     // Ctrl, Shift or Alt the keys press no button.

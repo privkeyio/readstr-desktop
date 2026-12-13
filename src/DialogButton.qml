@@ -10,10 +10,13 @@ import QtQuick.Controls.Material
 // A held key presses it once, as its repeats would land on whatever the
 // press took the keyboard to, "Remove key" after "Stop syncing" say. With
 // Ctrl, Shift or Alt the keys do not press it. And a button that hides or
-// turns off with the keyboard hands it on, as a hidden one still takes keys.
+// turns off with the keyboard hands it on: a hidden one still takes keys,
+// and one turned off leaves the keyboard with the dialog. The hand-off
+// passes over a button that starts removing something.
 Button {
     id: control
 
+    property bool startsRemoval: false
     readonly property bool takesKeys: visible && enabled
 
     function plain(event) {
@@ -25,13 +28,34 @@ Button {
     function handOnFocus() {
         if (takesKeys || !activeFocus)
             return
+        handOn()
+    }
+
+    // Turned off, the button has already lost the keyboard to the scope
+    // around it, so this waits for that to settle and hands it on unless
+    // something else has taken it since. A holder outside the dialog, as
+    // after close(), keeps it.
+    function handOnLostFocus() {
+        if (takesKeys || activeFocus)
+            return
+        const holder = Window.activeFocusItem
+        let around = control.parent
+        while (holder && around && around !== holder && around.parent !== Overlay.overlay)
+            around = around.parent
+        if (!holder || around === holder)
+            handOn()
+    }
+
+    function handOn() {
         let top = control
         while (top.parent && top.parent !== Overlay.overlay)
             top = top.parent
         if (!top.visible)
             return
-        const next = nextItemInFocusChain(true)
-        if (next && next !== control)
+        let next = nextItemInFocusChain(true)
+        for (let i = 0; i < 100 && next && next !== control && next.startsRemoval; ++i)
+            next = next.nextItemInFocusChain(true)
+        if (next && next !== control && !next.startsRemoval)
             next.forceActiveFocus(Qt.TabFocusReason)
     }
 
@@ -39,21 +63,25 @@ Button {
     focusPolicy: Qt.TabFocus
     Material.roundedScale: theme.radius
     onTakesKeysChanged: handOnFocus()
+    onActiveFocusChanged: if (!activeFocus) Qt.callLater(handOnLostFocus)
 
     Keys.onShortcutOverride: event => event.accepted = takesKeys && plain(event)
                              && (event.key === Qt.Key_Return || event.key === Qt.Key_Enter || event.key === Qt.Key_Space)
-    // Return and Enter click here. Space presses the button itself, which
-    // clicks on the release, so a repeat or a modified Space is kept from it.
+    // Return and Enter click here, and are kept from the button itself with
+    // or without a modifier, as a platform theme may have them press it too,
+    // modifiers and all. Space presses the button itself, which clicks on the
+    // release, so a repeat or a modified Space is kept from it.
     Keys.onPressed: event => {
         if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter) {
-            event.accepted = plain(event)
-            if (event.accepted && !event.isAutoRepeat && takesKeys)
+            event.accepted = true
+            if (plain(event) && !event.isAutoRepeat && takesKeys)
                 clicked()
         } else if (event.key === Qt.Key_Space) {
             event.accepted = !plain(event) || event.isAutoRepeat || !takesKeys
         }
     }
-    Keys.onReleased: event => event.accepted = event.key === Qt.Key_Space && event.isAutoRepeat
+    Keys.onReleased: event => event.accepted = event.key === Qt.Key_Return || event.key === Qt.Key_Enter
+                                               || (event.key === Qt.Key_Space && event.isAutoRepeat)
 
     Rectangle {
         objectName: "focusRing"

@@ -45,6 +45,17 @@ Dialog {
             invalid = true
     }
 
+    // Kept from a field: the repeats of a Return held on a button land on
+    // whatever field it handed the keyboard to.
+    function isHeldReturn(event) {
+        return event.isAutoRepeat && (event.key === Qt.Key_Return || event.key === Qt.Key_Enter)
+    }
+
+    function keepViews() {
+        confirmingDrop = false
+        field.forceActiveFocus(Qt.TabFocusReason)
+    }
+
     function stopSyncing(removeKey) {
         backend.stopSync(removeKey)
         close()
@@ -146,7 +157,29 @@ Dialog {
         contentWidth: availableWidth
         clip: true
 
+        // Scrolls the control the keyboard moves to into view.
+        function reveal(item) {
+            let inside = item
+            while (inside && inside !== form)
+                inside = inside.parent
+            if (!inside)
+                return
+            const flickable = scroller.contentItem
+            const top = item.mapToItem(form, 0, 0).y
+            if (top < flickable.contentY)
+                flickable.contentY = top
+            else if (top + item.height > flickable.contentY + flickable.height)
+                flickable.contentY = Math.max(0, Math.min(top + item.height, flickable.contentHeight) - flickable.height)
+        }
+
+        Connections {
+            target: scroller.Window.window
+            enabled: dialog.visible
+            function onActiveFocusItemChanged() { scroller.reveal(scroller.Window.activeFocusItem) }
+        }
+
         ColumnLayout {
+            id: form
             width: scroller.availableWidth
             spacing: 0
 
@@ -171,6 +204,7 @@ Dialog {
                     Material.roundedScale: theme.radius
                     onAccepted: dialog.submit()
                     onTextEdited: dialog.invalid = false
+                    Keys.onPressed: event => event.accepted = dialog.isHeldReturn(event)
                 }
 
                 Label {
@@ -243,6 +277,7 @@ Dialog {
                             inputMethodHints: Qt.ImhSensitiveData | Qt.ImhHiddenText | Qt.ImhNoAutoUppercase | Qt.ImhNoPredictiveText
                             Material.roundedScale: theme.radius
                             onAccepted: dialog.addKey()
+                            Keys.onPressed: event => event.accepted = dialog.isHeldReturn(event)
                         }
                         DialogButton {
                             id: addKeyButton
@@ -255,6 +290,7 @@ Dialog {
 
                     DialogButton {
                         objectName: "forgetSigningKeyButton"
+                        startsRemoval: true
                         text: qsTr("Forget key")
                         visible: backend.signingKeyStored
                         onClicked: backend.forgetSigningKey()
@@ -315,6 +351,7 @@ Dialog {
                             inputMethodHints: Qt.ImhSensitiveData | Qt.ImhNoAutoUppercase | Qt.ImhNoPredictiveText
                             Material.roundedScale: theme.radius
                             onAccepted: dialog.connectBunker()
+                            Keys.onPressed: event => event.accepted = dialog.isHeldReturn(event)
                         }
                         DialogButton {
                             objectName: "connectBunkerButton"
@@ -400,6 +437,7 @@ Dialog {
 
                     DialogButton {
                         objectName: "disconnectSignerButton"
+                        startsRemoval: true
                         text: qsTr("Disconnect signer")
                         visible: backend.remoteSignerPaired
                         onClicked: backend.disconnectSigner()
@@ -496,8 +534,10 @@ Dialog {
                         DialogButton {
                             objectName: "publishNowButton"
                             text: qsTr("Publish now")
-                            enabled: !backend.publishing
-                            onClicked: backend.publishNow()
+                            // Kept on while publishing, dimmed, so it never
+                            // hands the keyboard on to "Stop syncing".
+                            opacity: backend.publishing ? 0.5 : 1
+                            onClicked: if (!backend.publishing) backend.publishNow()
                         }
                     }
 
@@ -554,6 +594,7 @@ Dialog {
                     DialogButton {
                         id: removeKeyButton
                         objectName: "removeKeyButton"
+                        startsRemoval: true
                         text: qsTr("Remove key")
                         // Flat, as Material's raised fill is drawn through the
                         // elevation layer the software scene graph leaves out,
@@ -589,10 +630,11 @@ Dialog {
                         objectName: "keepViewsButton"
                         text: qsTr("Keep them")
                         highlighted: true
-                        onClicked: dialog.confirmingDrop = false
+                        onClicked: dialog.keepViews()
                     }
                     DialogButton {
                         objectName: "dropViewsButton"
+                        startsRemoval: true
                         text: qsTr("Remove them")
                         onClicked: dialog.syncWith(true)
                     }
@@ -605,6 +647,7 @@ Dialog {
         background: null
         DialogButton {
             objectName: "stopSyncButton"
+            startsRemoval: true
             text: qsTr("Stop syncing")
             visible: backend.syncNpub !== "" && !dialog.asking
             onClicked: dialog.askToStop()
