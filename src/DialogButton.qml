@@ -12,11 +12,14 @@ import QtQuick.Controls.Material
 // Ctrl, Shift or Alt the keys do not press it. And a button that hides or
 // turns off with the keyboard hands it on: a hidden one still takes keys,
 // and one turned off leaves the keyboard with the dialog. The hand-off
-// passes over a button that starts removing something.
+// passes over a button that starts removing something, and over any item
+// that sets skipsHandOff, a box a fresh key would toggle say. Select, which
+// a platform may have press a button too, is kept from it.
 Button {
     id: control
 
     property bool startsRemoval: false
+    property bool skipsHandOff: startsRemoval
     readonly property bool takesKeys: visible && enabled
 
     function plain(event) {
@@ -53,9 +56,9 @@ Button {
         if (!top.visible)
             return
         let next = nextItemInFocusChain(true)
-        for (let i = 0; i < 100 && next && next !== control && next.startsRemoval; ++i)
+        for (let i = 0; i < 100 && next && next !== control && next.skipsHandOff; ++i)
             next = next.nextItemInFocusChain(true)
-        if (next && next !== control && !next.startsRemoval)
+        if (next && next !== control && !next.skipsHandOff)
             next.forceActiveFocus(Qt.TabFocusReason)
     }
 
@@ -78,9 +81,11 @@ Button {
                 clicked()
         } else if (event.key === Qt.Key_Space) {
             event.accepted = !plain(event) || event.isAutoRepeat || !takesKeys
+        } else {
+            event.accepted = event.key === Qt.Key_Select
         }
     }
-    Keys.onReleased: event => event.accepted = event.key === Qt.Key_Return || event.key === Qt.Key_Enter
+    Keys.onReleased: event => event.accepted = event.key === Qt.Key_Return || event.key === Qt.Key_Enter || event.key === Qt.Key_Select
                                                || (event.key === Qt.Key_Space && event.isAutoRepeat)
 
     Rectangle {

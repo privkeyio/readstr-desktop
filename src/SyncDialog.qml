@@ -51,6 +51,11 @@ Dialog {
         return event.isAutoRepeat && (event.key === Qt.Key_Return || event.key === Qt.Key_Enter)
     }
 
+    // With no Ctrl, Shift or Alt; the keypad's Enter counts.
+    function plain(event) {
+        return (event.modifiers & ~Qt.KeypadModifier) === Qt.NoModifier
+    }
+
     function keepViews() {
         confirmingDrop = false
         field.forceActiveFocus(Qt.TabFocusReason)
@@ -176,10 +181,37 @@ Dialog {
                 flickable.contentY = Math.max(0, Math.min(top + item.height, flickable.contentHeight) - flickable.height)
         }
 
+        // Cleared when the user scrolls, so the view stays where they took
+        // it until the keyboard moves.
+        property bool followsFocus: true
+
+        function revealFocus() { reveal(Window.activeFocusItem) }
+        function followFocus() { if (followsFocus) revealFocus() }
+
         Connections {
             target: scroller.Window.window
             enabled: dialog.visible
-            function onActiveFocusItemChanged() { scroller.reveal(scroller.Window.activeFocusItem) }
+            function onActiveFocusItemChanged() {
+                scroller.followsFocus = true
+                scroller.revealFocus()
+            }
+        }
+        // Content growing above the control, an error say, or a resize can
+        // push it out of view with the focus left where it was. The check
+        // waits for the layout to settle rather than running inside it.
+        Connections {
+            target: form
+            enabled: dialog.visible
+            function onHeightChanged() { Qt.callLater(scroller.followFocus) }
+        }
+        onHeightChanged: if (dialog.visible) Qt.callLater(followFocus)
+        Connections {
+            target: scroller.contentItem
+            function onMovementStarted() { scroller.followsFocus = false }
+        }
+        Connections {
+            target: scroller.ScrollBar.vertical
+            function onPressedChanged() { if (scroller.ScrollBar.vertical.pressed) scroller.followsFocus = false }
         }
 
         ColumnLayout {
@@ -492,13 +524,32 @@ Dialog {
                         text: qsTr("Also publish my read articles (public)")
                         checked: backend.publishReads
                         focusPolicy: Qt.TabFocus
+                        // A button's hand-off never lands here, where the
+                        // next fresh key would toggle publishing.
+                        property bool skipsHandOff: true
                         // Once for a held key, as each toggle publishes or
-                        // stops publishing: Space's repeats are kept from the
-                        // box, which toggles on each.
-                        Keys.onReturnPressed: event => { if (!event.isAutoRepeat) { toggle(); toggled() } }
-                        Keys.onEnterPressed: event => { if (!event.isAutoRepeat) { toggle(); toggled() } }
-                        Keys.onPressed: event => event.accepted = event.key === Qt.Key_Space && event.isAutoRepeat
-                        Keys.onReleased: event => event.accepted = event.key === Qt.Key_Space && event.isAutoRepeat
+                        // stops publishing, and only with no Ctrl, Shift or
+                        // Alt: Return and Enter toggle here, and are kept from
+                        // the box with or without a modifier. Space's repeats,
+                        // and a modified Space, are kept from the box, which
+                        // toggles on each release; a release that ends a plain
+                        // press still lets it go. Select, which a platform may
+                        // have press the box too, is kept from it.
+                        Keys.onPressed: event => {
+                            if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter) {
+                                event.accepted = true
+                                if (dialog.plain(event) && !event.isAutoRepeat) {
+                                    toggle()
+                                    toggled()
+                                }
+                            } else {
+                                event.accepted = event.key === Qt.Key_Select
+                                                 || (event.key === Qt.Key_Space && (event.isAutoRepeat || !dialog.plain(event)))
+                            }
+                        }
+                        Keys.onReleased: event => event.accepted = event.key === Qt.Key_Return || event.key === Qt.Key_Enter
+                                                   || event.key === Qt.Key_Select
+                                                   || (event.key === Qt.Key_Space && (event.isAutoRepeat || (!dialog.plain(event) && !pressed)))
                         onToggled: {
                             backend.setPublishReads(checked)
                             // Toggling broke the binding; the box shows what is stored.
@@ -573,7 +624,7 @@ Dialog {
                 Keys.onEnterPressed: event => confirmation.removeOnKey(event)
 
                 function removeOnKey(event) {
-                    if (!event.isAutoRepeat && (event.modifiers & ~Qt.KeypadModifier) === Qt.NoModifier)
+                    if (!event.isAutoRepeat && dialog.plain(event))
                         dialog.stopSyncing(true)
                 }
 
