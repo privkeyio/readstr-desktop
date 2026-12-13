@@ -497,8 +497,7 @@ QStringList writeRelays(const NostrEvent &event) {
         // one relay be named again under another key.
         const QUrl url = RelayPool::relayUrl(tag.value(1));
         const QString key = url.toString(QUrl::FullyEncoded);
-        if (!url.hasQuery() && !url.hasFragment() && RelayPool::isPublicRelay(url) && !RelayPool::isOnion(url)
-            && !relays.contains(key))
+        if (!url.hasQuery() && !url.hasFragment() && RelayPool::isPublicRelay(url) && !relays.contains(key))
             relays << key;
     }
     return relays;

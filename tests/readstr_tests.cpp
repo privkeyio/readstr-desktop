@@ -11941,10 +11941,16 @@ private slots:
         auto publicOnes = RemoteSigner::parseBunkerUri(
             "bunker://" + pk + "?relay=wss%3A%2F%2Frelay.one.invalid&relay=wss://relay.one.invalid/"
                 + "&relay=wss://hidden.onion&relay=wss://192.168.1.2&relay=ws://relay.two.invalid"
-                + "&relay=wss://localhost&relay=wss://user@relay.three.invalid&relay=wss://relay.four.invalid",
+                + "&relay=wss://localhost&relay=wss://user@relay.three.invalid&relay=wss://hidden.onion."
+                + "&relay=wss://hidden.i2p&relay=wss://node.exit&relay=wss://relay.four.invalid",
             {});
         QVERIFY(publicOnes);
         QCOMPARE(publicOnes->relays, QStringList({"wss://relay.one.invalid", "wss://relay.four.invalid"}));
+        // A home router name stays public, as on main: a user may run a
+        // relay on one.
+        auto home = RemoteSigner::parseBunkerUri("bunker://" + pk + "?relay=wss://relay.lan", {});
+        QVERIFY(home);
+        QCOMPARE(home->relays, QStringList({"wss://relay.lan"}));
         QString many = "bunker://" + pk + "?";
         for (int i = 0; i < 6; ++i)
             many += QString("relay=wss://r%1.invalid&").arg(i);
@@ -22789,6 +22795,134 @@ private slots:
         QCOMPARE(RelayPool::configuredRelays(), RelayPool::defaultRelays());
     }
 
+    // An onion service, I2P or Tor exit name someone else named is never
+    // asked, so its name never goes to DNS, and a pull settles with the
+    // other relays. One the user configured is asked as before. Every host
+    // a socket goes for is seen here first, and sent to a proxy that hangs
+    // up, so none is looked up.
+    void relayPoolNeverAsksAnOnionHint()
+    {
+        QTcpServer hangsUp;
+        QVERIFY(hangsUp.listen(QHostAddress::LocalHost));
+        QObject::connect(&hangsUp, &QTcpServer::newConnection, &hangsUp, [&hangsUp] {
+            while (QTcpSocket *socket = hangsUp.nextPendingConnection()) {
+                socket->abort();
+                socket->deleteLater();
+            }
+        });
+        QStringList hosts;
+        class Seen : public QNetworkProxyFactory {
+        public:
+            Seen(QStringList &hosts, quint16 port) : m_hosts(hosts), m_port(port) {}
+            QList<QNetworkProxy> queryProxy(const QNetworkProxyQuery &query) override
+            {
+                if (QHostAddress(query.peerHostName()).isLoopback())
+                    return {QNetworkProxy(QNetworkProxy::NoProxy)};
+                m_hosts << query.peerHostName();
+                return {QNetworkProxy(QNetworkProxy::HttpProxy, QStringLiteral("127.0.0.1"), m_port)};
+            }
+
+        private:
+            QStringList &m_hosts;
+            quint16 m_port;
+        };
+        QNetworkProxyFactory::setApplicationProxyFactory(new Seen(hosts, hangsUp.serverPort()));
+        const auto restore = qScopeGuard([] { QNetworkProxyFactory::setApplicationProxyFactory(nullptr); });
+
+        const QStringList onions = {"wss://hint.onion", "wss://HINT.ONION", "wss://hint.onion.",
+                                    "wss://hint.onion:443/nostr", "wss://Other.Onion.:8443/nostr/"};
+        for (const QString &onion : onions) {
+            QVERIFY2(RelayPool::isOnion(QUrl(onion)), qPrintable(onion));
+            QVERIFY2(RelayPool::isOnion(RelayPool::relayUrl(onion)), qPrintable(onion));
+        }
+        const QStringList others = {"wss://hint.i2p", "wss://Hint.I2P.", "wss://node.exit",
+                                    "wss://Node.Exit.:8443/nostr", "wss://i2p"};
+        for (const QString &hint : onions + others) {
+            QVERIFY2(!RelayPool::isPublicRelay(QUrl(hint)), qPrintable(hint));
+            QVERIFY2(!RelayPool::isPublicRelay(RelayPool::relayUrl(hint)), qPrintable(hint));
+        }
+        for (const char *hint : {"wss://lan.example.com", "wss://i2p.example.com", "wss://exit.example.com",
+                                 "wss://example.i2pd", "wss://onion.example.com"})
+            QVERIFY2(RelayPool::isPublicRelay(QUrl(hint)), hint);
+        // Home router names stay public, as on main: a user may run a relay
+        // on one.
+        for (const char *hint : {"wss://relay.lan", "wss://x.home.arpa"})
+            QVERIFY2(RelayPool::isPublicRelay(QUrl(hint)), hint);
+
+        FakeRelay relay;
+        relay.events = {signedEvent(30023, "body", {{"d", "a"}}, 1700000000)};
+        RelayPool::Limits limits;
+        limits.connectTimeoutMs = 3000;
+        limits.subscriptionTimeoutMs = 3000;
+        RelayPool pool;
+        pool.setLimits(limits);
+        pool.setRelays({relay.url()});
+        NostrQuery query;
+        query.author = relay.events.first().toObject().value("pubkey").toString();
+        query.kinds = {30023};
+        query.extraRelays = onions + others;
+        NostrResult result = pool.query(query);
+        QVERIFY2(result.ok(), qPrintable(result.error));
+        QCOMPARE(result.relays, 1);
+        QCOMPARE(result.answered, 1);
+        QCOMPARE(result.unreachable, 0);
+        QCOMPARE(result.events.size(), 1);
+        QCOMPARE(result.answeredRelays, QSet<QString>{relay.url()});
+        QVERIFY(result.settled());
+        QVERIFY(result.complete());
+        QVERIFY2(hosts.isEmpty(), qPrintable(hosts.join(' ')));
+
+        // Nor is one held back for want of a connection, which would leave
+        // the result incomplete.
+        RelayPool::Limits capped = limits;
+        capped.maxConnections = 1;
+        pool.setLimits(capped);
+        result = pool.query(query);
+        QCOMPARE(result.relays, 1);
+        QVERIFY(!result.deferred);
+        QVERIFY(result.settled());
+        pool.setLimits(limits);
+
+        // A follow-up naming only onion services asks no relay, as one
+        // naming only local ones.
+        query.extraRelaysOnly = true;
+        query.startInGrace = true;
+        result = pool.query(query);
+        QCOMPARE(result.error, QString("no usable relays"));
+        QCOMPARE(result.relays, 0);
+        QVERIFY2(hosts.isEmpty(), qPrintable(hosts.join(' ')));
+
+        // A sync pull whose nprofile hints and write relays are onion
+        // services settles with the configured relay alone.
+        SyncAccount account;
+        account.pubkey = syncPubkey();
+        account.relays = {"wss://hint.onion", "wss://HINT.ONION.", "wss://hint.i2p"};
+        account.writeRelays = {"wss://write.onion:443/", "wss://node.exit"};
+        result = pool.query(Sync::query(account));
+        QVERIFY2(result.ok(), qPrintable(result.error));
+        QCOMPARE(result.relays, 1);
+        QCOMPARE(result.answeredRelays, QSet<QString>{relay.url()});
+        QVERIFY(result.settled());
+        QVERIFY2(hosts.isEmpty(), qPrintable(hosts.join(' ')));
+
+        // The user's own onion and home network relays are asked, and named
+        // again in a hint each is asked once, as the user's.
+        pool.setRelays({relay.url(), "wss://Mine.Onion.", "wss://Relay.Lan."});
+        query = NostrQuery();
+        query.author = relay.events.first().toObject().value("pubkey").toString();
+        query.kinds = {30023};
+        query.extraRelays = {"wss://mine.onion:443/", "wss://relay.lan/"};
+        result = pool.query(query);
+        QVERIFY2(result.ok(), qPrintable(result.error));
+        QCOMPARE(result.relays, 3);
+        QCOMPARE(result.answered, 1);
+        QCOMPARE(result.unreachable, 2);
+        QVERIFY(result.settled());
+        hosts.sort();
+        hosts.removeDuplicates();
+        QCOMPARE(hosts, QStringList({"mine.onion", "relay.lan"}));
+    }
+
     void fetcherTellsLocalAddressesFromPublicOnes()
     {
         // The unspecified address, IPv6 addresses that carry a local IPv4
@@ -23462,9 +23596,12 @@ private slots:
                                           {"r", "wss://relay.example.com/?"},
                                           {"r", "wss://other.example.com:444"},
                                           {"r", "wss://other.example.com/nostr"},
-                                          {"r", "wss://hidden.onion:443"}})),
+                                          {"r", "wss://hidden.onion:443"},
+                                          {"r", "wss://hidden.i2p"},
+                                          {"r", "wss://node.exit."},
+                                          {"r", "wss://router.lan"}})),
                  (QStringList{"wss://relay.example.com", "wss://other.example.com:444",
-                              "wss://other.example.com/nostr"}));
+                              "wss://other.example.com/nostr", "wss://router.lan"}));
         QCOMPARE(RelayPool::relayUrl(" wss://relay.example.com/ ").toString(), QString("wss://relay.example.com"));
         QCOMPARE(RelayPool::relayUrl("wss://relay.example.com/nostr/").toString(),
                  QString("wss://relay.example.com/nostr/"));

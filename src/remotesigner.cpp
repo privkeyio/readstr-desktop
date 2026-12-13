@@ -48,13 +48,6 @@ QString normalizedRelay(const QString &relay) {
     return url.isValid() ? url.toString(QUrl::FullyEncoded) : QString();
 }
 
-bool isOnion(const QUrl &url) {
-    QString host = url.host().toLower();
-    if (host.endsWith('.'))
-        host.chop(1);
-    return host == QLatin1String("onion") || host.endsWith(QLatin1String(".onion"));
-}
-
 bool randomBytes(QByteArray &out, int size) {
     out.resize(size);
     return RAND_bytes(reinterpret_cast<unsigned char *>(out.data()), size) == 1;
@@ -182,8 +175,8 @@ bool RemoteSigner::isAllowedRelay(const QString &relay, const QStringList &trust
             return RelayPool::isUsableRelay(url);
     // As a relay hint in someone else's nprofile: whoever made the URI
     // picks where Readstr connects, so not this machine or its network,
-    // and no onion service, whose name would leak to DNS.
-    return RelayPool::isPublicRelay(url) && !isOnion(url);
+    // and no .onion, .i2p or .exit name (RelayPool::isPublicRelay()).
+    return RelayPool::isPublicRelay(url);
 }
 
 std::optional<RemoteSigner::Pairing> RemoteSigner::parseBunkerUri(const QString &text,
