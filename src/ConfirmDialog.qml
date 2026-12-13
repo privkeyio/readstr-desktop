@@ -4,8 +4,8 @@ import QtQuick.Controls.Material
 import QtQuick.Layouts
 
 // Asks before something goes: `title`, then `message`, with Cancel and
-// `confirmText`, which Return or Enter presses too, and which emits
-// `confirmed` before the dialog closes.
+// `confirmText`, which Return or Enter presses too unless Tab has taken the
+// keyboard to Cancel, and which emits `confirmed` before the dialog closes.
 Dialog {
     id: dialog
 
@@ -24,6 +24,8 @@ Dialog {
     anchors.centerIn: parent
     width: Math.min(parent.width - 64, 460)
     modal: true
+    // Holds the keyboard, so Tab goes from it to the buttons.
+    focus: true
     Material.roundedScale: theme.radius
 
     // Drawn plainly rather than through Material's elevation layer, which
@@ -63,23 +65,19 @@ Dialog {
         elide: Text.ElideRight
     }
 
-    Shortcut { sequences: ["Return", "Enter"]; enabled: dialog.visible; context: Qt.ApplicationShortcut; onActivated: dialog.confirm() }
+    // Once for a held key, and not while the dialog comes or goes, so a
+    // Return that closed it from Cancel does not confirm as it fades.
+    Shortcut { sequences: ["Return", "Enter"]; enabled: dialog.opened; autoRepeat: false; context: Qt.ApplicationShortcut; onActivated: dialog.confirm() }
 
     footer: DialogButtonBox {
         background: null
-        Button {
+        DialogButton {
             text: qsTr("Cancel")
-            flat: true
-            focusPolicy: Qt.NoFocus
-            Material.roundedScale: theme.radius
             onClicked: dialog.close()
         }
-        Button {
+        DialogButton {
             objectName: dialog.confirmObjectName
             text: dialog.confirmText
-            flat: true
-            focusPolicy: Qt.NoFocus
-            Material.roundedScale: theme.radius
             onClicked: dialog.confirm()
         }
     }

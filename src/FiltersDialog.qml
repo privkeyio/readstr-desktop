@@ -203,13 +203,9 @@ Dialog {
     Shortcut { objectName: "filterUndoShortcut"; sequences: ["Ctrl+Z"]; context: Qt.ApplicationShortcut; enabled: dialog.undoKeysFree; onActivated: backend.undo() }
     Shortcut { objectName: "filterRedoShortcut"; sequences: ["Ctrl+Shift+Z"]; context: Qt.ApplicationShortcut; enabled: dialog.undoKeysFree; onActivated: backend.redo() }
 
-    // Enter presses a button as Space does.
-    component KeyButton: Button {
-        flat: true
-        Material.roundedScale: theme.radius
-        Keys.onReturnPressed: clicked()
-        Keys.onEnterPressed: clicked()
-    }
+    // Takes the keyboard when clicked too, so another Space or Enter presses
+    // it again.
+    component KeyButton: DialogButton { focusPolicy: Qt.StrongFocus }
 
     contentItem: ColumnLayout {
         id: content
@@ -464,11 +460,8 @@ Dialog {
 
     footer: DialogButtonBox {
         background: null
-        Button {
+        DialogButton {
             text: qsTr("Close")
-            flat: true
-            focusPolicy: Qt.NoFocus
-            Material.roundedScale: theme.radius
             onClicked: dialog.close()
         }
     }

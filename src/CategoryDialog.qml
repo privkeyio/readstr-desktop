@@ -244,27 +244,22 @@ Dialog {
         }
     }
 
-    // Return saves from the list too, which takes no Enter of its own.
-    Shortcut { sequences: ["Return", "Enter"]; enabled: dialog.visible && !dialog.typing && !choiceBox.popup.visible; context: Qt.ApplicationShortcut; onActivated: dialog.submit() }
+    // Return saves from the list too, which takes no Enter of its own; once
+    // for a held key, and not while the dialog comes or goes.
+    Shortcut { sequences: ["Return", "Enter"]; enabled: dialog.opened && !dialog.typing && !choiceBox.popup.visible; autoRepeat: false; context: Qt.ApplicationShortcut; onActivated: dialog.submit() }
 
     footer: DialogButtonBox {
         background: null
-        Button {
+        DialogButton {
             objectName: "categoryCancel"
             text: qsTr("Cancel")
             enabled: !dialog.saving
-            flat: true
-            focusPolicy: Qt.NoFocus
-            Material.roundedScale: theme.radius
             onClicked: dialog.close()
         }
-        Button {
+        DialogButton {
             objectName: "categorySave"
             text: dialog.mode === "rename" ? qsTr("Rename") : qsTr("Move")
             enabled: !dialog.saving
-            flat: true
-            focusPolicy: Qt.NoFocus
-            Material.roundedScale: theme.radius
             onClicked: dialog.submit()
         }
     }

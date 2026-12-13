@@ -180,22 +180,16 @@ Dialog {
 
     footer: DialogButtonBox {
         background: null
-        Button {
+        DialogButton {
             objectName: "tagsCancel"
             text: qsTr("Cancel")
             enabled: !dialog.saving
-            flat: true
-            focusPolicy: Qt.NoFocus
-            Material.roundedScale: theme.radius
             onClicked: dialog.close()
         }
-        Button {
+        DialogButton {
             objectName: "tagsSave"
             text: dialog.mode === "rename" ? qsTr("Rename") : qsTr("Save")
             enabled: !dialog.saving
-            flat: true
-            focusPolicy: Qt.NoFocus
-            Material.roundedScale: theme.radius
             onClicked: dialog.submit()
         }
     }

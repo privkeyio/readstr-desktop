@@ -6,6 +6,7 @@
         <file alias="ReaderPane.qml">ReaderPane.qml</file>
         <file alias="AddFeedDialog.qml">AddFeedDialog.qml</file>
         <file alias="ConfirmDialog.qml">ConfirmDialog.qml</file>
+        <file alias="DialogButton.qml">DialogButton.qml</file>
         <file alias="UnsubscribeDialog.qml">UnsubscribeDialog.qml</file>
         <file alias="SyncDialog.qml">SyncDialog.qml</file>
         <file alias="SettingsDialog.qml">SettingsDialog.qml</file>

@@ -244,25 +244,19 @@ Dialog {
                             Material.roundedScale: theme.radius
                             onAccepted: dialog.addKey()
                         }
-                        Button {
+                        DialogButton {
                             id: addKeyButton
                             objectName: "addSigningKeyButton"
                             text: qsTr("Add signing key")
-                            flat: true
-                            focusPolicy: Qt.NoFocus
                             enabled: keyField.text !== ""
-                            Material.roundedScale: theme.radius
                             onClicked: dialog.addKey()
                         }
                     }
 
-                    Button {
+                    DialogButton {
                         objectName: "forgetSigningKeyButton"
                         text: qsTr("Forget key")
-                        flat: true
-                        focusPolicy: Qt.NoFocus
                         visible: backend.signingKeyStored
-                        Material.roundedScale: theme.radius
                         onClicked: backend.forgetSigningKey()
                     }
 
@@ -322,24 +316,18 @@ Dialog {
                             Material.roundedScale: theme.radius
                             onAccepted: dialog.connectBunker()
                         }
-                        Button {
+                        DialogButton {
                             objectName: "connectBunkerButton"
                             text: qsTr("Connect")
-                            flat: true
-                            focusPolicy: Qt.NoFocus
                             enabled: bunkerField.text !== ""
-                            Material.roundedScale: theme.radius
                             onClicked: dialog.connectBunker()
                         }
                     }
 
-                    Button {
+                    DialogButton {
                         objectName: "nostrConnectButton"
                         text: qsTr("Connect with a signer app")
-                        flat: true
-                        focusPolicy: Qt.NoFocus
                         visible: !backend.remoteSignerPaired && !backend.remoteConnecting
-                        Material.roundedScale: theme.radius
                         onClicked: backend.startNostrConnect()
                     }
 
@@ -396,33 +384,24 @@ Dialog {
                         RowLayout {
                             spacing: 8
 
-                            Button {
+                            DialogButton {
                                 objectName: "copyNostrConnectButton"
                                 text: qsTr("Copy link")
-                                flat: true
-                                focusPolicy: Qt.NoFocus
                                 visible: backend.nostrConnectUri !== ""
-                                Material.roundedScale: theme.radius
                                 onClicked: backend.copyNostrConnectUri()
                             }
-                            Button {
+                            DialogButton {
                                 objectName: "cancelRemoteConnectButton"
                                 text: qsTr("Stop connecting")
-                                flat: true
-                                focusPolicy: Qt.NoFocus
-                                Material.roundedScale: theme.radius
                                 onClicked: backend.cancelRemoteConnect()
                             }
                         }
                     }
 
-                    Button {
+                    DialogButton {
                         objectName: "disconnectSignerButton"
                         text: qsTr("Disconnect signer")
-                        flat: true
-                        focusPolicy: Qt.NoFocus
                         visible: backend.remoteSignerPaired
-                        Material.roundedScale: theme.radius
                         onClicked: backend.disconnectSigner()
                     }
 
@@ -470,7 +449,14 @@ Dialog {
                         Layout.fillWidth: true
                         text: qsTr("Also publish my read articles (public)")
                         checked: backend.publishReads
-                        focusPolicy: Qt.NoFocus
+                        focusPolicy: Qt.TabFocus
+                        // Once for a held key, as each toggle publishes or
+                        // stops publishing: Space's repeats are kept from the
+                        // box, which toggles on each.
+                        Keys.onReturnPressed: event => { if (!event.isAutoRepeat) { toggle(); toggled() } }
+                        Keys.onEnterPressed: event => { if (!event.isAutoRepeat) { toggle(); toggled() } }
+                        Keys.onPressed: event => event.accepted = event.key === Qt.Key_Space && event.isAutoRepeat
+                        Keys.onReleased: event => event.accepted = event.key === Qt.Key_Space && event.isAutoRepeat
                         onToggled: {
                             backend.setPublishReads(checked)
                             // Toggling broke the binding; the box shows what is stored.
@@ -507,13 +493,10 @@ Dialog {
                             elide: Text.ElideRight
                             opacity: 0.7
                         }
-                        Button {
+                        DialogButton {
                             objectName: "publishNowButton"
                             text: qsTr("Publish now")
-                            flat: true
-                            focusPolicy: Qt.NoFocus
                             enabled: !backend.publishing
-                            Material.roundedScale: theme.radius
                             onClicked: backend.publishNow()
                         }
                     }
@@ -532,15 +515,23 @@ Dialog {
 
             // Asked in place of the form, as there is no confirm dialog to
             // borrow. Removing the key is the default, focused first; Tab moves
-            // between the answers and Enter takes the focused one.
+            // between the answers and Enter takes the focused one. Here only
+            // a fresh Return or Enter with no modifier removes the key: a
+            // repeat is the held key that asked, and a modified one is what
+            // a focused answer leaves alone.
             ColumnLayout {
                 id: confirmation
                 objectName: "stopSyncConfirmation"
                 Layout.fillWidth: true
                 visible: dialog.confirmingStop
                 spacing: 12
-                Keys.onReturnPressed: dialog.stopSyncing(true)
-                Keys.onEnterPressed: dialog.stopSyncing(true)
+                Keys.onReturnPressed: event => confirmation.removeOnKey(event)
+                Keys.onEnterPressed: event => confirmation.removeOnKey(event)
+
+                function removeOnKey(event) {
+                    if (!event.isAutoRepeat && (event.modifiers & ~Qt.KeypadModifier) === Qt.NoModifier)
+                        dialog.stopSyncing(true)
+                }
 
                 Label {
                     Layout.fillWidth: true
@@ -555,27 +546,19 @@ Dialog {
                     Layout.alignment: Qt.AlignRight
                     spacing: 8
 
-                    Button {
+                    DialogButton {
                         objectName: "keepKeyButton"
                         text: qsTr("Keep key")
-                        flat: true
-                        Material.roundedScale: theme.radius
-                        Keys.onReturnPressed: clicked()
-                        Keys.onEnterPressed: clicked()
                         onClicked: dialog.stopSyncing(false)
                     }
-                    Button {
+                    DialogButton {
                         id: removeKeyButton
                         objectName: "removeKeyButton"
                         text: qsTr("Remove key")
                         // Flat, as Material's raised fill is drawn through the
-                        // elevation layer the software scene graph leaves out;
-                        // flat and highlighted, it takes the accent color.
-                        flat: true
+                        // elevation layer the software scene graph leaves out,
+                        // and highlighted, it takes the accent color.
                         highlighted: true
-                        Material.roundedScale: theme.radius
-                        Keys.onReturnPressed: clicked()
-                        Keys.onEnterPressed: clicked()
                         onClicked: dialog.stopSyncing(true)
                     }
                 }
@@ -601,24 +584,16 @@ Dialog {
                     Layout.alignment: Qt.AlignRight
                     spacing: 8
 
-                    Button {
+                    DialogButton {
                         id: keepViewsButton
                         objectName: "keepViewsButton"
                         text: qsTr("Keep them")
-                        flat: true
                         highlighted: true
-                        Material.roundedScale: theme.radius
-                        Keys.onReturnPressed: clicked()
-                        Keys.onEnterPressed: clicked()
                         onClicked: dialog.confirmingDrop = false
                     }
-                    Button {
+                    DialogButton {
                         objectName: "dropViewsButton"
                         text: qsTr("Remove them")
-                        flat: true
-                        Material.roundedScale: theme.radius
-                        Keys.onReturnPressed: clicked()
-                        Keys.onEnterPressed: clicked()
                         onClicked: dialog.syncWith(true)
                     }
                 }
@@ -628,29 +603,20 @@ Dialog {
 
     footer: DialogButtonBox {
         background: null
-        Button {
+        DialogButton {
             objectName: "stopSyncButton"
             text: qsTr("Stop syncing")
-            flat: true
-            focusPolicy: Qt.NoFocus
             visible: backend.syncNpub !== "" && !dialog.asking
-            Material.roundedScale: theme.radius
             onClicked: dialog.askToStop()
         }
-        Button {
+        DialogButton {
             text: qsTr("Cancel")
-            flat: true
-            focusPolicy: Qt.NoFocus
-            Material.roundedScale: theme.radius
             onClicked: dialog.close()
         }
-        Button {
+        DialogButton {
             text: qsTr("Sync")
-            flat: true
-            focusPolicy: Qt.NoFocus
             visible: !dialog.asking
             enabled: field.text.trim() !== "" && !backend.syncing
-            Material.roundedScale: theme.radius
             onClicked: dialog.submit()
         }
     }

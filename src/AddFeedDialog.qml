@@ -111,19 +111,13 @@ Dialog {
 
     footer: DialogButtonBox {
         background: null
-        Button {
+        DialogButton {
             text: qsTr("Cancel")
-            flat: true
-            focusPolicy: Qt.NoFocus
-            Material.roundedScale: theme.radius
             onClicked: dialog.close()
         }
-        Button {
+        DialogButton {
             text: qsTr("Add")
-            flat: true
-            focusPolicy: Qt.NoFocus
             enabled: field.text.trim() !== "" && !backend.adding
-            Material.roundedScale: theme.radius
             onClicked: dialog.submit()
         }
     }
