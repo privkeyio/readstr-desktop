@@ -25693,6 +25693,55 @@ private slots:
         QCOMPARE(backend.savedViews().size(), 1);
     }
 
+    // In a window too short for the form, the drop-views question and then
+    // "Keep them" scroll the focused control wholly into view once the new
+    // content is laid out, not by the height of what it replaced.
+    void syncDialogKeepViewsScrollsTheFieldIntoView()
+    {
+        QTemporaryDir dir;
+        const EnvironmentGuard guard({"READSTR_HOME"});
+        qputenv("READSTR_HOME", dir.path().toUtf8());
+        seedSyncAccount();
+        seedViews({savedView("web", {{"order", 0}}, {"mute"})});
+        FakeKeyStore keys;
+        keys.keys.insert(syncNpub(), QByteArray(32, '\1'));
+        QTest::failOnWarning(QRegularExpression("Binding loop|qrc:/"));
+        Backend backend;
+        backend.setKeyStore(&keys);
+        QQmlEngine engine;
+        std::unique_ptr<QObject> root = dialogProbe(engine, backend, "SyncDialog");
+        QVERIFY(root);
+        auto *window = qobject_cast<QQuickWindow *>(root.get());
+        root->setProperty("height", 260);
+        QObject *dialog = root->property("dialog").value<QObject *>();
+        auto *scroll = root->findChild<QQuickItem *>("syncDialogScroll");
+        QQuickItem *keep = root->findChild<QQuickItem *>("keepViewsButton");
+        QVERIFY(dialog && scroll && keep);
+        QVERIFY(QMetaObject::invokeMethod(dialog, "open"));
+        QTRY_VERIFY(dialog->property("opened").toBool());
+        QTRY_VERIFY(!backend.signingBusy());
+        QTRY_VERIFY(scroll->property("contentHeight").toReal() > scroll->height());
+        const auto inView = [scroll](QQuickItem *item) {
+            const qreal top = item->mapToItem(scroll, QPointF(0, 0)).y();
+            return top >= -0.5 && top + item->height() <= scroll->height() + 0.5;
+        };
+        QQuickItem *field = window->activeFocusItem();
+        QVERIFY(field && field->inherits("QQuickTextInput"));
+        field->setProperty("text", Nip19::npub(QString(64, 'd')));
+
+        QTest::keyClick(window, Qt::Key_Return);
+        QTRY_VERIFY(dialog->property("confirmingDrop").toBool());
+        QTRY_COMPARE(window->activeFocusItem(), keep);
+        QTest::qWait(100);
+        QVERIFY(inView(keep));
+
+        QTest::keyClick(window, Qt::Key_Return);
+        QVERIFY(!dialog->property("confirmingDrop").toBool());
+        QTest::qWait(100);
+        QCOMPARE(window->activeFocusItem(), field);
+        QVERIFY(inView(field));
+    }
+
     // Return held on "Add signing key" adds the key once; its repeats land
     // on the bunker field the keyboard moves to, which does not take them.
     void syncDialogHeldReturnOnAddKeyStaysOutOfTheBunkerField()

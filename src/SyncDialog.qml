@@ -157,13 +157,17 @@ Dialog {
         contentWidth: availableWidth
         clip: true
 
-        // Scrolls the control the keyboard moves to into view.
+        // Scrolls the control the keyboard moves to into view. The layout is
+        // brought up to date first: switching between the form and a
+        // question moves the focus before the new content is laid out, and
+        // the old positions and height would leave the control cut off.
         function reveal(item) {
             let inside = item
             while (inside && inside !== form)
                 inside = inside.parent
             if (!inside)
                 return
+            form.ensurePolished()
             const flickable = scroller.contentItem
             const top = item.mapToItem(form, 0, 0).y
             if (top < flickable.contentY)
