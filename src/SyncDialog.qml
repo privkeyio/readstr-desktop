@@ -45,6 +45,22 @@ Dialog {
             invalid = true
     }
 
+    // Kept from a field: the repeats of a Return held on a button land on
+    // whatever field it handed the keyboard to.
+    function isHeldReturn(event) {
+        return event.isAutoRepeat && (event.key === Qt.Key_Return || event.key === Qt.Key_Enter)
+    }
+
+    // With no Ctrl, Shift or Alt; the keypad's Enter counts.
+    function plain(event) {
+        return (event.modifiers & ~Qt.KeypadModifier) === Qt.NoModifier
+    }
+
+    function keepViews() {
+        confirmingDrop = false
+        field.forceActiveFocus(Qt.TabFocusReason)
+    }
+
     function stopSyncing(removeKey) {
         backend.stopSync(removeKey)
         close()
@@ -146,7 +162,60 @@ Dialog {
         contentWidth: availableWidth
         clip: true
 
+        // Scrolls the control the keyboard moves to into view. The layout is
+        // brought up to date first: switching between the form and a
+        // question moves the focus before the new content is laid out, and
+        // the old positions and height would leave the control cut off.
+        function reveal(item) {
+            let inside = item
+            while (inside && inside !== form)
+                inside = inside.parent
+            if (!inside)
+                return
+            form.ensurePolished()
+            const flickable = scroller.contentItem
+            const top = item.mapToItem(form, 0, 0).y
+            if (top < flickable.contentY)
+                flickable.contentY = top
+            else if (top + item.height > flickable.contentY + flickable.height)
+                flickable.contentY = Math.max(0, Math.min(top + item.height, flickable.contentHeight) - flickable.height)
+        }
+
+        // Cleared when the user scrolls, so the view stays where they took
+        // it until the keyboard moves.
+        property bool followsFocus: true
+
+        function revealFocus() { reveal(Window.activeFocusItem) }
+        function followFocus() { if (followsFocus) revealFocus() }
+
+        Connections {
+            target: scroller.Window.window
+            enabled: dialog.visible
+            function onActiveFocusItemChanged() {
+                scroller.followsFocus = true
+                scroller.revealFocus()
+            }
+        }
+        // Content growing above the control, an error say, or a resize can
+        // push it out of view with the focus left where it was. The check
+        // waits for the layout to settle rather than running inside it.
+        Connections {
+            target: form
+            enabled: dialog.visible
+            function onHeightChanged() { Qt.callLater(scroller.followFocus) }
+        }
+        onHeightChanged: if (dialog.visible) Qt.callLater(followFocus)
+        Connections {
+            target: scroller.contentItem
+            function onMovementStarted() { scroller.followsFocus = false }
+        }
+        Connections {
+            target: scroller.ScrollBar.vertical
+            function onPressedChanged() { if (scroller.ScrollBar.vertical.pressed) scroller.followsFocus = false }
+        }
+
         ColumnLayout {
+            id: form
             width: scroller.availableWidth
             spacing: 0
 
@@ -171,6 +240,7 @@ Dialog {
                     Material.roundedScale: theme.radius
                     onAccepted: dialog.submit()
                     onTextEdited: dialog.invalid = false
+                    Keys.onPressed: event => event.accepted = dialog.isHeldReturn(event)
                 }
 
                 Label {
@@ -243,26 +313,22 @@ Dialog {
                             inputMethodHints: Qt.ImhSensitiveData | Qt.ImhHiddenText | Qt.ImhNoAutoUppercase | Qt.ImhNoPredictiveText
                             Material.roundedScale: theme.radius
                             onAccepted: dialog.addKey()
+                            Keys.onPressed: event => event.accepted = dialog.isHeldReturn(event)
                         }
-                        Button {
+                        DialogButton {
                             id: addKeyButton
                             objectName: "addSigningKeyButton"
                             text: qsTr("Add signing key")
-                            flat: true
-                            focusPolicy: Qt.NoFocus
                             enabled: keyField.text !== ""
-                            Material.roundedScale: theme.radius
                             onClicked: dialog.addKey()
                         }
                     }
 
-                    Button {
+                    DialogButton {
                         objectName: "forgetSigningKeyButton"
+                        startsRemoval: true
                         text: qsTr("Forget key")
-                        flat: true
-                        focusPolicy: Qt.NoFocus
                         visible: backend.signingKeyStored
-                        Material.roundedScale: theme.radius
                         onClicked: backend.forgetSigningKey()
                     }
 
@@ -321,25 +387,20 @@ Dialog {
                             inputMethodHints: Qt.ImhSensitiveData | Qt.ImhNoAutoUppercase | Qt.ImhNoPredictiveText
                             Material.roundedScale: theme.radius
                             onAccepted: dialog.connectBunker()
+                            Keys.onPressed: event => event.accepted = dialog.isHeldReturn(event)
                         }
-                        Button {
+                        DialogButton {
                             objectName: "connectBunkerButton"
                             text: qsTr("Connect")
-                            flat: true
-                            focusPolicy: Qt.NoFocus
                             enabled: bunkerField.text !== ""
-                            Material.roundedScale: theme.radius
                             onClicked: dialog.connectBunker()
                         }
                     }
 
-                    Button {
+                    DialogButton {
                         objectName: "nostrConnectButton"
                         text: qsTr("Connect with a signer app")
-                        flat: true
-                        focusPolicy: Qt.NoFocus
                         visible: !backend.remoteSignerPaired && !backend.remoteConnecting
-                        Material.roundedScale: theme.radius
                         onClicked: backend.startNostrConnect()
                     }
 
@@ -396,33 +457,25 @@ Dialog {
                         RowLayout {
                             spacing: 8
 
-                            Button {
+                            DialogButton {
                                 objectName: "copyNostrConnectButton"
                                 text: qsTr("Copy link")
-                                flat: true
-                                focusPolicy: Qt.NoFocus
                                 visible: backend.nostrConnectUri !== ""
-                                Material.roundedScale: theme.radius
                                 onClicked: backend.copyNostrConnectUri()
                             }
-                            Button {
+                            DialogButton {
                                 objectName: "cancelRemoteConnectButton"
                                 text: qsTr("Stop connecting")
-                                flat: true
-                                focusPolicy: Qt.NoFocus
-                                Material.roundedScale: theme.radius
                                 onClicked: backend.cancelRemoteConnect()
                             }
                         }
                     }
 
-                    Button {
+                    DialogButton {
                         objectName: "disconnectSignerButton"
+                        startsRemoval: true
                         text: qsTr("Disconnect signer")
-                        flat: true
-                        focusPolicy: Qt.NoFocus
                         visible: backend.remoteSignerPaired
-                        Material.roundedScale: theme.radius
                         onClicked: backend.disconnectSigner()
                     }
 
@@ -470,7 +523,33 @@ Dialog {
                         Layout.fillWidth: true
                         text: qsTr("Also publish my read articles (public)")
                         checked: backend.publishReads
-                        focusPolicy: Qt.NoFocus
+                        focusPolicy: Qt.TabFocus
+                        // A button's hand-off never lands here, where the
+                        // next fresh key would toggle publishing.
+                        property bool skipsHandOff: true
+                        // Once for a held key, as each toggle publishes or
+                        // stops publishing, and only with no Ctrl, Shift or
+                        // Alt: Return and Enter toggle here, and are kept from
+                        // the box with or without a modifier. Space's repeats,
+                        // and a modified Space, are kept from the box, which
+                        // toggles on each release; a release that ends a plain
+                        // press still lets it go. Select, which a platform may
+                        // have press the box too, is kept from it.
+                        Keys.onPressed: event => {
+                            if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter) {
+                                event.accepted = true
+                                if (dialog.plain(event) && !event.isAutoRepeat) {
+                                    toggle()
+                                    toggled()
+                                }
+                            } else {
+                                event.accepted = event.key === Qt.Key_Select
+                                                 || (event.key === Qt.Key_Space && (event.isAutoRepeat || !dialog.plain(event)))
+                            }
+                        }
+                        Keys.onReleased: event => event.accepted = event.key === Qt.Key_Return || event.key === Qt.Key_Enter
+                                                   || event.key === Qt.Key_Select
+                                                   || (event.key === Qt.Key_Space && (event.isAutoRepeat || (!dialog.plain(event) && !pressed)))
                         onToggled: {
                             backend.setPublishReads(checked)
                             // Toggling broke the binding; the box shows what is stored.
@@ -507,14 +586,13 @@ Dialog {
                             elide: Text.ElideRight
                             opacity: 0.7
                         }
-                        Button {
+                        DialogButton {
                             objectName: "publishNowButton"
                             text: qsTr("Publish now")
-                            flat: true
-                            focusPolicy: Qt.NoFocus
-                            enabled: !backend.publishing
-                            Material.roundedScale: theme.radius
-                            onClicked: backend.publishNow()
+                            // Kept on while publishing, dimmed, so it never
+                            // hands the keyboard on to "Stop syncing".
+                            opacity: backend.publishing ? 0.5 : 1
+                            onClicked: if (!backend.publishing) backend.publishNow()
                         }
                     }
 
@@ -532,15 +610,23 @@ Dialog {
 
             // Asked in place of the form, as there is no confirm dialog to
             // borrow. Removing the key is the default, focused first; Tab moves
-            // between the answers and Enter takes the focused one.
+            // between the answers and Enter takes the focused one. Here only
+            // a fresh Return or Enter with no modifier removes the key: a
+            // repeat is the held key that asked, and a modified one is what
+            // a focused answer leaves alone.
             ColumnLayout {
                 id: confirmation
                 objectName: "stopSyncConfirmation"
                 Layout.fillWidth: true
                 visible: dialog.confirmingStop
                 spacing: 12
-                Keys.onReturnPressed: dialog.stopSyncing(true)
-                Keys.onEnterPressed: dialog.stopSyncing(true)
+                Keys.onReturnPressed: event => confirmation.removeOnKey(event)
+                Keys.onEnterPressed: event => confirmation.removeOnKey(event)
+
+                function removeOnKey(event) {
+                    if (!event.isAutoRepeat && dialog.plain(event))
+                        dialog.stopSyncing(true)
+                }
 
                 Label {
                     Layout.fillWidth: true
@@ -555,27 +641,20 @@ Dialog {
                     Layout.alignment: Qt.AlignRight
                     spacing: 8
 
-                    Button {
+                    DialogButton {
                         objectName: "keepKeyButton"
                         text: qsTr("Keep key")
-                        flat: true
-                        Material.roundedScale: theme.radius
-                        Keys.onReturnPressed: clicked()
-                        Keys.onEnterPressed: clicked()
                         onClicked: dialog.stopSyncing(false)
                     }
-                    Button {
+                    DialogButton {
                         id: removeKeyButton
                         objectName: "removeKeyButton"
+                        startsRemoval: true
                         text: qsTr("Remove key")
                         // Flat, as Material's raised fill is drawn through the
-                        // elevation layer the software scene graph leaves out;
-                        // flat and highlighted, it takes the accent color.
-                        flat: true
+                        // elevation layer the software scene graph leaves out,
+                        // and highlighted, it takes the accent color.
                         highlighted: true
-                        Material.roundedScale: theme.radius
-                        Keys.onReturnPressed: clicked()
-                        Keys.onEnterPressed: clicked()
                         onClicked: dialog.stopSyncing(true)
                     }
                 }
@@ -601,24 +680,17 @@ Dialog {
                     Layout.alignment: Qt.AlignRight
                     spacing: 8
 
-                    Button {
+                    DialogButton {
                         id: keepViewsButton
                         objectName: "keepViewsButton"
                         text: qsTr("Keep them")
-                        flat: true
                         highlighted: true
-                        Material.roundedScale: theme.radius
-                        Keys.onReturnPressed: clicked()
-                        Keys.onEnterPressed: clicked()
-                        onClicked: dialog.confirmingDrop = false
+                        onClicked: dialog.keepViews()
                     }
-                    Button {
+                    DialogButton {
                         objectName: "dropViewsButton"
+                        startsRemoval: true
                         text: qsTr("Remove them")
-                        flat: true
-                        Material.roundedScale: theme.radius
-                        Keys.onReturnPressed: clicked()
-                        Keys.onEnterPressed: clicked()
                         onClicked: dialog.syncWith(true)
                     }
                 }
@@ -628,29 +700,21 @@ Dialog {
 
     footer: DialogButtonBox {
         background: null
-        Button {
+        DialogButton {
             objectName: "stopSyncButton"
+            startsRemoval: true
             text: qsTr("Stop syncing")
-            flat: true
-            focusPolicy: Qt.NoFocus
             visible: backend.syncNpub !== "" && !dialog.asking
-            Material.roundedScale: theme.radius
             onClicked: dialog.askToStop()
         }
-        Button {
+        DialogButton {
             text: qsTr("Cancel")
-            flat: true
-            focusPolicy: Qt.NoFocus
-            Material.roundedScale: theme.radius
             onClicked: dialog.close()
         }
-        Button {
+        DialogButton {
             text: qsTr("Sync")
-            flat: true
-            focusPolicy: Qt.NoFocus
             visible: !dialog.asking
             enabled: field.text.trim() !== "" && !backend.syncing
-            Material.roundedScale: theme.radius
             onClicked: dialog.submit()
         }
     }

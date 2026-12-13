@@ -414,22 +414,16 @@ Dialog {
 
     footer: DialogButtonBox {
         background: null
-        Button {
+        DialogButton {
             objectName: "viewCancel"
             text: qsTr("Cancel")
             enabled: !dialog.saving
-            flat: true
-            focusPolicy: Qt.NoFocus
-            Material.roundedScale: theme.radius
             onClicked: dialog.close()
         }
-        Button {
+        DialogButton {
             objectName: "viewSave"
             text: dialog.viewId === "" ? qsTr("Create") : qsTr("Save")
             enabled: !dialog.saving
-            flat: true
-            focusPolicy: Qt.NoFocus
-            Material.roundedScale: theme.radius
             onClicked: dialog.submit()
         }
     }
