@@ -23,7 +23,8 @@ struct NostrQuery {
     int limit = 50;
     // Unix seconds; 0 asks for everything.
     qint64 since = 0;
-    // Relays to ask besides the pool's own, such as an nprofile's hints.
+    // Relays to ask besides the pool's own, such as an nprofile's hints:
+    // only the public ones, and no onion service.
     QStringList extraRelays;
     // Asks only the public ones among extraRelays, not the pool's own, as
     // a follow-up to relays the query before it did not know of.
@@ -170,7 +171,11 @@ public:
     // wss:// with a host and no credentials, or ws:// to a loopback host.
     static bool isUsableRelay(const QUrl &url);
     // wss:// to a host that is not this machine or the local network: what
-    // a relay hint from someone else's nprofile may name.
+    // a relay hint from someone else's nprofile may name. A .onion, .i2p or
+    // .exit name, which only a proxy resolves, is refused, as the app has no
+    // such proxy and the name would leak to DNS. Those names are refused
+    // even where the system routes through Tor, as the app has no Tor proxy
+    // of its own.
     static bool isPublicRelay(const QUrl &url);
     // `relay` as the pool tells relays apart: "wss://host/" and "wss://host"
     // are the same endpoint, and so are an explicit :443 on wss:// and a
@@ -180,7 +185,8 @@ public:
     // once.
     static QString relayKey(const QString &relay);
     // An onion service, which cannot be reached without Tor and whose name
-    // would leak to DNS, so a relay someone else named is never one.
+    // would leak to DNS, so a relay someone else named is never one
+    // (isPublicRelay()).
     static bool isOnion(const QUrl &url);
 #ifdef READSTR_TESTS
     // Only in the test build: relays isPublicRelay() takes as public, as

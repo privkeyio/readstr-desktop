@@ -49,6 +49,18 @@ QString replaceableKey(const NostrEvent &event) {
         return QStringLiteral("%1:%2:%3").arg(kind).arg(event.pubkey, event.tag(QStringLiteral("d")));
     return {};
 }
+
+// The host in lower case, less a trailing dot, which names the same host.
+QString bareHost(const QUrl &url) {
+    QString host = url.host().toLower();
+    if (host.endsWith('.'))
+        host.chop(1);
+    return host;
+}
+
+bool isInDomain(const QString &host, QLatin1String domain) {
+    return host == domain || (host.endsWith(domain) && host.at(host.size() - domain.size() - 1) == '.');
+}
 }
 
 struct RelayPool::Batch {
@@ -409,8 +421,10 @@ bool RelayPool::isPublicRelay(const QUrl &url) {
     if (publicRelaysForTests.contains(url.toString(QUrl::FullyEncoded)))
         return true;
 #endif
+    const QString host = bareHost(url);
     return url.isValid() && url.scheme().toLower() == QLatin1String("wss") && url.userInfo().isEmpty()
-        && !url.host().isEmpty() && !Fetcher::isLocalHost(url.host());
+        && !host.isEmpty() && !Fetcher::isLocalHost(host) && !isOnion(url)
+        && !isInDomain(host, QLatin1String("i2p")) && !isInDomain(host, QLatin1String("exit"));
 }
 
 QUrl RelayPool::relayUrl(const QString &relay) {
@@ -433,10 +447,7 @@ QString RelayPool::relayKey(const QString &relay) {
 }
 
 bool RelayPool::isOnion(const QUrl &url) {
-    QString host = url.host().toLower();
-    if (host.endsWith('.'))
-        host.chop(1);
-    return host == QLatin1String("onion") || host.endsWith(QLatin1String(".onion"));
+    return isInDomain(bareHost(url), QLatin1String("onion"));
 }
 
 void RelayPool::queryEachHeld(const QList<NostrQuery> &queries,
@@ -821,13 +832,12 @@ private:
 void RelayPool::publish(const NostrEvent &event, const QStringList &extraRelays,
                         std::function<void(const PublishResult &)> done, std::function<bool()> stillWanted) {
     // As a query picks them: the configured relays, then the public ones
-    // an nprofile named, each once, less onion services among those, which
-    // cannot be reached without Tor and whose names would leak to DNS.
+    // an nprofile named, each once.
     QStringList chosen;
     const auto add = [&](const QString &candidate, bool trusted) {
         const QUrl url = relayUrl(candidate);
         const QString key = url.toString(QUrl::FullyEncoded);
-        if ((trusted ? isUsableRelay(url) : isPublicRelay(url) && !isOnion(url)) && !chosen.contains(key)
+        if ((trusted ? isUsableRelay(url) : isPublicRelay(url)) && !chosen.contains(key)
             && chosen.size() < m_limits.maxRelays)
             chosen << key;
     };
