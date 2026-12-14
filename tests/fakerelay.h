@@ -7,11 +7,13 @@
 #include <QList>
 #include <QPointer>
 #include <QSet>
+#include <QSslConfiguration>
 #include <QTimer>
 #include <QWebSocket>
 #include <QWebSocketServer>
 #include <algorithm>
 #include <functional>
+#include <optional>
 
 // A Nostr relay on 127.0.0.1 for tests. Every REQ gets the same stored
 // events (whatever the filter says, as a careless relay would), then EOSE,
@@ -20,12 +22,17 @@
 // refuse it or to say nothing.
 class FakeRelay : public QWebSocketServer {
 public:
-    FakeRelay() : QWebSocketServer(QStringLiteral("fake-relay"), QWebSocketServer::NonSecureMode) {
+    // Over TLS (wss://) with `tls`, its certificate and key, when given.
+    explicit FakeRelay(const std::optional<QSslConfiguration> &tls = std::nullopt)
+        : QWebSocketServer(QStringLiteral("fake-relay"), tls ? SecureMode : NonSecureMode) {
+        if (tls)
+            setSslConfiguration(*tls);
         listen(QHostAddress::LocalHost);
         connect(this, &QWebSocketServer::newConnection, this, [this] {
             while (QWebSocket *socket = nextPendingConnection()) {
                 socket->setParent(this);
                 ++connections;
+                hosts << QString::fromLatin1(socket->request().rawHeader("Host"));
                 connect(socket, &QWebSocket::textMessageReceived, socket,
                         [this, socket](const QString &text) { received(socket, text); });
             }
@@ -55,6 +62,8 @@ public:
     QList<QJsonArray> requests;
     QStringList closed;
     int connections = 0;
+    // The Host header of each connection's handshake.
+    QStringList hosts;
     // The events sent with EVENT, as they came.
     QList<QJsonObject> published;
     // OK false with this message instead of true.

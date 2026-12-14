@@ -16,11 +16,18 @@
 #include "nostrevent.h"
 
 // Who chose a relay hint. Someone else's may not use a home network name
-// (Fetcher::isHomeNetworkName), which would point into the user's network.
-// Only the name is checked, not what it resolves to, so a public name with
-// a local address still gets through. The user's own hint may use one: the
-// Sync with Nostr nprofile, the account's relay list, which the user's key
-// signed, and a pasted bunker:// URI, as a user may run a relay at home.
+// (Fetcher::isHomeNetworkName), which would point into the user's network,
+// nor a public name that resolves there: the pool looks it up before opening
+// it and refuses it unless every address is public, then connects to a
+// checked address (RelayPool::isPublicRelay()), unless the hint is one of the
+// pool's own relays, which opens as those do. That lookup uses the local
+// resolver even when a proxy is set, as Fetcher::Limits::publicHostsOnly
+// does: the address is checked before the proxy is asked for it, since
+// leaving the name to a proxy on this machine or the local network would let
+// it reach the LAN. The user's own hint may use one and is not looked up
+// first: the Sync with Nostr nprofile, the account's relay list, which the
+// user's key signed, and a pasted bunker:// URI, as a user may run a relay
+// at home.
 enum class HintSource { Others, Own };
 
 // One author's events of some kinds, as a NIP-01 filter.
@@ -187,7 +194,15 @@ public:
     // such proxy and the name would leak to DNS. Those names are refused
     // even where the system routes through Tor, as the app has no Tor proxy
     // of its own. A home network name (.lan, .home, home.arpa) is refused
-    // too, unless `source` is Own (HintSource).
+    // too, unless `source` is Own (HintSource). This judges the name alone;
+    // when a query or publish opens a relay that passed it with `source`
+    // Others and is not one of the pool's own relays, the name is looked up
+    // first, as Fetcher::Limits::publicHostsOnly does, and the relay is
+    // refused, failing as one that cannot be reached, unless every address
+    // is public. The socket then
+    // goes to a checked address, with the name in the Host header and, over
+    // wss://, as the name TLS sends and verifies the certificate against, so
+    // a second answer to the name cannot move it into the local network.
     static bool isPublicRelay(const QUrl &url, HintSource source = HintSource::Others);
     // `relay` as the pool tells relays apart: "wss://host/" and "wss://host"
     // are the same endpoint, and so are an explicit :443 on wss:// and a
@@ -203,7 +218,9 @@ public:
 #ifdef READSTR_TESTS
     // Only in the test build: relays isPublicRelay() takes as public, as
     // they are written, so a FakeRelay on loopback can stand in for a relay
-    // someone else named.
+    // someone else named. One whose host is a literal address passes the
+    // address check when opened too; a name is still looked up, with the
+    // test resolver (Fetcher::setResolverForTests).
     static inline QStringList publicRelaysForTests;
 #endif
 

@@ -23392,6 +23392,440 @@ private slots:
         }
     }
 
+    // A relay hint someone else named is looked up before it is opened, and
+    // refused unless every address it resolves to is public, so a public
+    // name cannot point a socket into the user's network. The socket then
+    // goes to the checked address, the name in its Host header, trying the
+    // next address only when one cannot be connected to.
+    void relayPoolChecksWhereAHintOfOthersResolves()
+    {
+        FakeRelay relay;
+        relay.events = {signedEvent(30023, "body", {{"d", "a"}}, 1700000000)};
+        const QString author = relay.events.first().toObject().value("pubkey").toString();
+        const QString port = QString::number(relay.serverPort());
+        const QString loopback = "ws://loopback.example:" + port, mixed = "ws://mixed.example:" + port,
+                      pinned = "ws://pinned.example:" + port, failover = "ws://failover.example:" + port;
+        RelayPool::publicRelaysForTests = {loopback, mixed, pinned, failover};
+        const auto unhook = qScopeGuard([] { RelayPool::publicRelaysForTests.clear(); });
+        RelayPool::Limits limits;
+        limits.connectTimeoutMs = 3000;
+        limits.subscriptionTimeoutMs = 3000;
+        FakeRelay own;
+        RelayPool pool;
+        pool.setLimits(limits);
+        pool.setRelays({own.url()});
+        // Asks only the hint, so its result is the hint's alone.
+        const auto ask = [&](const QString &hint) {
+            NostrQuery query;
+            query.author = author;
+            query.kinds = {30023};
+            query.extraRelays = {hint};
+            query.extraRelaysOnly = true;
+            return pool.query(query);
+        };
+
+        {
+            // Loopback, not taken for public here.
+            FakeResolver resolver([](const QString &) { return QList<QHostAddress>{QHostAddress::LocalHost}; });
+            const NostrResult result = ask(loopback);
+            QCOMPARE(resolver.asked, QStringList{"loopback.example"});
+            QCOMPARE(result.relays, 1);
+            QCOMPARE(result.answered, 0);
+            QCOMPARE(result.unreachable, 1);
+            QVERIFY2(result.error.contains("resolves to this machine or the local network"), qPrintable(result.error));
+            QCOMPARE(relay.connections, 0);
+        }
+
+        // From here 127.0.0.1 and 127.0.0.2 stand in for public addresses.
+        FakeResolver resolver(
+            [](const QString &host) -> QList<QHostAddress> {
+                if (host == "mixed.example")
+                    return {QHostAddress::LocalHost, QHostAddress("192.168.1.1")};
+                if (host == "pinned.example")
+                    return {QHostAddress::LocalHost};
+                // Nothing listens on 127.0.0.2, so the first is refused.
+                if (host == "failover.example")
+                    return {QHostAddress("127.0.0.2"), QHostAddress::LocalHost};
+                return {};
+            },
+            {QHostAddress::LocalHost, QHostAddress("127.0.0.2")});
+
+        // One private address among public ones is enough to refuse it,
+        // though the public one would have reached the relay.
+        NostrResult result = ask(mixed);
+        QCOMPARE(result.answered, 0);
+        QCOMPARE(result.unreachable, 1);
+        QVERIFY2(result.error.contains("resolves to this machine or the local network"), qPrintable(result.error));
+        QCOMPARE(relay.connections, 0);
+
+        result = ask(pinned);
+        QVERIFY2(result.ok(), qPrintable(result.error));
+        QCOMPARE(result.answered, 1);
+        QCOMPARE(result.events.size(), 1);
+        QCOMPARE(relay.connections, 1);
+        QCOMPARE(relay.hosts, QStringList{"pinned.example:" + port});
+
+        result = ask(failover);
+        QVERIFY2(result.ok(), qPrintable(result.error));
+        QCOMPARE(relay.connections, 2);
+        QCOMPARE(relay.hosts.last(), "failover.example:" + port);
+
+        // A publish checks the same way.
+        const NostrEvent event = *NostrEvent::fromJson(relay.events.first());
+        for (const QString &hint : {mixed, pinned}) {
+            std::optional<PublishResult> published;
+            pool.publish(event, {hint}, [&](const PublishResult &done) { published = done; });
+            QTRY_VERIFY_WITH_TIMEOUT(published.has_value(), 10000);
+            QCOMPARE(published->relays.size(), 2);
+            QVERIFY(published->relays.at(0).accepted);
+            QCOMPARE(published->relays.at(1).accepted, hint == pinned);
+            if (hint == mixed)
+                QVERIFY2(published->relays.at(1).message.contains("resolves to this machine or the local network"),
+                         qPrintable(published->relays.at(1).message));
+        }
+        QCOMPARE(relay.published.size(), 1);
+        QCOMPARE(relay.hosts.last(), "pinned.example:" + port);
+        QCOMPARE(resolver.asked.count("mixed.example"), 2);
+    }
+
+    // A pinned hint goes through the proxy Qt would pick for its name, not
+    // for the address, so the user's rules for the name still hold. The
+    // user's own relays are not looked up first: one may be on the home
+    // network, and is asked by its name, as before.
+    void relayPoolPinsAHintOfOthersThroughTheNamesProxy()
+    {
+        SocketHosts seen;
+        QVERIFY(seen.listening());
+        FakeResolver resolver(
+            [](const QString &host) -> QList<QHostAddress> {
+                if (host == "relay.lan")
+                    return {QHostAddress("192.168.1.1")};
+                return {QHostAddress::LocalHost};
+            },
+            {QHostAddress::LocalHost});
+        FakeRelay relay;
+        relay.events = {signedEvent(30023, "body", {{"d", "a"}}, 1700000000)};
+        const QString pinned = QString("ws://pinned.example:%1").arg(relay.serverPort());
+        RelayPool::publicRelaysForTests = {pinned};
+        const auto unhook = qScopeGuard([] { RelayPool::publicRelaysForTests.clear(); });
+        RelayPool::Limits limits;
+        limits.connectTimeoutMs = 3000;
+        limits.subscriptionTimeoutMs = 3000;
+        FakeRelay own;
+        RelayPool pool;
+        pool.setLimits(limits);
+        pool.setRelays({own.url()});
+        NostrQuery query;
+        query.author = relay.events.first().toObject().value("pubkey").toString();
+        query.kinds = {30023};
+        query.extraRelays = {pinned};
+        query.extraRelaysOnly = true;
+        NostrResult result = pool.query(query);
+        QCOMPARE(resolver.asked, QStringList{"pinned.example"});
+        // The proxy hangs up.
+        QCOMPARE(result.answered, 0);
+        QCOMPARE(relay.connections, 0);
+        QCOMPARE(seen.hosts, QStringList{"pinned.example"});
+
+        seen.hosts.clear();
+        resolver.asked.clear();
+        query.extraRelays = {"wss://relay.lan"};
+        query.hintSource = HintSource::Own;
+        result = pool.query(query);
+        QCOMPARE(result.relays, 1);
+        QVERIFY(resolver.asked.isEmpty());
+        QCOMPARE(seen.hosts, QStringList{"relay.lan"});
+
+        seen.hosts.clear();
+        const NostrEvent event = *NostrEvent::fromJson(relay.events.first());
+        std::optional<PublishResult> published;
+        pool.publish(event, {"wss://relay.lan"}, [&](const PublishResult &done) { published = done; }, {},
+                     HintSource::Own);
+        QTRY_VERIFY_WITH_TIMEOUT(published.has_value(), 10000);
+        QCOMPARE(published->relays.size(), 2);
+        QVERIFY(published->relays.at(0).accepted);
+        QVERIFY(resolver.asked.isEmpty());
+        QCOMPARE(seen.hosts, QStringList{"relay.lan"});
+    }
+
+    // Over wss://, a pinned hint sends its name for TLS to verify the
+    // certificate against, and in one Host header. A certificate for another
+    // name fails the relay rather than moving on to its next address: a TLS
+    // failure does not mean the address could not be reached.
+    void relayPoolVerifiesAPinnedWssHintAgainstItsName()
+    {
+        QSslConfiguration tls = QSslConfiguration::defaultConfiguration();
+        tls.setLocalCertificate(QSslCertificate(QByteArray(testCertificate)));
+        tls.setPrivateKey(QSslKey(QByteArray(testKey), QSsl::Ec));
+        tls.setPeerVerifyMode(QSslSocket::VerifyNone);
+        FakeRelay relay(tls);
+        QVERIFY(relay.isListening());
+        relay.events = {signedEvent(30023, "body", {{"d", "a"}}, 1700000000)};
+        const QString port = QString::number(relay.serverPort());
+        // other.example.invalid's second address, which must never be tried.
+        QTcpServer second;
+        QVERIFY(second.listen(QHostAddress("127.0.0.3"), relay.serverPort()));
+        int secondConnections = 0;
+        connect(&second, &QTcpServer::newConnection, &second, [&] {
+            while (QTcpSocket *socket = second.nextPendingConnection()) {
+                ++secondConnections;
+                socket->abort();
+                socket->deleteLater();
+            }
+        });
+        // The self-signed test certificate is trusted only while this runs;
+        // the pool's sockets take the default configuration.
+        const QSslConfiguration original = QSslConfiguration::defaultConfiguration();
+        const auto restore = qScopeGuard([&original] { QSslConfiguration::setDefaultConfiguration(original); });
+        QSslConfiguration trusting = original;
+        trusting.addCaCertificate(QSslCertificate(QByteArray(testCertificate)));
+        QSslConfiguration::setDefaultConfiguration(trusting);
+        // Answers the handshake as plain HTTPS, keeping every Host line sent.
+        FakeTlsServer headers;
+        QVERIFY(headers.isListening());
+
+        const QString named = "wss://images.example.invalid:" + port, other = "wss://other.example.invalid:" + port,
+                      raw = QString("wss://images.example.invalid:%1").arg(headers.serverPort());
+        RelayPool::publicRelaysForTests = {named, other, raw};
+        const auto unhook = qScopeGuard([] { RelayPool::publicRelaysForTests.clear(); });
+        FakeResolver resolver(
+            [](const QString &host) -> QList<QHostAddress> {
+                if (host == "images.example.invalid")
+                    return {QHostAddress::LocalHost};
+                if (host == "other.example.invalid")
+                    return {QHostAddress::LocalHost, QHostAddress("127.0.0.3")};
+                return {};
+            },
+            {QHostAddress::LocalHost, QHostAddress("127.0.0.3")});
+        RelayPool::Limits limits;
+        limits.connectTimeoutMs = 3000;
+        limits.subscriptionTimeoutMs = 3000;
+        FakeRelay own;
+        RelayPool pool;
+        pool.setLimits(limits);
+        pool.setRelays({own.url()});
+        const auto ask = [&](const QString &hint) {
+            NostrQuery query;
+            query.author = relay.events.first().toObject().value("pubkey").toString();
+            query.kinds = {30023};
+            query.extraRelays = {hint};
+            query.extraRelaysOnly = true;
+            return pool.query(query);
+        };
+
+        NostrResult result = ask(named);
+        QVERIFY2(result.ok(), qPrintable(result.error));
+        QCOMPARE(result.events.size(), 1);
+        QCOMPARE(relay.connections, 1);
+        QCOMPARE(relay.hosts, QStringList{"images.example.invalid:" + port});
+
+        result = ask(other);
+        QCOMPARE(result.answered, 0);
+        QCOMPARE(result.unreachable, 1);
+        QVERIFY2(!result.error.contains("timed out"), qPrintable(result.error));
+        QCOMPARE(relay.connections, 1);
+        QCOMPARE(secondConnections, 0);
+
+        std::optional<PublishResult> published;
+        pool.publish(*NostrEvent::fromJson(relay.events.first()), {other},
+                     [&](const PublishResult &done) { published = done; });
+        QTRY_VERIFY_WITH_TIMEOUT(published.has_value(), 10000);
+        QCOMPARE(published->relays.size(), 2);
+        QVERIFY(!published->relays.at(1).accepted);
+        QCOMPARE(relay.connections, 1);
+        QCOMPARE(secondConnections, 0);
+
+        // TLS got through to the HTTP request, which carried the name once.
+        result = ask(raw);
+        QCOMPARE(result.answered, 0);
+        const QByteArray host = "images.example.invalid:" + QByteArray::number(headers.serverPort());
+        QCOMPARE(headers.hosts, QList<QByteArray>{host});
+        QCOMPARE(resolver.asked.count("other.example.invalid"), 2);
+    }
+
+    // In one batch, a hint someone else named and the same relay named by
+    // the user get a connection each: the first is checked and refused, as
+    // the name resolves to this machine, and the second is opened as named.
+    void relayPoolOpensOneRelayUnderEachQuerysRule()
+    {
+        FakeRelay relay;
+        relay.events = {signedEvent(30023, "body", {{"d", "a"}}, 1700000000)};
+        const QString hint = QString("ws://localhost:%1").arg(relay.serverPort());
+        RelayPool::publicRelaysForTests = {hint};
+        const auto unhook = qScopeGuard([] { RelayPool::publicRelaysForTests.clear(); });
+        FakeResolver resolver([](const QString &) { return QList<QHostAddress>{QHostAddress::LocalHost}; });
+        RelayPool::Limits limits;
+        limits.connectTimeoutMs = 3000;
+        limits.subscriptionTimeoutMs = 3000;
+        FakeRelay own;
+        RelayPool pool;
+        pool.setLimits(limits);
+        pool.setRelays({own.url()});
+        NostrQuery others;
+        others.author = relay.events.first().toObject().value("pubkey").toString();
+        others.kinds = {30023};
+        others.extraRelays = {hint};
+        others.extraRelaysOnly = true;
+        NostrQuery mine = others;
+        mine.hintSource = HintSource::Own;
+        QList<NostrResult> results(2);
+        pool.queryEach({others, mine}, [&](qsizetype index, const NostrResult &result) { results[index] = result; });
+        QCOMPARE(results.at(0).answered, 0);
+        QVERIFY2(results.at(0).error.contains("resolves to this machine or the local network"),
+                 qPrintable(results.at(0).error));
+        QVERIFY2(results.at(1).ok(), qPrintable(results.at(1).error));
+        QCOMPARE(results.at(1).events.size(), 1);
+        QCOMPARE(resolver.asked, QStringList{"localhost"});
+        QCOMPARE(relay.connections, 1);
+    }
+
+    // A hint someone else named that is one of the pool's own relays is
+    // opened as the pool's own, without a lookup.
+    void relayPoolDoesNotLookUpAHintThatIsItsOwnRelay()
+    {
+        FakeRelay relay;
+        relay.events = {signedEvent(30023, "body", {{"d", "a"}}, 1700000000)};
+        const QString mine = QString("ws://localhost:%1").arg(relay.serverPort());
+        RelayPool::publicRelaysForTests = {mine};
+        const auto unhook = qScopeGuard([] { RelayPool::publicRelaysForTests.clear(); });
+        FakeResolver resolver([](const QString &) { return QList<QHostAddress>{QHostAddress::LocalHost}; });
+        RelayPool::Limits limits;
+        limits.connectTimeoutMs = 3000;
+        limits.subscriptionTimeoutMs = 3000;
+        RelayPool pool;
+        pool.setLimits(limits);
+        pool.setRelays({mine});
+        NostrQuery query;
+        query.author = relay.events.first().toObject().value("pubkey").toString();
+        query.kinds = {30023};
+        query.extraRelays = {mine};
+        query.extraRelaysOnly = true;
+        const NostrResult result = pool.query(query);
+        QVERIFY2(result.ok(), qPrintable(result.error));
+        QCOMPARE(result.events.size(), 1);
+        QVERIFY(resolver.asked.isEmpty());
+        QCOMPARE(relay.connections, 1);
+    }
+
+    // A checked hint that drops is looked up again to reconnect, and one
+    // that now resolves to the local network is refused, once.
+    void relayPoolRefusesAReconnectThatNowResolvesLocally()
+    {
+        FakeRelay relay;
+        relay.dropBeforeEose = true;
+        const QString hint = QString("ws://rebind.example.invalid:%1").arg(relay.serverPort());
+        RelayPool::publicRelaysForTests = {hint};
+        const auto unhook = qScopeGuard([] { RelayPool::publicRelaysForTests.clear(); });
+        int lookups = 0;
+        FakeResolver resolver(
+            [&lookups](const QString &) -> QList<QHostAddress> {
+                if (lookups++ == 0)
+                    return {QHostAddress::LocalHost};
+                return {QHostAddress("192.168.1.1")};
+            },
+            {QHostAddress::LocalHost});
+        RelayPool::Limits limits;
+        limits.connectTimeoutMs = 3000;
+        limits.subscriptionTimeoutMs = 3000;
+        FakeRelay own;
+        RelayPool pool;
+        pool.setLimits(limits);
+        pool.setRelays({own.url()});
+        NostrQuery query;
+        query.author = QString(64, 'a');
+        query.kinds = {30023};
+        query.extraRelays = {hint};
+        query.extraRelaysOnly = true;
+        const NostrResult result = pool.query(query);
+        QCOMPARE(result.answered, 0);
+        QVERIFY2(result.error.contains("resolves to this machine or the local network"), qPrintable(result.error));
+        QCOMPARE(relay.connections, 1);
+        QTest::qWait(100);
+        QCOMPARE(resolver.asked.size(), 2);
+        QCOMPARE(relay.connections, 1);
+    }
+
+    // A checked hint whose lookup never answers ends at the connect
+    // timeout, and an answer after that opens nothing.
+    void relayPoolDropsALookupThatAnswersTooLate()
+    {
+        FakeRelay relay;
+        const QString hint = QString("ws://slow.example.invalid:%1").arg(relay.serverPort());
+        RelayPool::publicRelaysForTests = {hint};
+        QList<Fetcher::Answer> pending;
+        Fetcher::setResolverForTests([&pending](const QString &, const Fetcher::Answer &answer) { pending << answer; },
+                                     {QHostAddress::LocalHost});
+        const auto unhook = qScopeGuard([] {
+            RelayPool::publicRelaysForTests.clear();
+            Fetcher::setResolverForTests(noLookups);
+        });
+        RelayPool::Limits limits;
+        limits.connectTimeoutMs = 200;
+        limits.subscriptionTimeoutMs = 3000;
+        FakeRelay own;
+        RelayPool pool;
+        pool.setLimits(limits);
+        pool.setRelays({own.url()});
+        NostrQuery query;
+        query.author = QString(64, 'a');
+        query.kinds = {30023};
+        query.extraRelays = {hint};
+        query.extraRelaysOnly = true;
+        // Held, so the timed-out connection, and its guard against a stale
+        // lookup answer, are still alive when the late answer comes.
+        std::optional<NostrResult> result;
+        RelayPool::Release release;
+        pool.queryEachHeld({query}, [&](qsizetype, const NostrResult &got, const RelayPool::Release &held) {
+            result = got;
+            release = held;
+        });
+        QTRY_VERIFY(result.has_value());
+        QVERIFY2(result->error.contains("timed out connecting"), qPrintable(result->error));
+        QCOMPARE(pending.size(), 1);
+        for (const Fetcher::Answer &answer : std::as_const(pending))
+            answer({QHostAddress::LocalHost}, {});
+        QTest::qWait(100);
+        QCOMPARE(relay.connections, 0);
+        release();
+    }
+
+    // The pool may go while a checked hint is still being looked up, for a
+    // query and for a publish; the answer then opens nothing.
+    void relayPoolGoesWhileAHintIsLookedUp()
+    {
+        FakeRelay relay;
+        const QString hint = QString("ws://late.example.invalid:%1").arg(relay.serverPort());
+        RelayPool::publicRelaysForTests = {hint};
+        QList<Fetcher::Answer> pending;
+        Fetcher::setResolverForTests([&pending](const QString &, const Fetcher::Answer &answer) { pending << answer; },
+                                     {QHostAddress::LocalHost});
+        const auto unhook = qScopeGuard([] {
+            RelayPool::publicRelaysForTests.clear();
+            Fetcher::setResolverForTests(noLookups);
+        });
+        FakeRelay own;
+        auto *pool = new RelayPool;
+        pool->setRelays({own.url()});
+        NostrQuery query;
+        query.author = QString(64, 'a');
+        query.kinds = {30023};
+        query.extraRelays = {hint};
+        query.extraRelaysOnly = true;
+        int delivered = 0;
+        pool->queryEachHeld({query}, [&delivered](qsizetype, const NostrResult &, const RelayPool::Release &) {
+            ++delivered;
+        });
+        const NostrEvent event = *NostrEvent::fromJson(signedEvent(1, "note", {}, 1700000000));
+        pool->publish(event, {hint}, [](const PublishResult &) {});
+        QCOMPARE(pending.size(), 2);
+        delete pool;
+        for (const Fetcher::Answer &answer : std::as_const(pending))
+            answer({QHostAddress::LocalHost}, {});
+        QTest::qWait(100);
+        QCOMPARE(delivered, 0);
+        QCOMPARE(relay.connections, 0);
+    }
+
     void fetcherTellsLocalAddressesFromPublicOnes()
     {
         // The unspecified address, IPv6 addresses that carry a local IPv4
