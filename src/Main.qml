@@ -67,6 +67,7 @@ ApplicationWindow {
         { keys: "Ctrl+Shift+E", action: qsTr("Export OPML") },
         { keys: "Ctrl+C", action: qsTr("Copy the selected text") },
         { keys: "Delete", action: qsTr("Unsubscribe from the selected feed, or delete the selected view, category, or tag") },
+        { keys: "F10, Menu", action: qsTr("Open the menu") },
         { keys: "?", action: qsTr("Show or hide the shortcuts") },
         { keys: "Ctrl+F", action: qsTr("Search the articles") },
         { keys: "Esc", action: qsTr("Close the shortcuts, or clear the search") },
@@ -145,6 +146,8 @@ ApplicationWindow {
     Shortcut { sequence: "V"; context: Qt.ApplicationShortcut; enabled: win.keysFree; onActivated: { win.activePane = "sources"; backend.stepView(1) } }
     Shortcut { sequence: "Shift+V"; context: Qt.ApplicationShortcut; enabled: win.keysFree; onActivated: { win.activePane = "sources"; backend.stepView(-1) } }
     Shortcut { sequence: "Ctrl+Shift+N"; context: Qt.ApplicationShortcut; enabled: win.keysFree; onActivated: viewDialog.create() }
+    // The ⋮ button takes no focus, so this is how the keyboard reaches its menu.
+    Shortcut { sequences: ["F10", "Menu"]; context: Qt.ApplicationShortcut; enabled: win.keysFree && !win.editingText; onActivated: sourcePane.openAppMenu() }
     Shortcut { sequence: "F2"; context: Qt.ApplicationShortcut; enabled: win.keysFree && (backend.selectedViewId !== "" || backend.selectedCategory !== "" || backend.selectedTag !== ""); onActivated: win.renameSelected() }
     // Off in a text field, as for undo, which may take them itself.
     Shortcut { sequence: "Alt+Up"; context: Qt.ApplicationShortcut; enabled: win.keysFree && !win.editingText && backend.selectedViewId !== ""; onActivated: backend.moveView(backend.selectedViewId, -1) }

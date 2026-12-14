@@ -4570,6 +4570,329 @@ private slots:
         QCOMPARE(backend.articles()->count(), 5);
     }
 
+    // The ⋮ button takes no focus, so F10 and the Menu key open its menu,
+    // under the button, with the keyboard in it but nothing highlighted:
+    // Return alone picks nothing, the arrows reach Sync with Nostr, and
+    // Return or Enter opens the Sync dialog.
+    void windowMenuKeyOpensSync_data()
+    {
+        QTest::addColumn<int>("key");
+        QTest::addColumn<int>("enter");
+        QTest::newRow("F10") << int(Qt::Key_F10) << int(Qt::Key_Return);
+        QTest::newRow("Menu") << int(Qt::Key_Menu) << int(Qt::Key_Enter);
+    }
+
+    void windowMenuKeyOpensSync()
+    {
+        QFETCH(int, key);
+        QFETCH(int, enter);
+        QTemporaryDir dir;
+        const EnvironmentGuard guard({"READSTR_HOME"});
+        qputenv("READSTR_HOME", dir.path().toUtf8());
+        seedLibrary();
+        write(dir.path() + "/language", "en");
+        QTest::failOnWarning(QRegularExpression("Binding loop|qrc:/"));
+        LoadedWindow loaded(dir.path() + "/language");
+        QVERIFY(loaded.window);
+        QVERIFY(QTest::qWaitForWindowExposed(loaded.window));
+        QObject *menu = loaded.window->findChild<QObject *>("appMenu");
+        QObject *sync = loaded.window->findChild<QObject *>("syncDialog");
+        auto *more = loaded.window->findChild<QQuickItem *>("moreButton");
+        QVERIFY(menu && sync && more);
+        QVERIFY(loaded.window->property("keysFree").toBool());
+
+        Backend &backend = *loaded.backend;
+        Store store;
+        QVERIFY(store.open());
+        const auto before = readStates(store);
+
+        QTest::keyClick(loaded.window, Qt::Key(key));
+        QTRY_VERIFY(menu->property("opened").toBool());
+        QVERIFY(menu->property("activeFocus").toBool());
+        QCOMPARE(menu->property("currentIndex").toInt(), -1);
+        QQuickItem *first = nullptr;
+        QVERIFY(QMetaObject::invokeMethod(menu, "itemAt", Q_RETURN_ARG(QQuickItem *, first), Q_ARG(int, 0)));
+        QVERIFY(first && !first->property("highlighted").toBool());
+        // Under the button, from its left edge.
+        QQuickItem *background = menu->property("background").value<QQuickItem *>();
+        QVERIFY(background);
+        const QPointF corner = background->mapToScene(QPointF(0, 0));
+        const QPointF below = more->mapToScene(QPointF(0, more->height()));
+        QVERIFY2(qAbs(corner.x() - below.x()) <= 2 && qAbs(corner.y() - below.y()) <= 2,
+                 qPrintable(QString("%1,%2 %3,%4").arg(corner.x()).arg(corner.y()).arg(below.x()).arg(below.y())));
+
+        // A second press leaves it as it is.
+        QTest::keyClick(loaded.window, Qt::Key(key));
+        QVERIFY(menu->property("opened").toBool());
+        QCOMPARE(menu->property("currentIndex").toInt(), -1);
+
+        // Return with nothing highlighted takes no item, and the menu stays
+        // open with the keyboard.
+        QTest::keyClick(loaded.window, Qt::Key(enter));
+        QTest::qWait(100);
+        QVERIFY(menu->property("opened").toBool());
+        QVERIFY(menu->property("activeFocus").toBool());
+        QCOMPARE(menu->property("currentIndex").toInt(), -1);
+        QVERIFY(!sync->property("visible").toBool());
+        QVERIFY(!backend.canUndo());
+        QCOMPARE(readStates(store), before);
+
+        // The first Down highlights the first item; a menu opened again
+        // starts with nothing highlighted.
+        QTest::keyClick(loaded.window, Qt::Key_Down);
+        QCOMPARE(menu->property("currentIndex").toInt(), 0);
+        QTest::keyClick(loaded.window, Qt::Key_Down);
+        QCOMPARE(menu->property("currentIndex").toInt(), 1);
+        QTest::keyClick(loaded.window, Qt::Key_Escape);
+        QTRY_VERIFY(!menu->property("visible").toBool());
+        QTest::keyClick(loaded.window, Qt::Key(key));
+        QTRY_VERIFY(menu->property("opened").toBool());
+        QCOMPARE(menu->property("currentIndex").toInt(), -1);
+
+        int syncIndex = -1;
+        const int count = menu->property("count").toInt();
+        for (int i = 0; i < count && syncIndex < 0; ++i) {
+            QQuickItem *item = nullptr;
+            QVERIFY(QMetaObject::invokeMethod(menu, "itemAt", Q_RETURN_ARG(QQuickItem *, item), Q_ARG(int, i)));
+            if (item && item->property("text").toString() == "Sync with Nostr…")
+                syncIndex = i;
+        }
+        QVERIFY(syncIndex > 0);
+        for (int presses = 0; presses < count && menu->property("currentIndex").toInt() != syncIndex; ++presses)
+            QTest::keyClick(loaded.window, Qt::Key_Down);
+        QCOMPARE(menu->property("currentIndex").toInt(), syncIndex);
+        QVERIFY(!sync->property("visible").toBool());
+        QTest::keyClick(loaded.window, Qt::Key(enter));
+        QTRY_VERIFY(sync->property("opened").toBool());
+        QTRY_VERIFY(!menu->property("visible").toBool());
+        QVERIFY(!loaded.window->property("keysFree").toBool());
+        // The dialog keeps the keyboard.
+        QVERIFY(sync->property("activeFocus").toBool());
+    }
+
+    // Esc closes the menu and gives the keyboard back to the list that had
+    // it, so the single keys work again; so does an item that opens nothing.
+    void windowMenuKeyEscapeReturnsFocus()
+    {
+        QTemporaryDir dir;
+        const EnvironmentGuard guard({"READSTR_HOME"});
+        qputenv("READSTR_HOME", dir.path().toUtf8());
+        seedLibrary();
+        write(dir.path() + "/language", "en");
+        QTest::failOnWarning(QRegularExpression("Binding loop|qrc:/"));
+        LoadedWindow loaded(dir.path() + "/language");
+        QVERIFY(loaded.window);
+        QVERIFY(QTest::qWaitForWindowExposed(loaded.window));
+        Backend &backend = *loaded.backend;
+        QObject *menu = loaded.window->findChild<QObject *>("appMenu");
+        auto *field = loaded.window->findChild<QQuickItem *>("searchField");
+        QVERIFY(menu && field);
+        // Enter in the search hands the keyboard to the article list.
+        QTest::keyClick(loaded.window, Qt::Key_F, Qt::ControlModifier);
+        QTRY_VERIFY(field->hasActiveFocus());
+        QTest::keyClick(loaded.window, Qt::Key_Return);
+        QVERIFY(!field->hasActiveFocus());
+        QQuickItem *before = loaded.window->activeFocusItem();
+        QVERIFY(before && before != loaded.window->contentItem());
+
+        QTest::keyClick(loaded.window, Qt::Key_F10);
+        QTRY_VERIFY(menu->property("opened").toBool());
+        QVERIFY(menu->property("activeFocus").toBool());
+        QVERIFY(!loaded.window->property("keysFree").toBool());
+        const int article = backend.articleIndex();
+        QTest::keyClick(loaded.window, Qt::Key_Escape);
+        QTRY_VERIFY(!menu->property("visible").toBool());
+        QTRY_COMPARE(loaded.window->activeFocusItem(), before);
+        QVERIFY(loaded.window->property("keysFree").toBool());
+
+        // Mark everything in the view read, the second item, shows nothing:
+        // the keyboard goes back to the list all the same.
+        const auto markViewRead = [&] {
+            QTest::keyClick(loaded.window, Qt::Key_F10);
+            QTRY_VERIFY(menu->property("opened").toBool());
+            QTest::keyClick(loaded.window, Qt::Key_Down);
+            QTest::keyClick(loaded.window, Qt::Key_Down);
+            QCOMPARE(menu->property("currentIndex").toInt(), 1);
+            QTest::keyClick(loaded.window, Qt::Key_Return);
+            QTRY_VERIFY(!menu->property("visible").toBool());
+        };
+        QVERIFY(!backend.canUndo());
+        markViewRead();
+        QTRY_VERIFY(backend.canUndo());
+        QTRY_COMPARE(loaded.window->activeFocusItem(), before);
+        QVERIFY(loaded.window->property("keysFree").toBool());
+        QTest::keyClick(loaded.window, Qt::Key_J);
+        QCOMPARE(backend.articleIndex(), article + 1);
+
+        // J gave the keyboard to an article's row. When the reloaded
+        // articles take that row away, the single keys still work.
+        QVERIFY(loaded.window->activeFocusItem() != before);
+        markViewRead();
+        QTRY_COMPARE(backend.status(), QString("Marked 0 articles read"));
+        QTest::qWait(100);
+        QVERIFY(loaded.window->property("keysFree").toBool());
+        const int now = backend.articleIndex();
+        QTest::keyClick(loaded.window, Qt::Key_J);
+        QCOMPARE(backend.articleIndex(), now + 1);
+    }
+
+    // F10 leaves the menu shut while a dialog or the shortcuts are open, or
+    // the search field has the keyboard.
+    void windowMenuKeyWaitsForDialogsAndTyping()
+    {
+        QTemporaryDir dir;
+        const EnvironmentGuard guard({"READSTR_HOME"});
+        qputenv("READSTR_HOME", dir.path().toUtf8());
+        const qint64 first = seedLibrary().first;
+        write(dir.path() + "/language", "en");
+        QTest::failOnWarning(QRegularExpression("Binding loop|qrc:/"));
+        LoadedWindow loaded(dir.path() + "/language");
+        QVERIFY(loaded.window);
+        QVERIFY(QTest::qWaitForWindowExposed(loaded.window));
+        Backend &backend = *loaded.backend;
+        QObject *menu = loaded.window->findChild<QObject *>("appMenu");
+        auto *field = loaded.window->findChild<QQuickItem *>("searchField");
+        QObject *unsubscribe = loaded.window->findChild<QObject *>("unsubscribeDialog");
+        QVERIFY(menu && field && unsubscribe);
+        const auto settle = [] {
+            QTest::qWait(50);
+            QCoreApplication::processEvents();
+        };
+
+        // A dialog with no text field: only keysFree keeps F10 off.
+        backend.selectSource(backend.sources()->rowOf(SourceModel::Kind::Feed, first));
+        QTest::keyClick(loaded.window, Qt::Key_Delete);
+        QTRY_VERIFY(unsubscribe->property("opened").toBool());
+        QVERIFY(!loaded.window->property("editingText").toBool());
+        QTest::keyClick(loaded.window, Qt::Key_F10);
+        settle();
+        QVERIFY(!menu->property("visible").toBool());
+        QVERIFY(QMetaObject::invokeMethod(unsubscribe, "close"));
+        QTRY_VERIFY(!unsubscribe->property("visible").toBool());
+
+        loaded.window->setProperty("helpVisible", true);
+        QTest::keyClick(loaded.window, Qt::Key_F10);
+        settle();
+        QVERIFY(!menu->property("visible").toBool());
+        loaded.window->setProperty("helpVisible", false);
+
+        QTest::keyClick(loaded.window, Qt::Key_F, Qt::ControlModifier);
+        QTRY_VERIFY(field->hasActiveFocus());
+        QTest::keyClick(loaded.window, Qt::Key_F10);
+        QTest::keyClick(loaded.window, Qt::Key_Menu);
+        settle();
+        QVERIFY(!menu->property("visible").toBool());
+        QVERIFY(field->hasActiveFocus());
+
+        // Once nothing holds the keyboard, it opens.
+        QTest::keyClick(loaded.window, Qt::Key_Escape);
+        QTRY_VERIFY(!field->hasActiveFocus());
+        QTest::keyClick(loaded.window, Qt::Key_F10);
+        QTRY_VERIFY(menu->property("opened").toBool());
+    }
+
+    // While a refresh runs, its item is off: F10 then Return marks nothing
+    // read, and Down skips to the first item that is on.
+    void windowMenuKeyReturnMarksNothingWhileRefreshing()
+    {
+        QTemporaryDir dir;
+        const EnvironmentGuard guard({"READSTR_HOME"});
+        qputenv("READSTR_HOME", dir.path().toUtf8());
+        FakeHttpServer server;
+        server.route("/slow.xml", [](const FakeHttpServer::Request &) {
+            FakeHttpServer::Response response{200, {{"Content-Type", "application/rss+xml"}}, fixture("rss2.xml")};
+            response.delayMs = 3000;
+            return response;
+        });
+        seedLibrary();
+        Store store;
+        QVERIFY(store.open());
+        QVERIFY(store.addFeed(server.url("/slow.xml").toString(), "Slow"));
+        const auto before = readStates(store);
+        write(dir.path() + "/language", "en");
+        QTest::failOnWarning(QRegularExpression("Binding loop|qrc:/"));
+        LoadedWindow loaded(dir.path() + "/language");
+        QVERIFY(loaded.window);
+        QVERIFY(QTest::qWaitForWindowExposed(loaded.window));
+        Backend &backend = *loaded.backend;
+        QObject *menu = loaded.window->findChild<QObject *>("appMenu");
+        QVERIFY(menu);
+        QSignalSpy finished(&backend, &Backend::refreshFinished);
+        backend.refreshAll();
+        QVERIFY(backend.refreshing());
+
+        QTest::keyClick(loaded.window, Qt::Key_F10);
+        QTRY_VERIFY(menu->property("opened").toBool());
+        QCOMPARE(menu->property("currentIndex").toInt(), -1);
+        QTest::keyClick(loaded.window, Qt::Key_Return);
+        QTest::qWait(100);
+        QVERIFY(backend.refreshing());
+        QVERIFY(menu->property("opened").toBool());
+        QVERIFY(!backend.canUndo());
+        QCOMPARE(readStates(store), before);
+        QTest::keyClick(loaded.window, Qt::Key_Down);
+        QCOMPARE(menu->property("currentIndex").toInt(), 1);
+        QTest::keyClick(loaded.window, Qt::Key_Escape);
+        QTRY_VERIFY(!menu->property("visible").toBool());
+        QVERIFY(!backend.canUndo());
+        QVERIFY(finished.wait(30000));
+    }
+
+    // The Return held from picking Settings… in the menu does not reach the
+    // switch the dialog focuses; a fresh plain Return turns it once, and a
+    // modified one not at all.
+    void windowMenuKeyHeldReturnLeavesSettings()
+    {
+        QTemporaryDir dir;
+        const EnvironmentGuard guard({"READSTR_HOME"});
+        qputenv("READSTR_HOME", dir.path().toUtf8());
+        seedLibrary();
+        write(dir.path() + "/language", "en");
+        QTest::failOnWarning(QRegularExpression("Binding loop|qrc:/"));
+        LoadedWindow loaded(dir.path() + "/language");
+        QVERIFY(loaded.window);
+        QVERIFY(QTest::qWaitForWindowExposed(loaded.window));
+        Settings *settings = loaded.backend->settings();
+        QObject *menu = loaded.window->findChild<QObject *>("appMenu");
+        QObject *dialog = loaded.window->findChild<QObject *>("settingsDialog");
+        auto *box = loaded.window->findChild<QQuickItem *>("loadRemoteImages");
+        QVERIFY(menu && dialog && box);
+        QVERIFY(!settings->loadRemoteImages());
+        QSignalSpy changed(settings, &Settings::loadRemoteImagesChanged);
+
+        QTest::keyClick(loaded.window, Qt::Key_F10);
+        QTRY_VERIFY(menu->property("opened").toBool());
+        const int count = menu->property("count").toInt();
+        int settingsIndex = -1;
+        for (int i = 0; i < count && settingsIndex < 0; ++i) {
+            QQuickItem *item = nullptr;
+            QVERIFY(QMetaObject::invokeMethod(menu, "itemAt", Q_RETURN_ARG(QQuickItem *, item), Q_ARG(int, i)));
+            if (item && item->property("text").toString() == "Settings…")
+                settingsIndex = i;
+        }
+        QVERIFY(settingsIndex > 0);
+        for (int presses = 0; presses < count && menu->property("currentIndex").toInt() != settingsIndex; ++presses)
+            QTest::keyClick(loaded.window, Qt::Key_Down);
+        QCOMPARE(menu->property("currentIndex").toInt(), settingsIndex);
+        holdKey(loaded.window, Qt::Key_Return, 60);
+        QTRY_VERIFY(dialog->property("opened").toBool());
+        QTRY_VERIFY(box->hasActiveFocus());
+        QCOMPARE(changed.count(), 0);
+        QVERIFY(!settings->loadRemoteImages());
+        QVERIFY(!Settings().loadRemoteImages());
+
+        QTest::keyClick(loaded.window, Qt::Key_Return, Qt::ControlModifier);
+        QTest::keyClick(loaded.window, Qt::Key_Enter, Qt::ShiftModifier | Qt::KeypadModifier);
+        QCOMPARE(changed.count(), 0);
+        QTest::keyClick(loaded.window, Qt::Key_Return);
+        QCOMPARE(changed.count(), 1);
+        QVERIFY(settings->loadRemoteImages());
+        holdKey(loaded.window, Qt::Key_Return, 4);
+        QCOMPARE(changed.count(), 2);
+        QVERIFY(!settings->loadRemoteImages());
+        QVERIFY(dialog->property("opened").toBool());
+    }
+
     void storeRestrictsItsFiles()
     {
         QTemporaryDir dir;
@@ -8811,6 +9134,18 @@ private slots:
         QVERIFY(QMetaObject::invokeMethod(menu, "itemAt", Q_RETURN_ARG(QQuickItem *, menuItem), Q_ARG(int, 0)));
         QVERIFY(menuItem && menuItem->property("mirrored").toBool());
         QVERIFY(QMetaObject::invokeMethod(menu, "close"));
+        QTRY_VERIFY(!menu->property("visible").toBool());
+        // F10 opens it under the ⋮ button, from the button's right edge.
+        QTest::keyClick(loaded.window, Qt::Key_F10);
+        QTRY_VERIFY(menu->property("opened").toBool());
+        QQuickItem *menuBackground = menu->property("background").value<QQuickItem *>();
+        QVERIFY(menuBackground);
+        const qreal menuRight = menuBackground->mapToScene(QPointF(menuBackground->width(), 0)).x();
+        QQuickItem *more = find("moreButton");
+        QVERIFY(more);
+        const qreal buttonRight = more->mapToScene(QPointF(more->width(), 0)).x();
+        QVERIFY2(qAbs(menuRight - buttonRight) <= 2, qPrintable(QString("%1 %2").arg(menuRight).arg(buttonRight)));
+        QTest::keyClick(loaded.window, Qt::Key_Escape);
         QTRY_VERIFY(!menu->property("visible").toBool());
 
         // So do a dialog's buttons, Save on the left of Cancel.

@@ -880,6 +880,7 @@ field.
 | `Ctrl+Shift+E` | Export OPML |
 | `Ctrl+C` | Copy the selected text |
 | `Delete` | Unsubscribe from the selected feed, or delete the selected view, category, or tag (asks first) |
+| `F10`, `Menu` | Open the menu (Up, Down, and Enter pick an item; Esc closes it) |
 | `?` | Show or hide the shortcuts |
 | `Ctrl+F` | Search the articles |
 | `Esc` | Close the shortcuts, or clear the search |
