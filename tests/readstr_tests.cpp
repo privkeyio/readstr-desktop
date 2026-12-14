@@ -629,6 +629,47 @@ static QByteArray askProxy(const VideoProxy &proxy, const QByteArray &request)
     return client.closed() ? answer : "(left open) " + answer;
 }
 
+// While it lives, every host a socket goes for is recorded in `hosts` and
+// sent to a proxy on loopback that hangs up, so none is looked up. Qt never
+// proxies a host that starts with "localhost.", so tests check those through
+// the predicates instead of a socket.
+class SocketHosts {
+public:
+    SocketHosts()
+    {
+        m_hangsUp.listen(QHostAddress::LocalHost);
+        QObject::connect(&m_hangsUp, &QTcpServer::newConnection, &m_hangsUp, [this] {
+            while (QTcpSocket *socket = m_hangsUp.nextPendingConnection()) {
+                socket->abort();
+                socket->deleteLater();
+            }
+        });
+        QNetworkProxyFactory::setApplicationProxyFactory(new Seen(hosts, m_hangsUp.serverPort()));
+    }
+    ~SocketHosts() { QNetworkProxyFactory::setApplicationProxyFactory(nullptr); }
+    bool listening() const { return m_hangsUp.isListening(); }
+
+    QStringList hosts;
+
+private:
+    class Seen : public QNetworkProxyFactory {
+    public:
+        Seen(QStringList &hosts, quint16 port) : m_hosts(hosts), m_port(port) {}
+        QList<QNetworkProxy> queryProxy(const QNetworkProxyQuery &query) override
+        {
+            if (QHostAddress(query.peerHostName()).isLoopback())
+                return {QNetworkProxy(QNetworkProxy::NoProxy)};
+            m_hosts << query.peerHostName();
+            return {QNetworkProxy(QNetworkProxy::HttpProxy, QStringLiteral("127.0.0.1"), m_port)};
+        }
+
+    private:
+        QStringList &m_hosts;
+        quint16 m_port;
+    };
+    QTcpServer m_hangsUp;
+};
+
 class ReadstrTests : public QObject {
     Q_OBJECT
 
@@ -11946,11 +11987,13 @@ private slots:
             {});
         QVERIFY(publicOnes);
         QCOMPARE(publicOnes->relays, QStringList({"wss://relay.one.invalid", "wss://relay.four.invalid"}));
-        // A home router name stays public, as on main: a user may run a
-        // relay on one.
+        // A home router name is kept, as the user pasted the URI and may run
+        // a relay on one.
         auto home = RemoteSigner::parseBunkerUri("bunker://" + pk + "?relay=wss://relay.lan", {});
         QVERIFY(home);
         QCOMPARE(home->relays, QStringList({"wss://relay.lan"}));
+        for (const char *relay : {"wss://relay.lan", "wss://Fritz.Home.", "wss://x.home.arpa"})
+            QVERIFY2(RemoteSigner::isAllowedRelay(relay, {}), relay);
         QString many = "bunker://" + pk + "?";
         for (int i = 0; i < 6; ++i)
             many += QString("relay=wss://r%1.invalid&").arg(i);
@@ -22802,32 +22845,9 @@ private slots:
     // up, so none is looked up.
     void relayPoolNeverAsksAnOnionHint()
     {
-        QTcpServer hangsUp;
-        QVERIFY(hangsUp.listen(QHostAddress::LocalHost));
-        QObject::connect(&hangsUp, &QTcpServer::newConnection, &hangsUp, [&hangsUp] {
-            while (QTcpSocket *socket = hangsUp.nextPendingConnection()) {
-                socket->abort();
-                socket->deleteLater();
-            }
-        });
-        QStringList hosts;
-        class Seen : public QNetworkProxyFactory {
-        public:
-            Seen(QStringList &hosts, quint16 port) : m_hosts(hosts), m_port(port) {}
-            QList<QNetworkProxy> queryProxy(const QNetworkProxyQuery &query) override
-            {
-                if (QHostAddress(query.peerHostName()).isLoopback())
-                    return {QNetworkProxy(QNetworkProxy::NoProxy)};
-                m_hosts << query.peerHostName();
-                return {QNetworkProxy(QNetworkProxy::HttpProxy, QStringLiteral("127.0.0.1"), m_port)};
-            }
-
-        private:
-            QStringList &m_hosts;
-            quint16 m_port;
-        };
-        QNetworkProxyFactory::setApplicationProxyFactory(new Seen(hosts, hangsUp.serverPort()));
-        const auto restore = qScopeGuard([] { QNetworkProxyFactory::setApplicationProxyFactory(nullptr); });
+        SocketHosts seen;
+        QVERIFY(seen.listening());
+        QStringList &hosts = seen.hosts;
 
         const QStringList onions = {"wss://hint.onion", "wss://HINT.ONION", "wss://hint.onion.",
                                     "wss://hint.onion:443/nostr", "wss://Other.Onion.:8443/nostr/"};
@@ -22844,10 +22864,9 @@ private slots:
         for (const char *hint : {"wss://lan.example.com", "wss://i2p.example.com", "wss://exit.example.com",
                                  "wss://example.i2pd", "wss://onion.example.com"})
             QVERIFY2(RelayPool::isPublicRelay(QUrl(hint)), hint);
-        // Home router names stay public, as on main: a user may run a relay
-        // on one.
-        for (const char *hint : {"wss://relay.lan", "wss://x.home.arpa"})
-            QVERIFY2(RelayPool::isPublicRelay(QUrl(hint)), hint);
+        // Both rules refuse them, the user's own too.
+        for (const QString &hint : onions + others)
+            QVERIFY2(!RelayPool::isPublicRelay(RelayPool::relayUrl(hint), HintSource::Own), qPrintable(hint));
 
         FakeRelay relay;
         relay.events = {signedEvent(30023, "body", {{"d", "a"}}, 1700000000)};
@@ -22923,6 +22942,121 @@ private slots:
         QCOMPARE(hosts, QStringList({"mine.onion", "relay.lan"}));
     }
 
+    // A home router name (.lan, .home, home.arpa) someone else named, as a
+    // followed author's hint or a subscribe preview's nprofile relay, is
+    // never asked, so no socket goes into the user's network. The user's
+    // own Sync with Nostr relays may name one, and are asked.
+    void relayPoolNeverAsksAHomeNetworkHintOfOthers()
+    {
+        const QStringList home = {"wss://router.lan", "wss://Fritz.Home.", "wss://x.home.arpa",
+                                  "wss://ROUTER.LAN:443/", "wss://home.arpa"};
+        for (const QString &hint : home) {
+            QVERIFY2(!RelayPool::isPublicRelay(RelayPool::relayUrl(hint)), qPrintable(hint));
+            QVERIFY2(!RelayPool::isPublicRelay(QUrl(hint), HintSource::Others), qPrintable(hint));
+            QVERIFY2(RelayPool::isPublicRelay(RelayPool::relayUrl(hint), HintSource::Own), qPrintable(hint));
+        }
+        for (const char *hint : {"wss://lan.example.com", "wss://home.example.com", "wss://arpa.lan.example"})
+            QVERIFY2(RelayPool::isPublicRelay(QUrl(hint)), hint);
+        // Router and never-delegated names too, but .box is a public TLD.
+        for (const char *hint : {"wss://fritz.box", "wss://nas.corp", "wss://nas.intranet", "wss://x.private."}) {
+            QVERIFY2(!RelayPool::isPublicRelay(QUrl(hint), HintSource::Others), hint);
+            QVERIFY2(RelayPool::isPublicRelay(QUrl(hint), HintSource::Own), hint);
+        }
+        QVERIFY(RelayPool::isPublicRelay(QUrl("wss://shop.box"), HintSource::Others));
+        // A localhost first label is loopback to many resolvers: refused
+        // for both, and checked here only, as Qt would not proxy it.
+        for (const char *hint : {"wss://localhost.localdomain", "wss://x.localhost.localdomain.",
+                                 "wss://localhost.example.invalid"})
+            for (const HintSource source : {HintSource::Others, HintSource::Own})
+                QVERIFY2(!RelayPool::isPublicRelay(QUrl(hint), source), hint);
+        QCOMPARE(NostrQuery().hintSource, HintSource::Others);
+
+        SocketHosts seen;
+        QVERIFY(seen.listening());
+        FakeRelay relay;
+        relay.events = {signedEvent(30023, "body", {{"d", "a"}}, 1700000000)};
+        const QString author = relay.events.first().toObject().value("pubkey").toString();
+        RelayPool::Limits limits;
+        limits.connectTimeoutMs = 3000;
+        limits.subscriptionTimeoutMs = 3000;
+        // Capped, a hint left in would be held back rather than asked.
+        RelayPool::Limits capped = limits;
+        capped.maxConnections = 1;
+        RelayPool pool;
+        pool.setRelays({relay.url()});
+
+        Feed feed;
+        feed.url = "nostr:" + Nip19::npub(author);
+        feed.relayHints = {"wss://router.lan", "wss://Fritz.Home.", "wss://x.home.arpa"};
+        Nip19::Profile profile;
+        profile.pubkey = author;
+        profile.relays = feed.relayHints;
+        for (const RelayPool::Limits &each : {limits, capped}) {
+            for (const QList<NostrQuery> &queries : {Library::nostrQueries(feed), Library::nostrQueries(profile)}) {
+                pool.setLimits(each);
+                QCOMPARE(queries.size(), 2);
+                QCOMPARE(queries.first().extraRelays, feed.relayHints);
+                QList<NostrResult> results;
+                pool.queryEach(queries, [&](qsizetype, const NostrResult &result) { results << result; });
+                QCOMPARE(results.size(), 2);
+                for (const NostrResult &result : std::as_const(results)) {
+                    QVERIFY2(result.ok(), qPrintable(result.error));
+                    QCOMPARE(result.relays, 1);
+                    QCOMPARE(result.answered, 1);
+                    QCOMPARE(result.unreachable, 0);
+                    QCOMPARE(result.answeredRelays, QSet<QString>{relay.url()});
+                    QVERIFY(!result.deferred);
+                    QVERIFY(result.settled());
+                    QVERIFY(result.complete());
+                }
+                QVERIFY2(seen.hosts.isEmpty(), qPrintable(seen.hosts.join(' ')));
+            }
+        }
+
+        // A query left at its default refuses one, even as its only relay.
+        NostrQuery query;
+        query.author = author;
+        query.kinds = {30023};
+        query.extraRelays = {"wss://relay.lan"};
+        query.extraRelaysOnly = true;
+        QCOMPARE(pool.query(query).error, QString("no usable relays"));
+        QVERIFY2(seen.hosts.isEmpty(), qPrintable(seen.hosts.join(' ')));
+
+        // The sync account's own nprofile and write relays are asked.
+        pool.setLimits(limits);
+        SyncAccount account;
+        account.pubkey = syncPubkey();
+        account.relays = {"wss://relay.lan"};
+        account.writeRelays = {"wss://write.home.arpa"};
+        QCOMPARE(Sync::query(account).hintSource, HintSource::Own);
+        NostrResult result = pool.query(Sync::query(account));
+        QVERIFY2(result.ok(), qPrintable(result.error));
+        QCOMPARE(result.relays, 3);
+        QCOMPARE(result.answeredRelays, QSet<QString>{relay.url()});
+        seen.hosts.sort();
+        seen.hosts.removeDuplicates();
+        QCOMPARE(seen.hosts, QStringList({"relay.lan", "write.home.arpa"}));
+
+        // A publish sends to one only as the user's own.
+        const NostrEvent event = *NostrEvent::fromJson(relay.events.first());
+        for (const HintSource source : {HintSource::Others, HintSource::Own}) {
+            seen.hosts.clear();
+            PublishResult published;
+            bool done = false;
+            pool.publish(
+                event, {"wss://relay.lan"},
+                [&](const PublishResult &result) {
+                    published = result;
+                    done = true;
+                },
+                {}, source);
+            QTRY_VERIFY_WITH_TIMEOUT(done, 10000);
+            QVERIFY2(published.ok(), qPrintable(published.error()));
+            QCOMPARE(published.relays.size(), source == HintSource::Own ? 2 : 1);
+            QCOMPARE(seen.hosts, source == HintSource::Own ? QStringList{"relay.lan"} : QStringList());
+        }
+    }
+
     void fetcherTellsLocalAddressesFromPublicOnes()
     {
         // The unspecified address, IPv6 addresses that carry a local IPv4
@@ -22946,14 +23080,24 @@ private slots:
                                  "::fff:7f00:9", "f:e80::1", "2:7f00:9::", "64:ff9c::a00:1", "64:ff9b:2::1",
                                  "1fff:ffff::1", "4000::1", "e000::1"})
             QVERIFY2(Fetcher::isLocalHost(host), host);
-        // Home router names stay public here, as on main, so Sync with Nostr
-        // and a bunker relay still reach them; only images refuse them.
-        for (const char *host : {"nas.lan", "router.home", "home.arpa", "printer.home.arpa", "printer.home.arpa."}) {
+        // A name whose first label is localhost, and .localdomain, which
+        // resolvers map to loopback.
+        for (const char *host : {"localhost.localdomain", "LOCALHOST.LOCALDOMAIN.", "x.localhost.localdomain",
+                                 "localhost.example.invalid", "foo.localdomain"})
+            QVERIFY2(Fetcher::isLocalHost(host), host);
+        for (const char *host : {"notlocalhost.example", "xlocalhost.example"})
+            QVERIFY2(!Fetcher::isLocalHost(host), host);
+        // Home router names are not local addresses: the user's own Sync
+        // with Nostr relays and bunker relay still reach them. Images and
+        // relays someone else names refuse them.
+        for (const char *host : {"nas.lan", "router.home", "home.arpa", "printer.home.arpa", "printer.home.arpa.",
+                                 "fritz.box", "Repeater.Fritz.Box.", "nas.corp", "wiki.intranet", "x.private."}) {
             QVERIFY2(!Fetcher::isLocalHost(host), host);
             QVERIFY2(Fetcher::isHomeNetworkName(host), host);
         }
         for (const char *host :
-             {"example.com", "lan.example.com", "home.example.com", "arpa.lan.example", "homearpa.org"})
+             {"example.com", "lan.example.com", "home.example.com", "arpa.lan.example", "homearpa.org", "shop.box",
+              "notfritz.box", "corp.example.com"})
             QVERIFY2(!Fetcher::isHomeNetworkName(host), host);
         // The same forms around public IPv4 addresses, and the edges of the
         // ranges, stay public.

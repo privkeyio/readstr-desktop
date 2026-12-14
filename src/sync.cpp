@@ -430,6 +430,7 @@ NostrQuery query(const SyncAccount &account) {
     // first, and the pool keeps only the newest of each.
     query.limit = 100;
     query.extraRelays = extraRelays(account);
+    query.hintSource = HintSource::Own;
     query.maxContentLength = maxContentLength;
     // The relay list comes with them, from the same relays, so a pull finds
     // where else the account publishes without a request of its own.
@@ -497,7 +498,8 @@ QStringList writeRelays(const NostrEvent &event) {
         // one relay be named again under another key.
         const QUrl url = RelayPool::relayUrl(tag.value(1));
         const QString key = url.toString(QUrl::FullyEncoded);
-        if (!url.hasQuery() && !url.hasFragment() && RelayPool::isPublicRelay(url) && !relays.contains(key))
+        if (!url.hasQuery() && !url.hasFragment() && RelayPool::isPublicRelay(url, HintSource::Own)
+            && !relays.contains(key))
             relays << key;
     }
     return relays;

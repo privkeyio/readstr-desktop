@@ -15,6 +15,14 @@
 
 #include "nostrevent.h"
 
+// Who chose a relay hint. Someone else's may not use a home network name
+// (Fetcher::isHomeNetworkName), which would point into the user's network.
+// Only the name is checked, not what it resolves to, so a public name with
+// a local address still gets through. The user's own hint may use one: the
+// Sync with Nostr nprofile, the account's relay list, which the user's key
+// signed, and a pasted bunker:// URI, as a user may run a relay at home.
+enum class HintSource { Others, Own };
+
 // One author's events of some kinds, as a NIP-01 filter.
 struct NostrQuery {
     // 64 lowercase hex characters.
@@ -26,6 +34,9 @@ struct NostrQuery {
     // Relays to ask besides the pool's own, such as an nprofile's hints:
     // only the public ones, and no onion service.
     QStringList extraRelays;
+    // Who chose extraRelays. Left at Others, which also refuses a home
+    // network name; the sync account's own query sets Own.
+    HintSource hintSource = HintSource::Others;
     // Asks only the public ones among extraRelays, not the pool's own, as
     // a follow-up to relays the query before it did not know of.
     bool extraRelaysOnly = false;
@@ -71,8 +82,8 @@ struct NostrResult {
     // no publish. Any other relay that did not answer is not counted.
     int unreachable = 0;
     // The relays that answered with EOSE, by RelayPool::relayKey(). Of the
-    // relays someone else named, a publish after the pull goes only to
-    // these, as any other may hold what it would replace unseen.
+    // relays not configured, a publish after the pull goes only to these,
+    // as any other may hold what it would replace unseen.
     QSet<QString> answeredRelays;
     // Set when no relay answered; the reasons, joined.
     QString error;
@@ -175,8 +186,9 @@ public:
     // .exit name, which only a proxy resolves, is refused, as the app has no
     // such proxy and the name would leak to DNS. Those names are refused
     // even where the system routes through Tor, as the app has no Tor proxy
-    // of its own.
-    static bool isPublicRelay(const QUrl &url);
+    // of its own. A home network name (.lan, .home, home.arpa) is refused
+    // too, unless `source` is Own (HintSource).
+    static bool isPublicRelay(const QUrl &url, HintSource source = HintSource::Others);
     // `relay` as the pool tells relays apart: "wss://host/" and "wss://host"
     // are the same endpoint, and so are an explicit :443 on wss:// and a
     // trailing dot on the host, but "/nostr/" and "/nostr" need not be.
@@ -209,13 +221,14 @@ public:
     NostrResult query(const NostrQuery &query);
 
     // Sends a signed event to the pool's relays and the public ones among
-    // `extraRelays`, and returns at once. `done` runs later on this
-    // object's thread, once every relay has answered with OK or given up,
-    // and never once the pool is gone. When given, `stillWanted` is asked as
+    // `extraRelays`, as `source` chose them, and returns at once. `done`
+    // runs later on this object's thread, once every relay has answered
+    // with OK or given up, and never once the pool is gone. When given, `stillWanted` is asked as
     // each relay connects, right before the event is sent to it, and a
     // false answer ends that relay unsent (PublishResult::cancelled).
     void publish(const NostrEvent &event, const QStringList &extraRelays,
-                 std::function<void(const PublishResult &)> done, std::function<bool()> stillWanted = {});
+                 std::function<void(const PublishResult &)> done, std::function<bool()> stillWanted = {},
+                 HintSource source = HintSource::Others);
 
 private:
     struct Batch;

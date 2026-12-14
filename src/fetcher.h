@@ -146,9 +146,10 @@ public:
     // down who is reading.
     static QByteArray imageUserAgent();
     // This machine and the local network, by name or literal address:
-    // localhost, .local, .internal, a name without a dot, loopback,
-    // unspecified, private, link-local, unique-local, CGNAT, IETF protocol
-    // assignment (192.0.0.0/24), benchmarking, documentation, reserved,
+    // localhost, a name whose first label is localhost, .localdomain,
+    // .local, .internal, a name without a dot, loopback, unspecified,
+    // private, link-local, unique-local, CGNAT, IETF protocol assignment
+    // (192.0.0.0/24), benchmarking, documentation, reserved,
     // broadcast, and multicast addresses, and an IPv6 address that carries
     // one of these IPv4 addresses (mapped, compatible, SIIT, NAT64, 6to4),
     // as well as Teredo (2001::/32) and local-use NAT64 (64:ff9b:1::/48),
@@ -156,11 +157,14 @@ public:
     // documentation ranges name no real host, so refusing them costs no
     // feed, relay, or image anyone can actually reach.
     static bool isLocalHost(const QString &host);
-    // The names home routers hand out (.lan, .home, home.arpa). They are
-    // refused only under Limits::publicHostsOnly, for URLs someone else
-    // names, and not by isLocalHost: Sync with Nostr and a pasted bunker
-    // relay keep treating them as public, since a user may run a feed or a
-    // relay on one.
+    // The names home routers hand out, and suffixes never delegated that
+    // networks use for their own hosts (.lan, .home, home.arpa, fritz.box,
+    // .intranet, .corp, .private). They are refused under
+    // Limits::publicHostsOnly, for URLs someone else names, and for relays
+    // someone else names (RelayPool::isPublicRelay()), but not by
+    // isLocalHost: the user's own Sync with Nostr nprofile, relay list and
+    // bunker URI may still name one, since a user may run a feed or a relay
+    // on one.
     static bool isHomeNetworkName(const QString &host);
 
     // Takes a lookup's addresses, or its error.

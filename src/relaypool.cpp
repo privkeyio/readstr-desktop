@@ -416,7 +416,7 @@ bool RelayPool::isUsableRelay(const QUrl &url) {
         && (url.host() == QLatin1String("localhost") || QHostAddress(url.host()).isLoopback());
 }
 
-bool RelayPool::isPublicRelay(const QUrl &url) {
+bool RelayPool::isPublicRelay(const QUrl &url, HintSource source) {
 #ifdef READSTR_TESTS
     if (publicRelaysForTests.contains(url.toString(QUrl::FullyEncoded)))
         return true;
@@ -424,7 +424,8 @@ bool RelayPool::isPublicRelay(const QUrl &url) {
     const QString host = bareHost(url);
     return url.isValid() && url.scheme().toLower() == QLatin1String("wss") && url.userInfo().isEmpty()
         && !host.isEmpty() && !Fetcher::isLocalHost(host) && !isOnion(url)
-        && !isInDomain(host, QLatin1String("i2p")) && !isInDomain(host, QLatin1String("exit"));
+        && !isInDomain(host, QLatin1String("i2p")) && !isInDomain(host, QLatin1String("exit"))
+        && (source == HintSource::Own || !Fetcher::isHomeNetworkName(host));
 }
 
 QUrl RelayPool::relayUrl(const QString &relay) {
@@ -506,8 +507,8 @@ void RelayPool::pump(const std::shared_ptr<Batch> &batch) {
         auto add = [&](const QString &candidate, bool trusted) {
             const QUrl url = relayUrl(candidate);
             const QString key = url.toString(QUrl::FullyEncoded);
-            if (!(trusted ? isUsableRelay(url) : isPublicRelay(url)) || state.relays.contains(key)
-                || state.relays.size() >= m_limits.maxRelays)
+            if (!(trusted ? isUsableRelay(url) : isPublicRelay(url, state.query.hintSource))
+                || state.relays.contains(key) || state.relays.size() >= m_limits.maxRelays)
                 return;
             const bool known = batch->connections.contains(key);
             if (!trusted && !known && batch->connections.size() + opening >= m_limits.maxConnections) {
@@ -830,14 +831,15 @@ private:
 };
 
 void RelayPool::publish(const NostrEvent &event, const QStringList &extraRelays,
-                        std::function<void(const PublishResult &)> done, std::function<bool()> stillWanted) {
+                        std::function<void(const PublishResult &)> done, std::function<bool()> stillWanted,
+                        HintSource source) {
     // As a query picks them: the configured relays, then the public ones
     // an nprofile named, each once.
     QStringList chosen;
     const auto add = [&](const QString &candidate, bool trusted) {
         const QUrl url = relayUrl(candidate);
         const QString key = url.toString(QUrl::FullyEncoded);
-        if ((trusted ? isUsableRelay(url) : isPublicRelay(url)) && !chosen.contains(key)
+        if ((trusted ? isUsableRelay(url) : isPublicRelay(url, source)) && !chosen.contains(key)
             && chosen.size() < m_limits.maxRelays)
             chosen << key;
     };

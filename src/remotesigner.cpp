@@ -173,10 +173,11 @@ bool RemoteSigner::isAllowedRelay(const QString &relay, const QStringList &trust
     for (const QString &trusted : trustedRelays)
         if (normalizedRelay(trusted) == normalized)
             return RelayPool::isUsableRelay(url);
-    // As a relay hint in someone else's nprofile: whoever made the URI
-    // picks where Readstr connects, so not this machine or its network,
-    // and no .onion, .i2p or .exit name (RelayPool::isPublicRelay()).
-    return RelayPool::isPublicRelay(url);
+    // Whoever made the URI picks where Readstr connects, so no local name
+    // or address (Fetcher::isLocalHost()) and no .onion, .i2p or .exit
+    // name (RelayPool::isPublicRelay()). A home network name is allowed,
+    // since the user pasted the URI.
+    return RelayPool::isPublicRelay(url, HintSource::Own);
 }
 
 std::optional<RemoteSigner::Pairing> RemoteSigner::parseBunkerUri(const QString &text,
