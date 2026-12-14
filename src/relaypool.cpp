@@ -62,10 +62,6 @@ QString bareHost(const QUrl &url) {
     return host;
 }
 
-bool isInDomain(const QString &host, QLatin1String domain) {
-    return host == domain || (host.endsWith(domain) && host.at(host.size() - domain.size() - 1) == '.');
-}
-
 // Only in the test build: a relay in RelayPool::publicRelaysForTests whose
 // host is a literal address passes the address check too, so a FakeRelay on
 // 127.0.0.1 can stand in for a relay someone else named.
@@ -600,8 +596,7 @@ bool RelayPool::isPublicRelay(const QUrl &url, HintSource source) {
 #endif
     const QString host = bareHost(url);
     return url.isValid() && url.scheme().toLower() == QLatin1String("wss") && url.userInfo().isEmpty()
-        && !host.isEmpty() && !Fetcher::isLocalHost(host) && !isOnion(url)
-        && !isInDomain(host, QLatin1String("i2p")) && !isInDomain(host, QLatin1String("exit"))
+        && !host.isEmpty() && !Fetcher::isLocalHost(host) && Fetcher::overlayNetwork(host).isEmpty()
         && (source == HintSource::Own || !Fetcher::isHomeNetworkName(host));
 }
 
@@ -622,10 +617,6 @@ QUrl RelayPool::relayUrl(const QString &relay) {
 
 QString RelayPool::relayKey(const QString &relay) {
     return relayUrl(relay).toString(QUrl::FullyEncoded);
-}
-
-bool RelayPool::isOnion(const QUrl &url) {
-    return isInDomain(bareHost(url), QLatin1String("onion"));
 }
 
 void RelayPool::queryEachHeld(const QList<NostrQuery> &queries,

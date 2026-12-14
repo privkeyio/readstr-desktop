@@ -1,6 +1,7 @@
 #include "videoproxy.h"
 
 #include <QHostInfo>
+#include <QNetworkProxy>
 #include <QPointer>
 #include <QTcpSocket>
 #include <QTimer>
@@ -9,6 +10,7 @@
 
 #include <cctype>
 #include <cerrno>
+#include <utility>
 #include <sys/prctl.h>
 #include <sys/syscall.h>
 #include <unistd.h>
@@ -274,9 +276,17 @@ private:
 
     void check(const QUrl &url) {
         const QString host = url.host();
+        if (const QString overlay = Fetcher::refusedOverlayHost(url, &m_proxy); !overlay.isEmpty())
+            return refuse(403, "refused " + overlay.toUtf8());
         if (Fetcher::isLocalHost(host) || Fetcher::isHomeNetworkName(host))
             return refuse(403, "refused a host on this machine or the local network");
         m_timer.start(m_limits.connectTimeoutMs);
+        // An overlay name goes by name to the SOCKS5 proxy that passed it,
+        // which looks it up: a lookup here would leak it.
+        if (m_proxy) {
+            m_byName = url.host(QUrl::FullyEncoded);
+            return connectNext();
+        }
         // A literal address was judged above, and is its own pin.
         const QHostAddress literal(host);
         if (!literal.isNull()) {
@@ -310,7 +320,7 @@ private:
             m_upstream->deleteLater();
             m_upstream = nullptr;
         }
-        if (m_candidates.isEmpty())
+        if (m_candidates.isEmpty() && !m_proxy)
             return refuse(502, "could not connect to the host");
         m_state = State::Connecting;
         m_upstream = new QTcpSocket(this);
@@ -334,7 +344,12 @@ private:
             else if (m_state == State::Relaying && error != QAbstractSocket::RemoteHostClosedError)
                 finish();
         });
-        m_upstream->connectToHost(m_candidates.takeFirst(), m_port);
+        if (m_proxy) {
+            m_upstream->setProxy(*std::exchange(m_proxy, std::nullopt));
+            m_upstream->connectToHost(m_byName, m_port);
+        } else {
+            m_upstream->connectToHost(m_candidates.takeFirst(), m_port);
+        }
     }
 
     void upstreamConnected() {
@@ -432,6 +447,9 @@ private:
     bool m_finished = false;
     quint16 m_port = 0;
     QList<QHostAddress> m_candidates;
+    // An overlay name and the proxy it goes to, once, instead of candidates.
+    QString m_byName;
+    std::optional<QNetworkProxy> m_proxy;
     int m_lookup = -1;
 };
 

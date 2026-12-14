@@ -27,6 +27,7 @@
 #include <QDirIterator>
 #include <QElapsedTimer>
 #include <QFontInfo>
+#include <QHostInfo>
 #include <QImageWriter>
 #include <QLocalServer>
 #include <QLocalSocket>
@@ -73,6 +74,7 @@
 #include "keywordfilter.h"
 #include "filepicker.h"
 #include "library.h"
+#include "lookupguard.h"
 #include "localnetwork.h"
 #include "markdown.h"
 #include "nip19.h"
@@ -670,6 +672,140 @@ private:
     QTcpServer m_hangsUp;
 };
 
+// A SOCKS5 proxy on 127.0.0.1 that takes no authentication and records the
+// host and port each CONNECT asks for (a name as it was sent, an address as
+// "(address)"). A name in `tunnels` is connected to that port on 127.0.0.1,
+// so a FakeHttpServer can answer as the host; for any other host it answers
+// that the host is unreachable instead of connecting anywhere.
+class FakeSocks5 : public QTcpServer {
+public:
+    FakeSocks5()
+    {
+        connect(this, &QTcpServer::pendingConnectionAvailable, this, [this] {
+            while (QTcpSocket *socket = nextPendingConnection())
+                take(socket);
+        });
+        listen(QHostAddress::LocalHost);
+    }
+
+    QList<QByteArray> requests;
+    QHash<QByteArray, quint16> tunnels;
+
+private:
+    void take(QTcpSocket *socket)
+    {
+        connect(socket, &QTcpSocket::disconnected, socket, &QObject::deleteLater);
+        auto buffer = std::make_shared<QByteArray>();
+        auto greeted = std::make_shared<bool>(false);
+        auto connecting = std::make_shared<bool>(false);
+        connect(socket, &QTcpSocket::readyRead, socket, [this, socket, buffer, greeted, connecting] {
+            // Once a tunnel is asked for, what follows is the tunnel's.
+            if (*connecting)
+                return;
+            *buffer += socket->readAll();
+            if (!*greeted) {
+                if (buffer->size() < 2 || buffer->size() < 2 + quint8(buffer->at(1)))
+                    return;
+                buffer->remove(0, 2 + quint8(buffer->at(1)));
+                *greeted = true;
+                socket->write(QByteArray("\x05\x00", 2));
+            }
+            if (buffer->size() < 5)
+                return;
+            const char type = buffer->at(3);
+            const qsizetype length = type == 1 ? 4 : type == 4 ? 16 : type == 3 ? 1 + quint8(buffer->at(4)) : -1;
+            if (length < 0)
+                return socket->abort();
+            if (buffer->size() < 4 + length + 2)
+                return;
+            const int port = quint8(buffer->at(4 + length)) << 8 | quint8(buffer->at(5 + length));
+            const QByteArray name = type == 3 ? buffer->mid(5, length - 1) : QByteArray("(address)");
+            requests << name + ':' + QByteArray::number(port);
+            *connecting = true;
+            const quint16 to = type == 3 ? tunnels.value(name) : 0;
+            if (to == 0) {
+                socket->write(QByteArray("\x05\x04\x00\x01\x00\x00\x00\x00\x00\x00", 10));
+                socket->disconnectFromHost();
+                return;
+            }
+            const QByteArray rest = buffer->mid(4 + length + 2);
+            auto *upstream = new QTcpSocket(socket);
+            connect(upstream, &QTcpSocket::connected, socket, [socket, upstream, rest] {
+                socket->write(QByteArray("\x05\x00\x00\x01\x7f\x00\x00\x01\x00\x00", 10));
+                upstream->write(rest + socket->readAll());
+                connect(socket, &QTcpSocket::readyRead, upstream, [socket, upstream] {
+                    upstream->write(socket->readAll());
+                });
+            });
+            connect(upstream, &QTcpSocket::readyRead, socket, [socket, upstream] {
+                socket->write(upstream->readAll());
+            });
+            connect(upstream, &QTcpSocket::disconnected, socket, [socket] { socket->disconnectFromHost(); });
+            connect(socket, &QTcpSocket::disconnected, upstream, [upstream] { upstream->abort(); });
+            upstream->connectToHost(QHostAddress::LocalHost, to);
+        });
+    }
+};
+
+// While it lives, every .onion, .i2p and .exit host gets `proxies` from the
+// application's proxy factory, and every other host none.
+class OverlayProxies {
+public:
+    explicit OverlayProxies(const QList<QNetworkProxy> &proxies)
+    {
+        QNetworkProxyFactory::setApplicationProxyFactory(new Factory(proxies));
+    }
+    ~OverlayProxies() { QNetworkProxyFactory::setApplicationProxyFactory(nullptr); }
+    OverlayProxies(const OverlayProxies &) = delete;
+    OverlayProxies &operator=(const OverlayProxies &) = delete;
+
+private:
+    class Factory : public QNetworkProxyFactory {
+    public:
+        explicit Factory(const QList<QNetworkProxy> &proxies) : m_proxies(proxies) {}
+        QList<QNetworkProxy> queryProxy(const QNetworkProxyQuery &query) override
+        {
+            if (Fetcher::overlayNetwork(query.peerHostName()).isEmpty())
+                return {QNetworkProxy(QNetworkProxy::NoProxy)};
+            return m_proxies;
+        }
+
+    private:
+        QList<QNetworkProxy> m_proxies;
+    };
+};
+
+// While it lives, the application's proxy factory answers `proxy` to the
+// first `answered` queries for a .onion, .i2p or .exit host and no proxy
+// after them, and no proxy for every other host: proxy settings that change
+// between one question and the next.
+class FlippingProxies {
+public:
+    FlippingProxies(const QNetworkProxy &proxy, int answered)
+    {
+        QNetworkProxyFactory::setApplicationProxyFactory(new Factory(proxy, answered));
+    }
+    ~FlippingProxies() { QNetworkProxyFactory::setApplicationProxyFactory(nullptr); }
+    FlippingProxies(const FlippingProxies &) = delete;
+    FlippingProxies &operator=(const FlippingProxies &) = delete;
+
+private:
+    class Factory : public QNetworkProxyFactory {
+    public:
+        Factory(const QNetworkProxy &proxy, int answered) : m_proxy(proxy), m_left(answered) {}
+        QList<QNetworkProxy> queryProxy(const QNetworkProxyQuery &query) override
+        {
+            if (!Fetcher::overlayNetwork(query.peerHostName()).isEmpty() && m_left.fetchAndSubOrdered(1) > 0)
+                return {m_proxy};
+            return {QNetworkProxy(QNetworkProxy::NoProxy)};
+        }
+
+    private:
+        QNetworkProxy m_proxy;
+        QAtomicInt m_left;
+    };
+};
+
 class ReadstrTests : public QObject {
     Q_OBJECT
 
@@ -682,6 +818,17 @@ private slots:
         // installs its own factory.
         QNetworkProxyFactory::setUseSystemConfiguration(false);
         QNetworkProxy::setApplicationProxy(QNetworkProxy::NoProxy);
+        // Every lookup in the process passes the guard, which keeps an
+        // overlay name from the system's resolver.
+        QVERIFY(LookupGuard::active());
+    }
+
+    // No test hands an overlay name to the system's resolver, Qt's own
+    // lookups included.
+    void cleanup()
+    {
+        const QStringList leaked = LookupGuard::takeOverlayLookups();
+        QVERIFY2(leaked.isEmpty(), qPrintable(leaked.join(", ")));
     }
 
     void themeFallsBack()
@@ -23187,8 +23334,8 @@ private slots:
         const QStringList onions = {"wss://hint.onion", "wss://HINT.ONION", "wss://hint.onion.",
                                     "wss://hint.onion:443/nostr", "wss://Other.Onion.:8443/nostr/"};
         for (const QString &onion : onions) {
-            QVERIFY2(RelayPool::isOnion(QUrl(onion)), qPrintable(onion));
-            QVERIFY2(RelayPool::isOnion(RelayPool::relayUrl(onion)), qPrintable(onion));
+            QVERIFY2(Fetcher::overlayNetwork(QUrl(onion).host()) == "onion", qPrintable(onion));
+            QVERIFY2(Fetcher::overlayNetwork(RelayPool::relayUrl(onion).host()) == "onion", qPrintable(onion));
         }
         const QStringList others = {"wss://hint.i2p", "wss://Hint.I2P.", "wss://node.exit",
                                     "wss://Node.Exit.:8443/nostr", "wss://i2p"};
@@ -24518,8 +24665,8 @@ private slots:
         QCOMPARE(RelayPool::relayUrl(" wss://relay.example.com/ ").toString(), QString("wss://relay.example.com"));
         QCOMPARE(RelayPool::relayUrl("wss://relay.example.com/nostr/").toString(),
                  QString("wss://relay.example.com/nostr/"));
-        QVERIFY(RelayPool::isOnion(QUrl("wss://Hidden.Onion.")));
-        QVERIFY(!RelayPool::isOnion(QUrl("wss://onion.example.com")));
+        QVERIFY(Fetcher::overlayNetwork(QUrl("wss://Hidden.Onion.").host()) == "onion");
+        QVERIFY(Fetcher::overlayNetwork(QUrl("wss://onion.example.com").host()) != "onion");
 
         RelayPool pool;
         pool.setRelays({"wss://relay.example.com:443/"});
@@ -29548,6 +29695,332 @@ while IFS= read -r line; do printf '%s\n' "${line%$'\r'}"; done <&3 > "$READSTR_
             QVERIFY2(strictFailed.first().at(1).toString().contains("local network"),
                      qPrintable(strictFailed.first().at(1).toString()));
         }
+    }
+
+    void fetcherKnowsOverlayNames()
+    {
+        const QList<QPair<QString, QString>> names = {
+            {"example.onion", "onion"}, {"EXAMPLE.ONION.", "onion"}, {"x.onion.", "onion"},
+            {"onion", "onion"},         {"a.b.Onion", "onion"},       {"site.i2p", "i2p"},
+            {"SITE.I2P.", "i2p"},       {"node.exit", "exit"},        {"host.node.exit.", "exit"},
+            {"onion.example", ""},      {"notonion", ""},             {"example.onionx", ""},
+            {"exampleonion", ""},       {"onion.example.com", ""},    {"i2p.example", ""},
+            {"example.exits", ""},      {"", ""},                     {".", ""},
+        };
+        for (const auto &[host, network] : names)
+            QVERIFY2(Fetcher::overlayNetwork(host) == network, qPrintable(host));
+    }
+
+    // The guard sees Qt's own lookups, lets an ordinary name through, and
+    // keeps an overlay name from the system's resolver.
+    void lookupGuardCatchesOverlayLookups()
+    {
+        QVERIFY(LookupGuard::active());
+        const int before = LookupGuard::lookups();
+        QVERIFY(!QHostInfo::fromName("localhost").addresses().isEmpty());
+        QVERIFY(LookupGuard::lookups() > before);
+        QCOMPARE(LookupGuard::takeOverlayLookups(), QStringList());
+        QVERIFY(QHostInfo::fromName("guard-check.onion").addresses().isEmpty());
+        const QStringList caught = LookupGuard::takeOverlayLookups();
+        QVERIFY(!caught.isEmpty());
+        QCOMPARE(caught.count("guard-check.onion"), caught.size());
+    }
+
+    // A .onion or .i2p name is never looked up here, and without a SOCKS5
+    // proxy that looks names up itself and carries a connection it is
+    // refused before anything is sent. A .exit name, and one too long for
+    // SOCKS5 to carry, is refused whatever the proxy.
+    void fetcherRefusesOverlayNamesWithoutASocksProxy()
+    {
+        FakeResolver resolver([](const QString &) { return QList<QHostAddress>{QHostAddress(QHostAddress::LocalHost)}; },
+                              {QHostAddress(QHostAddress::LocalHost)});
+        QTcpServer listener;
+        QVERIFY(listener.listen(QHostAddress::LocalHost));
+        QSignalSpy connections(&listener, &QTcpServer::newConnection);
+        const QString onion("refused a .onion address: it needs a SOCKS5 proxy, such as Tor");
+        const QString exit("refused a .exit address: it chooses a Tor exit node");
+        const QString longName = QString("%1.%1.%1.%1.%1.onion").arg(QString(60, 'a'));
+        const QList<QPair<QString, QString>> always = {
+            {"http://host.node.exit/", exit},
+            {"https://Node.Exit.:8443/", exit},
+            {"http://" + longName + "/", "refused a .onion address longer than 255 bytes"},
+        };
+        const QList<QPair<QString, QString>> refused = QList<QPair<QString, QString>>{
+            {"http://example.onion/feed", onion},
+            {"https://EXAMPLE.ONION./feed", onion},
+            {"http://x.onion.:8080/", onion},
+            {"http://site.i2p/", "refused a .i2p address: it needs a SOCKS5 proxy, such as I2P's"},
+        } + always;
+        QNetworkProxy http(QNetworkProxy::HttpProxy, "127.0.0.1", listener.serverPort());
+        QNetworkProxy blind(QNetworkProxy::Socks5Proxy, "127.0.0.1", listener.serverPort());
+        blind.setCapabilities(blind.capabilities() & ~QNetworkProxy::HostNameLookupCapability);
+        QNetworkProxy listening(QNetworkProxy::Socks5Proxy, "127.0.0.1", listener.serverPort());
+        listening.setCapabilities(listening.capabilities() & ~QNetworkProxy::TunnelingCapability);
+        QNetworkProxy socks(QNetworkProxy::Socks5Proxy, "127.0.0.1", listener.serverPort());
+        // No proxy, an HTTP proxy, a SOCKS5 proxy that leaves the lookup to
+        // us, one that cannot carry a connection, and a SOCKS5 proxy that
+        // would do, but is not the first.
+        const QList<QList<QNetworkProxy>> routes = {
+            {QNetworkProxy(QNetworkProxy::NoProxy)}, {http}, {blind}, {listening}, {http, socks}};
+        const auto fetchAll = [](const QList<QPair<QString, QString>> &urls) {
+            for (const bool publicHostsOnly : {false, true}) {
+                Fetcher fetcher;
+                Fetcher::Limits limits;
+                limits.publicHostsOnly = publicHostsOnly;
+                limits.timeoutMs = 5000;
+                fetcher.setLimits(limits);
+                for (const auto &[url, error] : urls) {
+                    const FetchResult result = fetcher.get({QUrl(url), {}, {}});
+                    QVERIFY2(result.error == error, qPrintable(url + ": " + result.error));
+                }
+            }
+        };
+        for (const QList<QNetworkProxy> &proxies : routes) {
+            OverlayProxies route(proxies);
+            fetchAll(refused);
+            if (QTest::currentTestFailed())
+                return;
+        }
+        {
+            OverlayProxies route({socks});
+            fetchAll(always);
+            if (QTest::currentTestFailed())
+                return;
+        }
+        QVERIFY(resolver.asked.isEmpty());
+        QTest::qWait(20);
+        QCOMPARE(connections.size(), 0);
+        QVERIFY(Fetcher::refusedOverlayHost(QUrl("http://example.onion/")).startsWith("a .onion address"));
+        QVERIFY(Fetcher::refusedOverlayHost(QUrl("http://onion.example.invalid/")).isEmpty());
+
+        // A look-alike is an ordinary name, looked up as any other.
+        Fetcher fetcher;
+        Fetcher::Limits limits;
+        limits.publicHostsOnly = true;
+        limits.timeoutMs = 5000;
+        fetcher.setLimits(limits);
+        FakeResolver nowhere([](const QString &) { return QList<QHostAddress>{}; });
+        for (const QString host : {"onion.example", "notonion", "example.onionx"})
+            QCOMPARE(fetcher.get({QUrl("http://" + host + "/"), {}, {}}).error,
+                     host == "notonion" ? QString("refused a host on this machine or the local network")
+                                        : QString("could not look up %1: not found").arg(host));
+        QCOMPARE(nowhere.asked, (QStringList{"onion.example", "example.onionx"}));
+        QCOMPARE(LookupGuard::takeOverlayLookups(), QStringList());
+    }
+
+    // Through a SOCKS5 proxy that looks names up itself, the name goes to
+    // the proxy as it is, and is not looked up here, whether or not
+    // publicHostsOnly is on.
+    void fetcherSendsOverlayNamesToASocksProxy()
+    {
+        FakeSocks5 socks;
+        QVERIFY(socks.isListening());
+        OverlayProxies route({QNetworkProxy(QNetworkProxy::Socks5Proxy, "127.0.0.1", socks.serverPort())});
+        FakeResolver resolver([](const QString &) { return QList<QHostAddress>{QHostAddress(QHostAddress::LocalHost)}; },
+                              {QHostAddress(QHostAddress::LocalHost)});
+        for (const bool publicHostsOnly : {false, true}) {
+            socks.requests.clear();
+            Fetcher fetcher;
+            Fetcher::Limits limits;
+            limits.publicHostsOnly = publicHostsOnly;
+            limits.timeoutMs = 5000;
+            fetcher.setLimits(limits);
+            for (const char *url : {"http://example.onion/feed", "http://site.i2p:8080/", "https://deep.example.onion/"}) {
+                const FetchResult result = fetcher.get({QUrl(url), {}, {}});
+                QVERIFY2(!result.ok() && !result.error.startsWith("refused"), qPrintable(result.error));
+            }
+            QCOMPARE(socks.requests,
+                     (QList<QByteArray>{"example.onion:80", "site.i2p:8080", "deep.example.onion:443"}));
+        }
+        QVERIFY(resolver.asked.isEmpty());
+        QCOMPARE(LookupGuard::takeOverlayLookups(), QStringList());
+    }
+
+    // `url` fetched by a new Fetcher, with publicHostsOnly as given.
+    static FetchResult fetchWith(bool publicHostsOnly, const QUrl &url)
+    {
+        Fetcher fetcher;
+        Fetcher::Limits limits;
+        limits.publicHostsOnly = publicHostsOnly;
+        limits.timeoutMs = 5000;
+        fetcher.setLimits(limits);
+        return fetcher.get({url, {}, {}});
+    }
+
+    // The proxy checked for an overlay name is the one Qt is handed, so
+    // proxy settings that answer otherwise when asked again cannot send the
+    // name to the system's resolver, on a first request or on a redirect Qt
+    // follows: the request goes to the SOCKS5 proxy, or is refused.
+    void fetcherKeepsTheProxyItCheckedForOverlayNames()
+    {
+        FakeSocks5 socks;
+        const QNetworkProxy proxy(QNetworkProxy::Socks5Proxy, "127.0.0.1", socks.serverPort());
+        FakeHttpServer server;
+        server.redirect("/hidden", "http://example.onion/feed");
+        FakeResolver resolver([](const QString &) { return QList<QHostAddress>{QHostAddress(QHostAddress::LocalHost)}; },
+                              {QHostAddress(QHostAddress::LocalHost)});
+        const QString needsProxy("a .onion address: it needs a SOCKS5 proxy, such as Tor");
+        struct Case {
+            bool publicHostsOnly;
+            QUrl url;
+        };
+        const QList<Case> cases = {{false, QUrl("http://example.onion/feed")},
+                                   {true, QUrl("http://example.onion/feed")},
+                                   {false, server.url("/hidden")}};
+        // The SOCKS5 proxy for the first `answered` questions about an
+        // overlay name, and no proxy after them.
+        for (int answered = 0; answered <= 4; ++answered) {
+            for (const Case &next : cases) {
+                FlippingProxies route(proxy, answered);
+                socks.requests.clear();
+                const FetchResult result = fetchWith(next.publicHostsOnly, next.url);
+                const QString which = QString("%1 after %2: %3").arg(next.url.toString()).arg(answered).arg(result.error);
+                const bool sent = socks.requests == QList<QByteArray>{"example.onion:80"};
+                QVERIFY2(sent || socks.requests.isEmpty(), qPrintable(which));
+                if (sent)
+                    QVERIFY2(!result.ok() && !result.error.startsWith("refused"), qPrintable(which));
+                else
+                    QVERIFY2(result.error.startsWith("refused ") && result.error.endsWith(needsProxy), qPrintable(which));
+                // Asked as often as Fetcher checks, it goes to the proxy.
+                if (answered == 4)
+                    QVERIFY2(sent, qPrintable(which));
+                QCOMPARE(LookupGuard::takeOverlayLookups(), QStringList());
+            }
+        }
+        QVERIFY(resolver.asked.isEmpty());
+    }
+
+    // A redirect to an overlay name is judged as a first request to it is,
+    // whether Qt follows it or publicHostsOnly does.
+    void fetcherJudgesRedirectsToOverlayNames()
+    {
+        FakeHttpServer server;
+        server.redirect("/hidden", "http://example.onion/feed");
+        server.redirect("/exit", "http://host.node.exit/feed");
+        const QString refused("refused a redirect to a .onion address: it needs a SOCKS5 proxy, such as Tor");
+        FakeResolver resolver(
+            [](const QString &host) {
+                return host == "feeds.example.invalid" ? QList<QHostAddress>{QHostAddress(QHostAddress::LocalHost)}
+                                                       : QList<QHostAddress>{};
+            },
+            {QHostAddress(QHostAddress::LocalHost)});
+        const QUrl direct = server.url("/hidden");
+        const QUrl named(QString("http://feeds.example.invalid:%1/hidden").arg(server.serverPort()));
+        QCOMPARE(fetchWith(false, direct).error, refused);
+        QCOMPARE(fetchWith(true, named).error, refused);
+        {
+            QNetworkProxy blind(QNetworkProxy::Socks5Proxy, "127.0.0.1", 9);
+            blind.setCapabilities(blind.capabilities() & ~QNetworkProxy::HostNameLookupCapability);
+            OverlayProxies route({blind});
+            QCOMPARE(fetchWith(false, direct).error, refused);
+            QCOMPARE(fetchWith(true, named).error, refused);
+        }
+        QCOMPARE(server.requests.size(), 4);
+
+        FakeSocks5 socks;
+        OverlayProxies route({QNetworkProxy(QNetworkProxy::Socks5Proxy, "127.0.0.1", socks.serverPort())});
+        for (const auto &[publicHostsOnly, url] : {std::pair{false, direct}, std::pair{true, named}}) {
+            const FetchResult result = fetchWith(publicHostsOnly, url);
+            QVERIFY2(!result.ok() && !result.error.startsWith("refused"), qPrintable(result.error));
+        }
+        QCOMPARE(socks.requests, (QList<QByteArray>{"example.onion:80", "example.onion:80"}));
+        // A .exit name is refused even with the proxy.
+        const QUrl exitNamed(QString("http://feeds.example.invalid:%1/exit").arg(server.serverPort()));
+        for (const auto &[publicHostsOnly, url] : {std::pair{false, server.url("/exit")}, std::pair{true, exitNamed}})
+            QCOMPARE(fetchWith(publicHostsOnly, url).error,
+                     QString("refused a redirect to a .exit address: it chooses a Tor exit node"));
+        QCOMPARE(socks.requests.size(), 2);
+        QCOMPARE(resolver.asked, (QStringList{"feeds.example.invalid", "feeds.example.invalid",
+                                              "feeds.example.invalid", "feeds.example.invalid"}));
+        QCOMPARE(LookupGuard::takeOverlayLookups(), QStringList());
+    }
+
+    // Under publicHostsOnly an overlay name's redirects are followed here,
+    // not by Qt, so a redirect from an onion service to a name that resolves
+    // into the local network is looked up and refused.
+    void publicHostsOnlyJudgesRedirectsFromOverlayNames()
+    {
+        FakeHttpServer server;
+        server.serve("/feed", "<rss/>");
+        server.redirect("/inside", "http://inside.example.invalid/feed");
+        FakeSocks5 socks;
+        socks.tunnels.insert("example.onion", server.serverPort());
+        OverlayProxies route({QNetworkProxy(QNetworkProxy::Socks5Proxy, "127.0.0.1", socks.serverPort())});
+        FakeResolver resolver([](const QString &) { return QList<QHostAddress>{QHostAddress(QHostAddress::LocalHost)}; });
+        Fetcher fetcher;
+        Fetcher::Limits limits;
+        limits.publicHostsOnly = true;
+        limits.timeoutMs = 5000;
+        fetcher.setLimits(limits);
+
+        const FetchResult served = fetcher.get({QUrl("http://example.onion/feed"), {}, {}});
+        QVERIFY2(served.ok(), qPrintable(served.error));
+        QCOMPARE(served.body, QByteArray("<rss/>"));
+        QCOMPARE(server.requests.constLast().headers.value("host"), QByteArray("example.onion"));
+
+        const FetchResult result = fetcher.get({QUrl("http://example.onion/inside"), {}, {}});
+        QCOMPARE(result.error, QString("refused a redirect to a name that resolves to this machine or the local network"));
+        QCOMPARE(resolver.asked, QStringList{"inside.example.invalid"});
+        QCOMPARE(socks.requests, (QList<QByteArray>{"example.onion:80", "example.onion:80"}));
+        QCOMPARE(server.requests.size(), 2);
+        QCOMPARE(LookupGuard::takeOverlayLookups(), QStringList());
+    }
+
+    void videoProxyTakesOverlayNamesOnlyThroughASocksProxy()
+    {
+        FakeResolver resolver([](const QString &) { return QList<QHostAddress>{QHostAddress(QHostAddress::LocalHost)}; },
+                              {QHostAddress(QHostAddress::LocalHost)});
+        VideoProxy proxy;
+        QVERIFY(proxy.listen());
+        const QList<QByteArray> requests = {"CONNECT example.onion:443 HTTP/1.1\r\n\r\n",
+                                            "CONNECT EXAMPLE.ONION.:443 HTTP/1.1\r\n\r\n",
+                                            "GET http://site.i2p/v.mp4 HTTP/1.1\r\nHost: site.i2p\r\n\r\n"};
+        // Refused whatever the proxy.
+        const QByteArray longName = QString("%1.%1.%1.%1.%1.onion").arg(QString(60, 'a')).toLatin1();
+        const QList<QPair<QByteArray, QByteArray>> always = {
+            {"CONNECT host.node.exit:8443 HTTP/1.1\r\n\r\n", "refused a .exit address: it chooses a Tor exit node"},
+            {"CONNECT " + longName + ":443 HTTP/1.1\r\n\r\n", "refused a .onion address longer than 255 bytes"}};
+        const auto refusesAlways = [&] {
+            for (const auto &[request, reason] : always) {
+                const QByteArray answer = askProxy(proxy, request);
+                QVERIFY2(answer.startsWith("HTTP/1.1 403 ") && answer.contains(reason), request + answer);
+            }
+        };
+        {
+            QNetworkProxy blind(QNetworkProxy::Socks5Proxy, "127.0.0.1", 9);
+            blind.setCapabilities(blind.capabilities() & ~QNetworkProxy::HostNameLookupCapability);
+            QNetworkProxy listening(QNetworkProxy::Socks5Proxy, "127.0.0.1", 9);
+            listening.setCapabilities(listening.capabilities() & ~QNetworkProxy::TunnelingCapability);
+            for (const QList<QNetworkProxy> &proxies :
+                 {QList<QNetworkProxy>{QNetworkProxy(QNetworkProxy::NoProxy)},
+                  QList<QNetworkProxy>{QNetworkProxy(QNetworkProxy::HttpProxy, "127.0.0.1", 9)},
+                  QList<QNetworkProxy>{blind}, QList<QNetworkProxy>{listening}}) {
+                OverlayProxies route(proxies);
+                for (const QByteArray &request : requests) {
+                    const QByteArray answer = askProxy(proxy, request);
+                    QVERIFY2(answer.startsWith("HTTP/1.1 403 ") && answer.contains("needs a SOCKS5 proxy"),
+                             request + answer);
+                }
+                refusesAlways();
+                if (QTest::currentTestFailed())
+                    return;
+            }
+        }
+        QVERIFY(resolver.asked.isEmpty());
+
+        FakeSocks5 socks;
+        OverlayProxies route({QNetworkProxy(QNetworkProxy::Socks5Proxy, "127.0.0.1", socks.serverPort())});
+        for (const QByteArray &request : requests) {
+            const QByteArray answer = askProxy(proxy, request);
+            QVERIFY2(answer.startsWith("HTTP/1.1 502 "), request + answer);
+        }
+        refusesAlways();
+        if (QTest::currentTestFailed())
+            return;
+        QCOMPARE(socks.requests, (QList<QByteArray>{"example.onion:443", "example.onion.:443", "site.i2p:80"}));
+        QVERIFY(resolver.asked.isEmpty());
+        QCOMPARE(LookupGuard::takeOverlayLookups(), QStringList());
+        QTRY_COMPARE(proxy.connections(), 0);
     }
 
     // Under publicHostsOnly a name is looked up first, and refused when any

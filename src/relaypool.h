@@ -190,10 +190,10 @@ public:
     static bool isUsableRelay(const QUrl &url);
     // wss:// to a host that is not this machine or the local network: what
     // a relay hint from someone else's nprofile may name. A .onion, .i2p or
-    // .exit name, which only a proxy resolves, is refused, as the app has no
-    // such proxy and the name would leak to DNS. Those names are refused
-    // even where the system routes through Tor, as the app has no Tor proxy
-    // of its own. A home network name (.lan, .home, home.arpa) is refused
+    // .exit name (Fetcher::overlayNetwork()), which only a proxy resolves and
+    // which would leak to DNS, is refused even where the system routes through
+    // Tor: unlike Fetcher, the pool never takes such a name from someone else
+    // to a proxy. A home network name (.lan, .home, home.arpa) is refused
     // too, unless `source` is Own (HintSource). This judges the name alone;
     // when a query or publish opens a relay that passed it with `source`
     // Others and is not one of the pool's own relays, the name is looked up
@@ -211,10 +211,6 @@ public:
     // relayUrl(relay) as a string: the relay's key, by which a query asks it
     // once.
     static QString relayKey(const QString &relay);
-    // An onion service, which cannot be reached without Tor and whose name
-    // would leak to DNS, so a relay someone else named is never one
-    // (isPublicRelay()).
-    static bool isOnion(const QUrl &url);
 #ifdef READSTR_TESTS
     // Only in the test build: relays isPublicRelay() takes as public, as
     // they are written, so a FakeRelay on loopback can stand in for a relay

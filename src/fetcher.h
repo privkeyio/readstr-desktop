@@ -4,12 +4,14 @@
 #include <QHostAddress>
 #include <QList>
 #include <QNetworkAccessManager>
+#include <QNetworkProxy>
 #include <QObject>
 #include <QSet>
 #include <QString>
 #include <QUrl>
 #include <functional>
 #include <memory>
+#include <optional>
 
 struct FetchRequest {
     QUrl url;
@@ -92,6 +94,17 @@ public:
         // turn (IPv4 first, at most four), within the one deadline, moving
         // on only when an address cannot be connected to at all, as Qt would
         // for a name it looked up itself.
+        //
+        // A .onion or .i2p name (overlayNetwork()) is the exception: it is
+        // fetched only through a SOCKS5 proxy that looks names up itself
+        // (refusedOverlayHost()), so it is not looked up here, and goes to
+        // that proxy by name rather than pinned. No DNS answer can point it
+        // into the local network; where it leads is up to the proxy's
+        // network, as for any request the proxy makes. Its redirects are
+        // still followed here, each hop checked as above. Since nothing pins
+        // it, a URL someone else wrote can still make the app send a GET to
+        // any onion service the user's Tor client reaches, without seeing
+        // the answer; what that service does with the request is its own.
         bool publicHostsOnly = false;
         // Refuses a port other than the scheme's own (80 for http, 443 for
         // https), on the first request and on every redirect, so a URL from
@@ -167,6 +180,40 @@ public:
     // nprofile, relay list and bunker URI may still name one, since a user
     // may run a feed or a relay on one.
     static bool isHomeNetworkName(const QString &host);
+    // The network outside the DNS that `host` names a place in: "onion" for
+    // a Tor onion service, "i2p" for I2P, "exit" for Tor's exit notation, or
+    // empty for any other host. Case and a trailing dot make no difference,
+    // and a look-alike (onion.example, example.onionx) is in none. Only a
+    // proxy for that network can reach such a name, and looking it up here
+    // would hand it to the system's resolver, and so to whoever answers its
+    // DNS. RelayPool::isPublicRelay() refuses these for relays whatever the
+    // proxy.
+    static QString overlayNetwork(const QString &host);
+    // The proxy a request for `url` goes through, when it is one that can be
+    // handed an overlayNetwork() name: a SOCKS5 proxy that looks names up
+    // itself (QNetworkProxy::HostNameLookupCapability). It is the first of
+    // the proxies the application's or the system's configuration picks for
+    // `url`, the one Qt uses. No proxy, an HTTP proxy, a SOCKS5 proxy that
+    // leaves the lookup to us or cannot carry a connection
+    // (QNetworkProxy::TunnelingCapability), or any other kind gives nullopt.
+    // Without an application factory Qt asks the system's proxy settings,
+    // and a PAC script there runs with the name and may look it up itself.
+    // To go through Tor, set http_proxy and https_proxy to
+    // socks5://127.0.0.1:9050; Qt here ignores all_proxy.
+    static std::optional<QNetworkProxy> nameResolvingProxy(const QUrl &url);
+    // Why `url` is refused, as in "a .onion address: it needs a SOCKS5
+    // proxy, such as Tor", when its host is in an overlayNetwork() and there
+    // is no nameResolvingProxy() for it; empty otherwise. A .exit name is
+    // always refused, whatever the proxy, since it lets whoever wrote the
+    // URL choose the Tor exit node, and so is a name too long for SOCKS5 to
+    // carry (255 bytes). Fetcher refuses such a URL on the first request
+    // and on every redirect, with or without Limits::publicHostsOnly, before
+    // anything is looked up or sent, and the video proxy refuses such a
+    // host. One that has the proxy is never looked up here: the request
+    // goes to the proxy by name, the one checked, which Fetcher hands Qt
+    // rather than let it ask again. When `proxy` is given it is set to that
+    // proxy, so the settings are asked once.
+    static QString refusedOverlayHost(const QUrl &url, std::optional<QNetworkProxy> *proxy = nullptr);
 
     // Takes a lookup's addresses, or its error.
     using Answer = std::function<void(const QList<QHostAddress> &addresses, const QString &error)>;
