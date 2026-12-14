@@ -808,13 +808,22 @@ private:
 
 // While it lives, every .onion, .i2p and .exit host gets `proxy` from the
 // application's proxy factory, and every other host none, but question
-// number `sleepOn` (from 1) about `slow` takes `sleepMs`: a PAC file or
+// number `sleepOn` (from 1) about `host` takes `sleepMs`: a PAC file or
 // system service that blocks once.
 class SlowOverlayProxies {
 public:
+    struct Pause {
+        QString host;
+        int sleepMs;
+        int sleepOn = 1;
+    };
     SlowOverlayProxies(const QNetworkProxy &proxy, const QString &slow, int sleepMs, int sleepOn = 1)
+        : SlowOverlayProxies(proxy, {{slow, sleepMs, sleepOn}})
     {
-        QNetworkProxyFactory::setApplicationProxyFactory(new Factory(proxy, slow, sleepMs, sleepOn));
+    }
+    SlowOverlayProxies(const QNetworkProxy &proxy, const QList<Pause> &pauses)
+    {
+        QNetworkProxyFactory::setApplicationProxyFactory(new Factory(proxy, pauses));
     }
     ~SlowOverlayProxies() { QNetworkProxyFactory::setApplicationProxyFactory(nullptr); }
     SlowOverlayProxies(const SlowOverlayProxies &) = delete;
@@ -823,25 +832,26 @@ public:
 private:
     class Factory : public QNetworkProxyFactory {
     public:
-        Factory(const QNetworkProxy &proxy, const QString &slow, int sleepMs, int sleepOn)
-            : m_proxy(proxy), m_slow(slow), m_sleepMs(sleepMs), m_sleepOn(sleepOn)
+        Factory(const QNetworkProxy &proxy, const QList<Pause> &pauses) : m_proxy(proxy), m_pauses(pauses)
         {
+            m_asked.resize(m_pauses.size());
         }
         QList<QNetworkProxy> queryProxy(const QNetworkProxyQuery &query) override
         {
             if (Fetcher::overlayNetwork(query.peerHostName()).isEmpty())
                 return {QNetworkProxy(QNetworkProxy::NoProxy)};
-            if (query.peerHostName() == m_slow && m_asked.fetchAndAddOrdered(1) + 1 == m_sleepOn)
-                QThread::msleep(m_sleepMs);
+            for (qsizetype i = 0; i < m_pauses.size(); ++i) {
+                const Pause &pause = m_pauses[i];
+                if (query.peerHostName() == pause.host && m_asked[i].fetchAndAddOrdered(1) + 1 == pause.sleepOn)
+                    QThread::msleep(pause.sleepMs);
+            }
             return {m_proxy};
         }
 
     private:
         QNetworkProxy m_proxy;
-        QString m_slow;
-        int m_sleepMs;
-        int m_sleepOn;
-        QAtomicInt m_asked = 0;
+        QList<Pause> m_pauses;
+        QList<QAtomicInt> m_asked;
     };
 };
 
@@ -30057,8 +30067,10 @@ while IFS= read -r line; do printf '%s\n' "${line%$'\r'}"; done <&3 > "$READSTR_
     }
 
     // A redirect Qt follows to an overlay name starts the fetch over with
-    // what is left of the deadline; when a later check of that name's proxy
-    // uses it up, the error still names the timeout asked for.
+    // only what is left of the deadline, not a fresh one: after the first
+    // check of a.onion's proxy has spent part of it, a later check of
+    // b.onion's that is shorter than the whole timeout but longer than what
+    // is left uses it up, and the error still names the timeout asked for.
     void fetcherNamesTheTimeoutAfterARestart()
     {
         FakeHttpServer server;
@@ -30073,14 +30085,14 @@ while IFS= read -r line; do printf '%s\n' "${line%$'\r'}"; done <&3 > "$READSTR_
         // The first question about b.onion judges the redirect, the second
         // the restarted fetch's name, the third picks its route.
         for (const int sleepOn : {2, 3}) {
-            SlowOverlayProxies route(proxy, "b.onion", 500, sleepOn);
+            SlowOverlayProxies route(proxy, {{"a.onion", 250}, {"b.onion", 450, sleepOn}});
             Fetcher fetcher;
             Fetcher::Limits limits;
-            limits.timeoutMs = 300;
+            limits.timeoutMs = 600;
             fetcher.setLimits(limits);
             socks.requests.clear();
             FetchResult result = fetcher.get({QUrl("http://a.onion/hop"), {}, {}});
-            QVERIFY2(result.error == "timed out after 0.3 s", qPrintable(QString::number(sleepOn) + ": " + result.error));
+            QVERIFY2(result.error == "timed out after 0.6 s", qPrintable(QString::number(sleepOn) + ": " + result.error));
             QCOMPARE(socks.requests, QList<QByteArray>{"a.onion:80"});
             // Answered at once, the same fetch goes through, given time for
             // its tunnels on a loaded machine.
