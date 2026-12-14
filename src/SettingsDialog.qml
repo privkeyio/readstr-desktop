@@ -59,8 +59,17 @@ Dialog {
             text: qsTr("Load remote images")
             checked: backend.settings.loadRemoteImages
             onToggled: backend.settings.loadRemoteImages = checked
-            Keys.onReturnPressed: { toggle(); toggled() }
-            Keys.onEnterPressed: { toggle(); toggled() }
+            // Once for a held key, and only with no Ctrl, Shift or Alt: the
+            // Return that picked Settings… in the menu may still be held.
+            Keys.onReturnPressed: event => toggleOnce(event)
+            Keys.onEnterPressed: event => toggleOnce(event)
+
+            function toggleOnce(event) {
+                if ((event.modifiers & ~Qt.KeypadModifier) === Qt.NoModifier && !event.isAutoRepeat) {
+                    toggle()
+                    toggled()
+                }
+            }
         }
 
         Label {

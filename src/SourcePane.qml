@@ -52,6 +52,13 @@ Rectangle {
         return Math.max(220, Math.min(widest + menu.leftPadding + menu.rightPadding, pane.Window.width / 2))
     }
 
+    // Opens the ⋮ menu from the keyboard, under its button, with nothing
+    // highlighted: the first Down or Up picks an item, so Return alone does
+    // nothing. On close the popup gives the keyboard back to whatever had it.
+    function openAppMenu() {
+        appMenu.popup(moreButton, pane.LayoutMirroring.enabled ? moreButton.width - appMenu.width : 0, moreButton.height)
+    }
+
     signal activated()
     signal addRequested()
     signal unsubscribeRequested(var feedId, string feedTitle)
@@ -105,6 +112,8 @@ Rectangle {
             }
 
             ToolButton {
+                id: moreButton
+                objectName: "moreButton"
                 text: "⋮"
                 font.pixelSize: 18
                 focusPolicy: Qt.NoFocus
