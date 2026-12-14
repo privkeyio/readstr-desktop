@@ -276,11 +276,17 @@ private:
 
     void check(const QUrl &url) {
         const QString host = url.host();
+        // Judging an overlay name asks for its proxy, which can block, so
+        // the time to connect counts from before it.
+        m_timer.start(m_limits.connectTimeoutMs);
         if (const QString overlay = Fetcher::refusedOverlayHost(url, &m_proxy); !overlay.isEmpty())
             return refuse(403, "refused " + overlay.toUtf8());
         if (Fetcher::isLocalHost(host) || Fetcher::isHomeNetworkName(host))
             return refuse(403, "refused a host on this machine or the local network");
-        m_timer.start(m_limits.connectTimeoutMs);
+        // A timer past due has not run yet, and a connection made before it
+        // runs would restart it.
+        if (m_timer.remainingTime() == 0)
+            return refuse(504, "could not reach the host in time");
         // An overlay name goes by name to the SOCKS5 proxy that passed it,
         // which looks it up: a lookup here would leak it.
         if (m_proxy) {

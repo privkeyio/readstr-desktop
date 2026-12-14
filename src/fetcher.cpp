@@ -128,6 +128,11 @@ bool notConnected(QNetworkReply::NetworkError error) {
 QString timedOut(const Fetcher::Limits &limits) {
     return QStringLiteral("timed out after %1 s").arg(limits.timeoutMs / 1000.0);
 }
+
+QString tooManyRedirects(const Fetcher::Limits &limits) {
+    return QStringLiteral("more than %1 redirects")
+        .arg(limits.statedMaxRedirects < 0 ? limits.maxRedirects : limits.statedMaxRedirects);
+}
 }
 
 // Qt picks a request's proxy by the URL it sends to, which for a pinned
@@ -369,6 +374,10 @@ void Fetcher::fetchWithin(const FetchRequest &request, std::function<void(const 
                           const Limits &limits, int hops, qint64 budgetMs) {
     FetchResult result;
     result.url = request.url;
+    // Checking an overlay name asks for its proxy, which can block as in
+    // send(), so that time comes out of the budget too.
+    QElapsedTimer checking;
+    checking.start();
     if (!isWebUrl(request.url))
         result.error = QStringLiteral("only http and https URLs can be fetched");
     else if (const QString overlay = refusedOverlayHost(request.url); !overlay.isEmpty())
@@ -377,11 +386,13 @@ void Fetcher::fetchWithin(const FetchRequest &request, std::function<void(const 
         result.error = QStringLiteral("refused a host on this machine or the local network");
     else if (limits.defaultPortsOnly && !refusedPort(request.url).isEmpty())
         result.error = QStringLiteral("refused ") + refusedPort(request.url);
+    const qint64 budget = (budgetMs < 0 ? limits.timeoutMs : budgetMs) - checking.elapsed();
+    if (result.error.isEmpty() && budget <= 0)
+        result.error = timedOut(limits);
     if (!result.error.isEmpty()) {
         QTimer::singleShot(0, this, [done, result] { done(result); });
         return;
     }
-    const qint64 budget = budgetMs < 0 ? limits.timeoutMs : budgetMs;
     // An overlay name passed refusedOverlayHost() above, so its proxy looks
     // it up; a lookup here would leak it.
     if (!limits.publicHostsOnly || !overlayNetwork(request.url.host()).isEmpty()) {
@@ -643,6 +654,8 @@ void Fetcher::send(const FetchRequest &request, std::function<void(const FetchRe
         // Past the deadline when it is not positive, even if the deadline's
         // timer has not run yet; then no further request is started.
         const qint64 remainingMs = deadline->remainingTime();
+        QElapsedTimer since;
+        since.start();
         deadline->stop();
         reply->deleteLater();
         const int status = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
@@ -670,9 +683,12 @@ void Fetcher::send(const FetchRequest &request, std::function<void(const FetchRe
             result.finalUrl = state->current;
             result.status = status;
             result.error = refusedRedirect(state->current, next, limits);
+            // Judging an overlay target asks for its proxy, which can block,
+            // so the time left is taken after it.
+            const qint64 leftMs = remainingMs - since.elapsed();
             if (result.error.isEmpty() && hops >= limits.maxRedirects)
-                result.error = QStringLiteral("more than %1 redirects").arg(limits.maxRedirects);
-            if (result.error.isEmpty() && remainingMs <= 0)
+                result.error = tooManyRedirects(limits);
+            if (result.error.isEmpty() && leftMs <= 0)
                 result.error = timedOut(limits);
             if (!result.error.isEmpty())
                 return done(result);
@@ -687,7 +703,7 @@ void Fetcher::send(const FetchRequest &request, std::function<void(const FetchRe
                 hop.lastModified.clear();
                 hop.received += received;
                 done(hop);
-            }, limits, hops + 1, remainingMs);
+            }, limits, hops + 1, leftMs);
             return;
         }
         if (state->restartAt.isValid() && state->error.isEmpty()) {
@@ -702,8 +718,9 @@ void Fetcher::send(const FetchRequest &request, std::function<void(const FetchRe
             // the redirects, so restarts don't stretch the limits of the
             // fetch.
             Limits remaining = limits;
-            remaining.timeoutMs = int(remainingMs);
             remaining.maxRedirects = qMax(0, limits.maxRedirects - state->hops);
+            if (remaining.statedMaxRedirects < 0)
+                remaining.statedMaxRedirects = limits.maxRedirects;
             fetchWithin({state->restartAt, {}, {}},
                         [url = result.url, received = result.received, permanent = state->permanent,
                          done](FetchResult restarted) {
@@ -714,7 +731,7 @@ void Fetcher::send(const FetchRequest &request, std::function<void(const FetchRe
                 restarted.lastModified.clear();
                 restarted.received += received;
                 done(restarted);
-            }, remaining);
+            }, remaining, 0, remainingMs);
             return;
         }
         if (state->error.isEmpty() && reply->error() == QNetworkReply::NoError) {
@@ -732,7 +749,7 @@ void Fetcher::send(const FetchRequest &request, std::function<void(const FetchRe
         if (!state->error.isEmpty())
             result.error = state->error;
         else if (reply->error() == QNetworkReply::TooManyRedirectsError)
-            result.error = QStringLiteral("more than %1 redirects").arg(limits.maxRedirects);
+            result.error = tooManyRedirects(limits);
         // The first URL was checked to be http(s), so an unknown scheme can
         // only come from a redirect Qt refused before asking us (file:, data:).
         else if (reply->error() == QNetworkReply::ProtocolUnknownError)

@@ -118,6 +118,12 @@ public:
         // headers give an error status or a type other than image/*, rather
         // than downloading a body nobody will look at.
         bool images = false;
+        // The redirect limit an error names, when it differs from
+        // maxRedirects: a fetch that starts over gets only what is left of
+        // the limit, but its error still names the limit asked for. Unset
+        // (negative) means maxRedirects. Last, so callers that list the
+        // fields above in order are unaffected.
+        int statedMaxRedirects = -1;
     };
 
     explicit Fetcher(QObject *parent = nullptr);

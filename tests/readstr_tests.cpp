@@ -806,6 +806,45 @@ private:
     };
 };
 
+// While it lives, every .onion, .i2p and .exit host gets `proxy` from the
+// application's proxy factory, and every other host none, but question
+// number `sleepOn` (from 1) about `slow` takes `sleepMs`: a PAC file or
+// system service that blocks once.
+class SlowOverlayProxies {
+public:
+    SlowOverlayProxies(const QNetworkProxy &proxy, const QString &slow, int sleepMs, int sleepOn = 1)
+    {
+        QNetworkProxyFactory::setApplicationProxyFactory(new Factory(proxy, slow, sleepMs, sleepOn));
+    }
+    ~SlowOverlayProxies() { QNetworkProxyFactory::setApplicationProxyFactory(nullptr); }
+    SlowOverlayProxies(const SlowOverlayProxies &) = delete;
+    SlowOverlayProxies &operator=(const SlowOverlayProxies &) = delete;
+
+private:
+    class Factory : public QNetworkProxyFactory {
+    public:
+        Factory(const QNetworkProxy &proxy, const QString &slow, int sleepMs, int sleepOn)
+            : m_proxy(proxy), m_slow(slow), m_sleepMs(sleepMs), m_sleepOn(sleepOn)
+        {
+        }
+        QList<QNetworkProxy> queryProxy(const QNetworkProxyQuery &query) override
+        {
+            if (Fetcher::overlayNetwork(query.peerHostName()).isEmpty())
+                return {QNetworkProxy(QNetworkProxy::NoProxy)};
+            if (query.peerHostName() == m_slow && m_asked.fetchAndAddOrdered(1) + 1 == m_sleepOn)
+                QThread::msleep(m_sleepMs);
+            return {m_proxy};
+        }
+
+    private:
+        QNetworkProxy m_proxy;
+        QString m_slow;
+        int m_sleepMs;
+        int m_sleepOn;
+        QAtomicInt m_asked = 0;
+    };
+};
+
 class ReadstrTests : public QObject {
     Q_OBJECT
 
@@ -29966,6 +30005,127 @@ while IFS= read -r line; do printf '%s\n' "${line%$'\r'}"; done <&3 > "$READSTR_
         QCOMPARE(LookupGuard::takeOverlayLookups(), QStringList());
     }
 
+    // Judging an overlay name asks for its proxy, which can block; that time
+    // comes out of the fetch's budget, on a first request, on a redirect
+    // followed here and on one Qt follows, so a slow answer cannot stretch
+    // the deadline.
+    void fetcherCountsTheTimeToCheckAnOverlayProxy()
+    {
+        FakeHttpServer server;
+        server.serve("/feed", "<rss/>");
+        server.redirect("/hop", "http://b.onion/feed");
+        FakeSocks5 socks;
+        socks.tunnels.insert("a.onion", server.serverPort());
+        socks.tunnels.insert("b.onion", server.serverPort());
+        const QNetworkProxy proxy(QNetworkProxy::Socks5Proxy, "127.0.0.1", socks.serverPort());
+        FakeResolver resolver([](const QString &) { return QList<QHostAddress>{QHostAddress(QHostAddress::LocalHost)}; },
+                              {QHostAddress(QHostAddress::LocalHost)});
+        struct Case {
+            bool publicHostsOnly;
+            QString slow;
+            QUrl url;
+            QList<QByteArray> sent;
+        };
+        const QList<Case> cases = {
+            {false, "a.onion", QUrl("http://a.onion/feed"), {}},
+            {true, "a.onion", QUrl("http://a.onion/feed"), {}},
+            {false, "b.onion", QUrl("http://a.onion/hop"), {"a.onion:80"}},
+            {true, "b.onion", QUrl("http://a.onion/hop"), {"a.onion:80"}},
+        };
+        for (const Case &next : cases) {
+            SlowOverlayProxies route(proxy, next.slow, 500);
+            Fetcher fetcher;
+            Fetcher::Limits limits;
+            limits.publicHostsOnly = next.publicHostsOnly;
+            limits.timeoutMs = 300;
+            fetcher.setLimits(limits);
+            const QString which = QString("%1 %2").arg(next.url.toString()).arg(next.publicHostsOnly);
+            socks.requests.clear();
+            FetchResult result = fetcher.get({next.url, {}, {}});
+            QVERIFY2(result.error == "timed out after 0.3 s", qPrintable(which + ": " + result.error));
+            QVERIFY2(socks.requests == next.sent, qPrintable(which));
+            // Answered at once, the same fetch goes through, given time for
+            // its tunnels on a loaded machine.
+            limits.timeoutMs = 5000;
+            fetcher.setLimits(limits);
+            result = fetcher.get({next.url, {}, {}});
+            QVERIFY2(result.ok(), qPrintable(which + ": " + result.error));
+            QCOMPARE(result.body, QByteArray("<rss/>"));
+        }
+        QVERIFY(resolver.asked.isEmpty());
+        QCOMPARE(LookupGuard::takeOverlayLookups(), QStringList());
+    }
+
+    // A redirect Qt follows to an overlay name starts the fetch over with
+    // what is left of the deadline; when a later check of that name's proxy
+    // uses it up, the error still names the timeout asked for.
+    void fetcherNamesTheTimeoutAfterARestart()
+    {
+        FakeHttpServer server;
+        server.serve("/feed", "<rss/>");
+        server.redirect("/hop", "http://b.onion/feed");
+        FakeSocks5 socks;
+        socks.tunnels.insert("a.onion", server.serverPort());
+        socks.tunnels.insert("b.onion", server.serverPort());
+        const QNetworkProxy proxy(QNetworkProxy::Socks5Proxy, "127.0.0.1", socks.serverPort());
+        FakeResolver resolver([](const QString &) { return QList<QHostAddress>{QHostAddress(QHostAddress::LocalHost)}; },
+                              {QHostAddress(QHostAddress::LocalHost)});
+        // The first question about b.onion judges the redirect, the second
+        // the restarted fetch's name, the third picks its route.
+        for (const int sleepOn : {2, 3}) {
+            SlowOverlayProxies route(proxy, "b.onion", 500, sleepOn);
+            Fetcher fetcher;
+            Fetcher::Limits limits;
+            limits.timeoutMs = 300;
+            fetcher.setLimits(limits);
+            socks.requests.clear();
+            FetchResult result = fetcher.get({QUrl("http://a.onion/hop"), {}, {}});
+            QVERIFY2(result.error == "timed out after 0.3 s", qPrintable(QString::number(sleepOn) + ": " + result.error));
+            QCOMPARE(socks.requests, QList<QByteArray>{"a.onion:80"});
+            // Answered at once, the same fetch goes through, given time for
+            // its tunnels on a loaded machine.
+            limits.timeoutMs = 5000;
+            fetcher.setLimits(limits);
+            result = fetcher.get({QUrl("http://a.onion/hop"), {}, {}});
+            QVERIFY2(result.ok(), qPrintable(QString::number(sleepOn) + ": " + result.error));
+            QCOMPARE(result.body, QByteArray("<rss/>"));
+        }
+        QVERIFY(resolver.asked.isEmpty());
+        QCOMPARE(LookupGuard::takeOverlayLookups(), QStringList());
+    }
+
+    // A fetch that starts over, for a redirect to an overlay name or one
+    // that drops the validators, gets only what is left of the redirect
+    // limit, but its error names the limit asked for.
+    void fetcherNamesTheRedirectLimitAfterARestart()
+    {
+        FakeHttpServer server;
+        server.serve("/feed", "<rss/>");
+        server.redirect("/hidden", "http://example.onion/again");
+        server.redirect("/again", "/feed");
+        server.redirect("/validated", "/again");
+        FakeSocks5 socks;
+        socks.tunnels.insert("example.onion", server.serverPort());
+        OverlayProxies route({QNetworkProxy(QNetworkProxy::Socks5Proxy, "127.0.0.1", socks.serverPort())});
+        const QList<FetchRequest> requests = {{server.url("/hidden"), {}, {}},
+                                              {server.url("/validated"), "\"v1\"", {}}};
+        for (const FetchRequest &request : requests) {
+            Fetcher fetcher;
+            Fetcher::Limits limits;
+            limits.timeoutMs = 5000;
+            limits.maxRedirects = 1;
+            fetcher.setLimits(limits);
+            const FetchResult refused = fetcher.get(request);
+            QVERIFY2(refused.error == "more than 1 redirects", qPrintable(request.url.toString() + ": " + refused.error));
+            limits.maxRedirects = 2;
+            fetcher.setLimits(limits);
+            const FetchResult result = fetcher.get(request);
+            QVERIFY2(result.ok(), qPrintable(request.url.toString() + ": " + result.error));
+            QCOMPARE(result.body, QByteArray("<rss/>"));
+        }
+        QCOMPARE(LookupGuard::takeOverlayLookups(), QStringList());
+    }
+
     void videoProxyTakesOverlayNamesOnlyThroughASocksProxy()
     {
         FakeResolver resolver([](const QString &) { return QList<QHostAddress>{QHostAddress(QHostAddress::LocalHost)}; },
@@ -30018,6 +30178,68 @@ while IFS= read -r line; do printf '%s\n' "${line%$'\r'}"; done <&3 > "$READSTR_
         if (QTest::currentTestFailed())
             return;
         QCOMPARE(socks.requests, (QList<QByteArray>{"example.onion:443", "example.onion.:443", "site.i2p:80"}));
+        QVERIFY(resolver.asked.isEmpty());
+        QCOMPARE(LookupGuard::takeOverlayLookups(), QStringList());
+
+        // A name the SOCKS5 proxy reaches is reached through it, by a plain
+        // GET and through a CONNECT tunnel, and the origin's answer comes back.
+        FakeHttpServer origin;
+        origin.serve("/v.mp4", "video", "video/mp4");
+        socks.tunnels.insert("example.onion", origin.serverPort());
+        socks.requests.clear();
+        const QByteArray answer =
+            askProxy(proxy, "GET http://example.onion/v.mp4 HTTP/1.1\r\nHost: example.onion\r\n\r\n");
+        QVERIFY2(answer.startsWith("HTTP/1.1 200 OK\r\n") && answer.endsWith("\r\n\r\nvideo"), answer);
+        {
+            ProxyClient client(proxy.port());
+            client.send("CONNECT example.onion:80 HTTP/1.1\r\n\r\n");
+            QCOMPARE(client.waitFor("\r\n\r\n"), QByteArray("HTTP/1.1 200 Connection established\r\n\r\n"));
+            client.send("GET /v.mp4 HTTP/1.1\r\nHost: example.onion\r\n\r\n");
+            const QByteArray tunneled = client.untilClosed();
+            QVERIFY2(tunneled.contains("\r\n\r\nHTTP/1.1 200 OK\r\n") && tunneled.endsWith("\r\n\r\nvideo"), tunneled);
+            QVERIFY(client.closed());
+        }
+        QCOMPARE(origin.requests.size(), 2);
+        for (const FakeHttpServer::Request &request : origin.requests) {
+            QCOMPARE(request.path, QByteArray("/v.mp4"));
+            QCOMPARE(request.headers.value("host"), QByteArray("example.onion"));
+        }
+        QCOMPARE(socks.requests, (QList<QByteArray>{"example.onion:80", "example.onion:80"}));
+        QVERIFY(resolver.asked.isEmpty());
+        QCOMPARE(LookupGuard::takeOverlayLookups(), QStringList());
+        QTRY_COMPARE(proxy.connections(), 0);
+    }
+
+    // Judging an overlay name asks for its proxy, which can block; that
+    // time counts toward the time to connect, so a slow answer cannot
+    // stretch it.
+    void videoProxyCountsTheTimeToCheckAnOverlayProxy()
+    {
+        FakeResolver resolver([](const QString &) { return QList<QHostAddress>{QHostAddress(QHostAddress::LocalHost)}; },
+                              {QHostAddress(QHostAddress::LocalHost)});
+        FakeHttpServer origin;
+        origin.serve("/v.mp4", "video", "video/mp4");
+        FakeSocks5 socks;
+        socks.tunnels.insert("example.onion", origin.serverPort());
+        SlowOverlayProxies route(QNetworkProxy(QNetworkProxy::Socks5Proxy, "127.0.0.1", socks.serverPort()),
+                                 "example.onion", 500);
+        VideoProxy proxy;
+        VideoProxy::Limits limits;
+        limits.connectTimeoutMs = 300;
+        proxy.setLimits(limits);
+        QVERIFY(proxy.listen());
+        const QByteArray request = "GET http://example.onion/v.mp4 HTTP/1.1\r\nHost: example.onion\r\n\r\n";
+        QByteArray answer = askProxy(proxy, request);
+        QVERIFY2(answer.startsWith("HTTP/1.1 504 "), answer);
+        QVERIFY(socks.requests.isEmpty());
+        // Answered at once, the same request goes through, given time for
+        // its tunnel on a loaded machine.
+        limits.connectTimeoutMs = 5000;
+        proxy.setLimits(limits);
+        answer = askProxy(proxy, request);
+        QVERIFY2(answer.startsWith("HTTP/1.1 200 OK\r\n") && answer.endsWith("\r\n\r\nvideo"), answer);
+        QCOMPARE(socks.requests, QList<QByteArray>{"example.onion:80"});
+        QCOMPARE(origin.requests.size(), 1);
         QVERIFY(resolver.asked.isEmpty());
         QCOMPARE(LookupGuard::takeOverlayLookups(), QStringList());
         QTRY_COMPARE(proxy.connections(), 0);
