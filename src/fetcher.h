@@ -161,21 +161,24 @@ public:
     // networks use for their own hosts (.lan, .home, home.arpa, fritz.box,
     // .intranet, .corp, .private). They are refused under
     // Limits::publicHostsOnly, for URLs someone else names, and for relays
-    // someone else names (RelayPool::isPublicRelay()), but not by
-    // isLocalHost: the user's own Sync with Nostr nprofile, relay list and
-    // bunker URI may still name one, since a user may run a feed or a relay
-    // on one.
+    // someone else names (RelayPool::isPublicRelay(), which judges the name
+    // alone; the pool's RelayDialer checks the addresses when it opens such
+    // a relay), but not by isLocalHost: the user's own Sync with Nostr
+    // nprofile, relay list and bunker URI may still name one, since a user
+    // may run a feed or a relay on one.
     static bool isHomeNetworkName(const QString &host);
 
     // Takes a lookup's addresses, or its error.
     using Answer = std::function<void(const QList<QHostAddress> &addresses, const QString &error)>;
-    // Looks `name` up as publicHostsOnly does, with the system's resolver
+    // Looks `name` up as publicHostsOnly does (and the video proxy, and
+    // RelayPool for a relay someone else named), with the system's resolver
     // (or the test build's), and calls `answer` once, always queued, on
     // `context`'s thread, the thread this is called on, and never once
     // `context` is gone. Returns the system lookup's id, for
     // QHostInfo::abortHostLookup, or -1 when there is none to give up.
     static int lookUpHost(const QString &name, QObject *context, Answer answer);
-    // publicHostsOnly's rule for a name's addresses: every one must be
+    // publicHostsOnly's rule for a name's addresses, which the video proxy
+    // and RelayPool's relays someone else named share: every one must be
     // public (isLocalHost refuses none of them). One local address among
     // public ones is enough to refuse the name: which of them a connection
     // would use is not up to us, and a name that names the local network at

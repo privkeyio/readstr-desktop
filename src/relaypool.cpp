@@ -4,14 +4,18 @@
 #include <QEventLoop>
 #include <QHash>
 #include <QHostAddress>
+#include <QHostInfo>
 #include <QJsonArray>
 #include <QJsonDocument>
+#include <QNetworkProxy>
 #include <QPointer>
 #include <QRandomGenerator>
 #include <QRegularExpression>
 #include <QSet>
 #include <QTimer>
 #include <QWebSocket>
+#include <algorithm>
+#include <optional>
 
 #include "feedparser.h"
 #include "fetcher.h"
@@ -61,6 +65,169 @@ QString bareHost(const QUrl &url) {
 bool isInDomain(const QString &host, QLatin1String domain) {
     return host == domain || (host.endsWith(domain) && host.at(host.size() - domain.size() - 1) == '.');
 }
+
+// Only in the test build: a relay in RelayPool::publicRelaysForTests whose
+// host is a literal address passes the address check too, so a FakeRelay on
+// 127.0.0.1 can stand in for a relay someone else named.
+bool listedForTests(const QUrl &url) {
+#ifdef READSTR_TESTS
+    return RelayPool::publicRelaysForTests.contains(url.toString(QUrl::FullyEncoded));
+#else
+    Q_UNUSED(url);
+    return false;
+#endif
+}
+
+// Whether a socket that failed before connecting could not reach its address
+// at all, so another of the relay's checked addresses may still answer. A
+// TLS failure is not one: the certificate checked is the name's. Through a
+// proxy, the proxy's own errors (ProxyConnectionRefusedError and the like)
+// are not either, and end the relay. A handshake the server rejects may be
+// reported as refused, and then moves on to the next checked address too.
+bool notConnected(QAbstractSocket::SocketError error) {
+    return error == QAbstractSocket::ConnectionRefusedError || error == QAbstractSocket::NetworkError
+        || error == QAbstractSocket::SocketTimeoutError;
+}
+
+QNetworkRequest relayRequest(const QUrl &url) {
+    QNetworkRequest request{url};
+    request.setHeader(QNetworkRequest::UserAgentHeader, QByteArray("readstr-desktop/" READSTR_VERSION));
+    return request;
+}
+
+bool isSecure(const QUrl &url) {
+    return url.scheme().compare(QLatin1String("wss"), Qt::CaseInsensitive) == 0;
+}
+
+// Opens a relay's WebSocket. A relay someone else named (`checked`) is
+// looked up first, as Fetcher::Limits::publicHostsOnly does, and refused
+// unless every address is public (Fetcher::allPublic); `refused` gets why,
+// from the event loop. The socket then goes to a checked address itself, so
+// a second answer to the same name (DNS rebinding) cannot move it, with the
+// name in the handshake's Host header, and over wss:// as the name TLS
+// sends (SNI) and verifies the certificate against. The proxy, if any, is
+// the one Qt would pick for the name, not the address, as the user's rules
+// name hosts; it is asked for the checked address. The checked addresses
+// are tried in turn (Fetcher::connectionCandidates), moving on only when one
+// cannot be connected to at all (notConnected), within the caller's connect
+// timeout.
+class RelayDialer : public QObject {
+public:
+    RelayDialer(QWebSocket *socket, std::function<void(const QString &)> refused, QObject *parent = nullptr)
+        : QObject(parent), m_socket(socket), m_refused(std::move(refused)) {
+        connect(socket, &QWebSocket::connected, this, [this] { m_candidates.clear(); });
+    }
+    ~RelayDialer() override { stop(); }
+
+    void open(const QUrl &url, bool checked) {
+        stop();
+        m_url = url;
+        if (!checked) {
+            m_socket->open(relayRequest(url));
+            return;
+        }
+        // A literal address is its own pin.
+        const QHostAddress literal(url.host());
+        if (!literal.isNull()) {
+            if (Fetcher::allPublic({literal}) || listedForTests(url))
+                m_socket->open(relayRequest(url));
+            else
+                QMetaObject::invokeMethod(
+                    this,
+                    [this, attempt = m_attempt] {
+                        if (attempt == m_attempt)
+                            m_refused(QStringLiteral("refused an address on this machine or the local network"));
+                    },
+                    Qt::QueuedConnection);
+            return;
+        }
+        m_lookup = Fetcher::lookUpHost(url.host(QUrl::FullyEncoded), this,
+                                       [this, attempt = m_attempt](const QList<QHostAddress> &addresses,
+                                                                   const QString &error) {
+                                           if (attempt == m_attempt)
+                                               lookedUp(addresses, error);
+                                       });
+    }
+
+    // Lets go of any lookup and of the addresses left to try.
+    void stop() {
+        ++m_attempt;
+        if (m_lookup >= 0)
+            QHostInfo::abortHostLookup(m_lookup);
+        m_lookup = -1;
+        m_candidates.clear();
+    }
+
+    // For a socket that failed before it connected: true when another
+    // checked address is opened next, from the event loop, so the failure
+    // is not the relay's. Called for each of the failure's signals.
+    bool next() {
+        if (m_candidates.isEmpty() || !notConnected(m_socket->error()))
+            return false;
+        if (m_retried != m_attempt) {
+            m_retried = m_attempt;
+            QTimer::singleShot(0, this, [this, attempt = m_attempt] {
+                if (attempt == m_attempt && !m_candidates.isEmpty())
+                    connectTo(m_candidates.takeFirst());
+            });
+        }
+        return true;
+    }
+
+private:
+    void lookedUp(const QList<QHostAddress> &addresses, const QString &error) {
+        m_lookup = -1;
+        if (!error.isEmpty() || addresses.isEmpty())
+            return m_refused(QStringLiteral("could not look up %1: %2")
+                                 .arg(m_url.host(), error.isEmpty() ? QStringLiteral("no address") : error));
+        if (!Fetcher::allPublic(addresses))
+            return m_refused(QStringLiteral("refused a name that resolves to this machine or the local network"));
+        // The query QWebSocket would make for the name itself, and the first
+        // proxy it could use, as QAbstractSocket picks one.
+        const bool secure = isSecure(m_url);
+        const QList<QNetworkProxy> proxies = QNetworkProxyFactory::proxyForQuery(
+            QNetworkProxyQuery(m_url.host(), m_url.port(secure ? 443 : 80),
+                               secure ? QStringLiteral("https") : QStringLiteral("http"),
+                               QNetworkProxyQuery::TcpSocket));
+        const auto proxy = std::find_if(proxies.cbegin(), proxies.cend(), [](const QNetworkProxy &candidate) {
+            return candidate.capabilities().testFlag(QNetworkProxy::TunnelingCapability);
+        });
+        if (proxy == proxies.cend())
+            return m_refused(QStringLiteral("no proxy can carry a connection to %1").arg(m_url.host()));
+        m_proxy = *proxy;
+        m_candidates = Fetcher::connectionCandidates(addresses);
+        connectTo(m_candidates.takeFirst());
+    }
+
+    void connectTo(const QHostAddress &address) {
+        ++m_attempt;
+        QUrl target = m_url;
+        target.setHost(address.toString());
+        QNetworkRequest request = relayRequest(target);
+        const QString name = m_url.host(QUrl::FullyEncoded);
+        QByteArray host = name.toLatin1();
+        if (m_url.port() != -1)
+            host += ':' + QByteArray::number(m_url.port());
+        request.setRawHeader("Host", host);
+        if (isSecure(m_url))
+            request.setPeerVerifyName(name);
+        m_socket->setProxy(m_proxy);
+        m_socket->open(request);
+    }
+
+    QWebSocket *m_socket;
+    std::function<void(const QString &)> m_refused;
+    QUrl m_url;
+    QNetworkProxy m_proxy;
+    QList<QHostAddress> m_candidates;
+    // The system lookup's id, or -1, for QHostInfo::abortHostLookup.
+    int m_lookup = -1;
+    // Bumped by every open, stop and address tried, so an answer or retry
+    // meant for an earlier one is dropped.
+    int m_attempt = 0;
+    // The attempt whose failure has already scheduled the next address.
+    int m_retried = -1;
+};
 }
 
 struct RelayPool::Batch {
@@ -75,6 +242,9 @@ struct RelayPool::Batch {
         // answered with EOSE (NostrResult::answeredRelays), by key.
         QSet<QString> untrusted;
         QSet<QString> answeredRelays;
+        // The relays this query opens checked (RelayDialer): someone else's
+        // hints that are not among the pool's own relays.
+        QSet<QString> checked;
         // By id, or for a replaceable event by its address, holding only
         // the newest version.
         QHash<QString, NostrEvent> events;
@@ -92,7 +262,9 @@ struct RelayPool::Batch {
     QList<Query> queries;
     std::function<void(qsizetype, const NostrResult &, const Release &)> each;
     std::function<void()> finished;
-    QHash<QString, QPointer<Connection>> connections;
+    // By relay and whether it is opened checked, so a query never shares a
+    // connection opened under the other rule.
+    QHash<std::pair<QString, bool>, QPointer<Connection>> connections;
     int next = 0;
     int open = 0;
     int released = 0;
@@ -107,8 +279,11 @@ struct RelayPool::Batch {
 // given up on for the rest of the batch.
 class RelayPool::Connection : public QObject {
 public:
-    Connection(const QString &relay, RelayPool *pool, const std::shared_ptr<Batch> &batch)
-        : QObject(pool), m_relay(relay), m_pool(pool), m_batch(batch), m_limits(pool->limits()) {
+    // `checked`: the relay was named by someone else, so its addresses are
+    // checked before it is opened (RelayDialer).
+    Connection(const QString &relay, bool checked, RelayPool *pool, const std::shared_ptr<Batch> &batch)
+        : QObject(pool), m_relay(relay), m_checked(checked), m_pool(pool), m_batch(batch),
+          m_limits(pool->limits()) {
         m_socket.setParent(this);
         m_socket.setMaxAllowedIncomingMessageSize(quint64(m_limits.maxMessageBytes));
         m_socket.setMaxAllowedIncomingFrameSize(quint64(m_limits.maxMessageBytes));
@@ -124,7 +299,7 @@ public:
         });
         connect(&m_socket, &QWebSocket::disconnected, this, &Connection::dropped);
         connect(&m_socket, &QWebSocket::errorOccurred, this, [this] {
-            if (!m_connected)
+            if (!m_connected && !m_dialer.next())
                 fail(m_socket.errorString());
         });
         connect(&m_socket, &QWebSocket::textMessageReceived, this, &Connection::received);
@@ -149,6 +324,7 @@ public:
     // closes the socket after what is queued on it (the CLOSEs) has gone.
     void detach() {
         m_pool = nullptr;
+        m_dialer.stop();
         m_socket.disconnect(this);
         m_connectTimer.stop();
         if (m_connected) {
@@ -210,9 +386,7 @@ private:
     void open() {
         m_connected = false;
         m_connectTimer.start(m_limits.connectTimeoutMs);
-        QNetworkRequest request{QUrl(m_relay)};
-        request.setHeader(QNetworkRequest::UserAgentHeader, QByteArray("readstr-desktop/" READSTR_VERSION));
-        m_socket.open(request);
+        m_dialer.open(QUrl(m_relay), m_checked);
     }
 
     void subscribe(int query) {
@@ -296,7 +470,7 @@ private:
     // message that broke it; the rest, and the queries still waiting, go out
     // again on a new connection, a couple of times.
     void dropped() {
-        if (!m_failure.isEmpty())
+        if (!m_failure.isEmpty() || (!m_connected && m_dialer.next()))
             return;
         if (!m_connected || m_hostile || m_reconnects >= maxReconnects) {
             fail(m_socket.closeReason().isEmpty() ? QStringLiteral("connection closed") : m_socket.closeReason());
@@ -328,6 +502,7 @@ private:
         if (m_failure.isEmpty())
             m_failure = QStringLiteral("connection failed");
         m_connectTimer.stop();
+        m_dialer.stop();
         // Nothing more is wanted from this relay in this batch.
         m_socket.disconnect(this);
         m_socket.abort();
@@ -354,10 +529,12 @@ private:
 
     static constexpr int maxReconnects = 2;
     QString m_relay;
+    const bool m_checked;
     RelayPool *m_pool;
     std::shared_ptr<Batch> m_batch;
     const Limits m_limits;
     QWebSocket m_socket;
+    RelayDialer m_dialer{&m_socket, [this](const QString &error) { fail(error); }};
     QTimer m_connectTimer;
     bool m_connected = false;
     // Connected at least once in this batch.
@@ -497,6 +674,17 @@ NostrResult RelayPool::query(const NostrQuery &query) {
 }
 
 void RelayPool::pump(const std::shared_ptr<Batch> &batch) {
+    // The pool's own relays, which a query of the same batch may also name
+    // as someone else's hint, and whose connection is never checked.
+    std::optional<QSet<QString>> own;
+    const auto isOwn = [&](const QString &key) {
+        if (!own) {
+            own.emplace();
+            for (const QString &mine : relays())
+                own->insert(relayKey(mine));
+        }
+        return own->contains(key);
+    };
     while (!batch->over && batch->open < qMax(1, m_limits.maxOpenQueries) && batch->next < batch->queries.size()) {
         const int index = batch->next++;
         ++batch->open;
@@ -510,7 +698,8 @@ void RelayPool::pump(const std::shared_ptr<Batch> &batch) {
             if (!(trusted ? isUsableRelay(url) : isPublicRelay(url, state.query.hintSource))
                 || state.relays.contains(key) || state.relays.size() >= m_limits.maxRelays)
                 return;
-            const bool known = batch->connections.contains(key);
+            const bool checked = !trusted && state.query.hintSource == HintSource::Others && !isOwn(key);
+            const bool known = batch->connections.contains({key, checked});
             if (!trusted && !known && batch->connections.size() + opening >= m_limits.maxConnections) {
                 // It may hold what the others lack, so the result cannot
                 // count as complete.
@@ -521,6 +710,8 @@ void RelayPool::pump(const std::shared_ptr<Batch> &batch) {
             state.relays << key;
             if (!trusted)
                 state.untrusted.insert(key);
+            if (checked)
+                state.checked.insert(key);
         };
         if (!state.query.extraRelaysOnly)
             for (const QString &relay : relays())
@@ -536,9 +727,10 @@ void RelayPool::pump(const std::shared_ptr<Batch> &batch) {
         if (state.query.startInGrace)
             startGrace(batch, index);
         for (const QString &relay : std::as_const(state.relays)) {
-            QPointer<Connection> &connection = batch->connections[relay];
+            const bool checked = state.checked.contains(relay);
+            QPointer<Connection> &connection = batch->connections[{relay, checked}];
             if (!connection)
-                connection = new Connection(relay, this, batch);
+                connection = new Connection(relay, checked, this, batch);
             connection->add(index);
         }
     }
@@ -648,7 +840,7 @@ void RelayPool::deliver(const std::shared_ptr<Batch> &batch, int queryIndex, con
     if (state.grace)
         state.grace->deleteLater();
     for (const QString &relay : std::as_const(state.relays))
-        if (const QPointer<Connection> connection = batch->connections.value(relay)) {
+        if (const QPointer<Connection> connection = batch->connections.value({relay, state.checked.contains(relay)})) {
             // A follow-up's grace ends before a connection times out, so a
             // relay still connecting then is counted as one that failed to.
             // Should it connect later, it still never answered this pull, so
@@ -723,7 +915,9 @@ QString PublishResult::error() const {
 // from the event loop, and the publication lets go of the pool and goes.
 class RelayPool::Publication : public QObject {
 public:
-    Publication(RelayPool *pool, const NostrEvent &event, const QStringList &relays,
+    // `checked`: the relays someone else named, whose addresses are checked
+    // before they are opened (RelayDialer).
+    Publication(RelayPool *pool, const NostrEvent &event, const QStringList &relays, const QSet<QString> &checked,
                 std::function<void(const PublishResult &)> done, std::function<bool()> stillWanted)
         : QObject(pool), m_pool(pool), m_id(event.id), m_done(std::move(done)),
           m_stillWanted(std::move(stillWanted)) {
@@ -743,6 +937,7 @@ public:
             timer->setSingleShot(true);
             m_sockets << socket;
             m_timers << timer;
+            m_dialers << new RelayDialer(socket, [this, i](const QString &error) { end(i, false, error); }, this);
             connect(timer, &QTimer::timeout, this, [this, i] {
                 end(i, false,
                     m_sockets.at(i)->state() == QAbstractSocket::ConnectedState ? QStringLiteral("timed out")
@@ -758,17 +953,19 @@ public:
                 m_sockets.at(i)->sendTextMessage(message);
             });
             connect(socket, &QWebSocket::disconnected, this, [this, i] {
+                if (m_dialers.at(i)->next())
+                    return;
                 const QString reason = m_sockets.at(i)->closeReason();
                 end(i, false, reason.isEmpty() ? QStringLiteral("connection closed") : reason);
             });
-            connect(socket, &QWebSocket::errorOccurred, this,
-                    [this, i] { end(i, false, m_sockets.at(i)->errorString()); });
+            connect(socket, &QWebSocket::errorOccurred, this, [this, i] {
+                if (!m_dialers.at(i)->next())
+                    end(i, false, m_sockets.at(i)->errorString());
+            });
             connect(socket, &QWebSocket::textMessageReceived, this,
                     [this, i](const QString &text) { received(i, text); });
             timer->start(limits.connectTimeoutMs);
-            QNetworkRequest request{QUrl(relays.at(i))};
-            request.setHeader(QNetworkRequest::UserAgentHeader, QByteArray("readstr-desktop/" READSTR_VERSION));
-            socket->open(request);
+            m_dialers.at(i)->open(QUrl(relays.at(i)), checked.contains(relays.at(i)));
         }
         if (relays.isEmpty())
             finish();
@@ -797,6 +994,7 @@ private:
         if (relay.message.isEmpty() && !accepted)
             relay.message = QStringLiteral("connection failed");
         m_timers.at(index)->stop();
+        m_dialers.at(index)->stop();
         QWebSocket *socket = m_sockets.at(index);
         socket->disconnect(this);
         if (socket->state() == QAbstractSocket::ConnectedState)
@@ -827,6 +1025,7 @@ private:
     PublishResult m_result;
     QList<QWebSocket *> m_sockets;
     QList<QTimer *> m_timers;
+    QList<RelayDialer *> m_dialers;
     QSet<qsizetype> m_ended;
 };
 
@@ -836,16 +1035,20 @@ void RelayPool::publish(const NostrEvent &event, const QStringList &extraRelays,
     // As a query picks them: the configured relays, then the public ones
     // an nprofile named, each once.
     QStringList chosen;
+    QSet<QString> checked;
     const auto add = [&](const QString &candidate, bool trusted) {
         const QUrl url = relayUrl(candidate);
         const QString key = url.toString(QUrl::FullyEncoded);
         if ((trusted ? isUsableRelay(url) : isPublicRelay(url, source)) && !chosen.contains(key)
-            && chosen.size() < m_limits.maxRelays)
+            && chosen.size() < m_limits.maxRelays) {
             chosen << key;
+            if (!trusted && source == HintSource::Others)
+                checked.insert(key);
+        }
     };
     for (const QString &relay : relays())
         add(relay, true);
     for (const QString &relay : extraRelays)
         add(relay, false);
-    new Publication(this, event, chosen, std::move(done), std::move(stillWanted));
+    new Publication(this, event, chosen, checked, std::move(done), std::move(stillWanted));
 }
