@@ -35,7 +35,11 @@
 // host serves video on other ports than 80 and 443 too, and the address, not
 // the port, is what keeps the local network out. A host that fails the check
 // is refused with 403, and a request that is not HTTP, a malformed port among
-// them, with 400.
+// them, with 400. A .onion or .i2p host is the exception, as it is for
+// Fetcher (Fetcher::refusedOverlayHost()): it is refused with 403 unless the
+// proxy picked for it is a SOCKS5 proxy that looks names up itself, and then
+// goes to that proxy by name, never looked up here. A .exit host is always
+// refused with 403.
 //
 // It holds few connections, a small request head that must arrive quickly,
 // and little data in memory: it reads from one side only as fast as the

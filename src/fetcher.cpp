@@ -40,6 +40,8 @@ bool isRefusedPublicHost(const QString &host, const Fetcher::Limits &limits) {
 QString refusedRedirect(const QUrl &from, const QUrl &target, const Fetcher::Limits &limits) {
     if (!isWebUrl(target))
         return QStringLiteral("refused a redirect to a non-http(s) URL");
+    if (const QString overlay = Fetcher::refusedOverlayHost(target); !overlay.isEmpty())
+        return QStringLiteral("refused a redirect to ") + overlay;
     if (isRefusedPublicHost(target.host(), limits))
         return QStringLiteral("refused a redirect to this machine or the local network");
     if (limits.defaultPortsOnly && !refusedPort(target).isEmpty())
@@ -126,6 +128,11 @@ bool notConnected(QNetworkReply::NetworkError error) {
 QString timedOut(const Fetcher::Limits &limits) {
     return QStringLiteral("timed out after %1 s").arg(limits.timeoutMs / 1000.0);
 }
+
+QString tooManyRedirects(const Fetcher::Limits &limits) {
+    return QStringLiteral("more than %1 redirects")
+        .arg(limits.statedMaxRedirects < 0 ? limits.maxRedirects : limits.statedMaxRedirects);
+}
 }
 
 // Qt picks a request's proxy by the URL it sends to, which for a pinned
@@ -133,7 +140,11 @@ QString timedOut(const Fetcher::Limits &limits) {
 // (no_proxy, a PAC file) would then not apply, and the request could go
 // direct where the name would have gone through a proxy. So the proxies are
 // picked for the URL as asked when it is sent, and handed to Qt here when
-// it asks for the pinned URL. Anything else gets what Qt would have picked.
+// it asks for the pinned URL. An overlay request (.onion, .i2p) is routed
+// the same way, to the one proxy it was checked against; a redirect Qt
+// would follow to an overlay host starts over through send() instead, so
+// its proxy is checked and pinned the same way. Anything else gets what Qt
+// would have picked.
 struct Fetcher::Routes : QNetworkProxyFactory {
     struct Route {
         QList<QNetworkProxy> proxies;
@@ -300,6 +311,61 @@ bool Fetcher::isHomeNetworkName(const QString &host) {
         || name.endsWith(QLatin1String(".private"));
 }
 
+QString Fetcher::overlayNetwork(const QString &host) {
+    QString name = host.toLower();
+    if (name.endsWith('.'))
+        name.chop(1);
+    for (const QLatin1String domain : {QLatin1String("onion"), QLatin1String("i2p"), QLatin1String("exit")})
+        if (name == domain || (name.endsWith(domain) && name.at(name.size() - domain.size() - 1) == '.'))
+            return domain;
+    return {};
+}
+
+namespace {
+// Whether the first of `proxies`, the one Qt uses, can be handed an overlay
+// name: a SOCKS5 proxy that looks names up itself and carries a connection.
+bool resolvesNames(const QList<QNetworkProxy> &proxies) {
+    if (proxies.isEmpty())
+        return false;
+    const QNetworkProxy &proxy = proxies.constFirst();
+    return proxy.type() == QNetworkProxy::Socks5Proxy
+        && proxy.capabilities().testFlag(QNetworkProxy::HostNameLookupCapability)
+        && proxy.capabilities().testFlag(QNetworkProxy::TunnelingCapability);
+}
+
+// Why a host in the overlay `network` is refused for want of a proxy.
+QString needsProxy(const QString &network) {
+    return QStringLiteral("a .%1 address: it needs a SOCKS5 proxy, such as %2")
+        .arg(network, network == QLatin1String("i2p") ? QStringLiteral("I2P's") : QStringLiteral("Tor"));
+}
+}
+
+std::optional<QNetworkProxy> Fetcher::nameResolvingProxy(const QUrl &url) {
+    const QList<QNetworkProxy> proxies = QNetworkProxyFactory::proxyForQuery(QNetworkProxyQuery(url));
+    if (!resolvesNames(proxies))
+        return std::nullopt;
+    return proxies.constFirst();
+}
+
+QString Fetcher::refusedOverlayHost(const QUrl &url, std::optional<QNetworkProxy> *proxy) {
+    if (proxy)
+        proxy->reset();
+    const QString network = overlayNetwork(url.host());
+    if (network.isEmpty())
+        return {};
+    if (network == QLatin1String("exit"))
+        return QStringLiteral("a .exit address: it chooses a Tor exit node");
+    // SOCKS5 carries a name of at most 255 bytes.
+    if (url.host(QUrl::FullyEncoded).size() > 255)
+        return QStringLiteral("a .%1 address longer than 255 bytes").arg(network);
+    std::optional<QNetworkProxy> found = nameResolvingProxy(url);
+    if (!found)
+        return needsProxy(network);
+    if (proxy)
+        *proxy = std::move(found);
+    return {};
+}
+
 void Fetcher::fetch(const FetchRequest &request, std::function<void(const FetchResult &)> done) {
     fetchWithin(request, std::move(done), m_limits);
 }
@@ -308,18 +374,28 @@ void Fetcher::fetchWithin(const FetchRequest &request, std::function<void(const 
                           const Limits &limits, int hops, qint64 budgetMs) {
     FetchResult result;
     result.url = request.url;
+    // Checking an overlay name asks for its proxy, which can block as in
+    // send(), so that time comes out of the budget too.
+    QElapsedTimer checking;
+    checking.start();
     if (!isWebUrl(request.url))
         result.error = QStringLiteral("only http and https URLs can be fetched");
+    else if (const QString overlay = refusedOverlayHost(request.url); !overlay.isEmpty())
+        result.error = QStringLiteral("refused ") + overlay;
     else if (isRefusedPublicHost(request.url.host(), limits))
         result.error = QStringLiteral("refused a host on this machine or the local network");
     else if (limits.defaultPortsOnly && !refusedPort(request.url).isEmpty())
         result.error = QStringLiteral("refused ") + refusedPort(request.url);
+    const qint64 budget = (budgetMs < 0 ? limits.timeoutMs : budgetMs) - checking.elapsed();
+    if (result.error.isEmpty() && budget <= 0)
+        result.error = timedOut(limits);
     if (!result.error.isEmpty()) {
         QTimer::singleShot(0, this, [done, result] { done(result); });
         return;
     }
-    const qint64 budget = budgetMs < 0 ? limits.timeoutMs : budgetMs;
-    if (!limits.publicHostsOnly) {
+    // An overlay name passed refusedOverlayHost() above, so its proxy looks
+    // it up; a lookup here would leak it.
+    if (!limits.publicHostsOnly || !overlayNetwork(request.url.host()).isEmpty()) {
         send(request, std::move(done), limits, hops, budget, {});
         return;
     }
@@ -397,9 +473,18 @@ void Fetcher::send(const FetchRequest &request, std::function<void(const FetchRe
     FetchResult result;
     result.url = request.url;
     const bool pinning = !candidates.isEmpty();
+    // An overlay name goes by name to the proxy checked for it here, which
+    // Qt is then handed, so a second answer from the proxy settings cannot
+    // send it anywhere else.
+    const QString overlay = pinning ? QString() : overlayNetwork(request.url.host());
+    const bool routed = pinning || !overlay.isEmpty();
+    // publicHostsOnly follows redirects itself, whether the request is
+    // pinned or, for an overlay name, not, so each hop is checked in turn.
+    const bool ownRedirects = limits.publicHostsOnly;
     QUrl target = request.url;
-    if (pinning) {
-        target.setHost(candidates.constFirst().toString());
+    if (routed) {
+        if (pinning)
+            target.setHost(candidates.constFirst().toString());
         // Qt asks for the proxy by `target` alone, so two requests to the
         // same pinned URL whose names are routed differently cannot both
         // be told theirs; the later one fails rather than take the other's
@@ -409,12 +494,21 @@ void Fetcher::send(const FetchRequest &request, std::function<void(const FetchRe
         // whose budget it used up is not sent.
         QElapsedTimer picking;
         picking.start();
-        const QList<QNetworkProxy> proxies = QNetworkProxyFactory::proxyForQuery(QNetworkProxyQuery(request.url));
+        QList<QNetworkProxy> proxies = QNetworkProxyFactory::proxyForQuery(QNetworkProxyQuery(request.url));
         budgetMs -= picking.elapsed();
         if (budgetMs <= 0) {
             result.error = timedOut(limits);
             QTimer::singleShot(0, this, [done, result] { done(result); });
             return;
+        }
+        if (!overlay.isEmpty()) {
+            if (!resolvesNames(proxies)) {
+                result.error = QStringLiteral("refused ") + needsProxy(overlay);
+                QTimer::singleShot(0, this, [done, result] { done(result); });
+                return;
+            }
+            // Only the proxy checked, so Qt has no other to fall back on.
+            proxies = {proxies.constFirst()};
         }
         if (!m_routes) {
             m_routes = new Routes;
@@ -462,8 +556,11 @@ void Fetcher::send(const FetchRequest &request, std::function<void(const FetchRe
         if (request.url.scheme().compare(QLatin1String("https"), Qt::CaseInsensitive) == 0)
             networkRequest.setPeerVerifyName(request.url.host(QUrl::FullyEncoded));
         networkRequest.setAttribute(QNetworkRequest::Http2AllowedAttribute, false);
-        // Each hop is looked up and pinned in turn, below, so Qt follows
-        // none: it would go to the redirect's name without asking us.
+    }
+    if (ownRedirects) {
+        // Each hop is checked, and looked up and pinned unless it is an
+        // overlay name, in turn, below, so Qt follows none: it would go to
+        // the redirect's name without asking us.
         networkRequest.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::ManualRedirectPolicy);
     } else {
         networkRequest.setAttribute(QNetworkRequest::RedirectPolicyAttribute,
@@ -507,7 +604,9 @@ void Fetcher::send(const FetchRequest &request, std::function<void(const FetchRe
             state->permanent = false;
         // Qt copies every header of the first request onto the redirected
         // one, so the validators the first URL issued would reach the target.
-        if (!request.etag.isEmpty() || !request.lastModified.isEmpty()) {
+        // An overlay name starts over too, so its proxy is checked and
+        // handed to Qt as for a first request, rather than asked for again.
+        if (!request.etag.isEmpty() || !request.lastModified.isEmpty() || !overlayNetwork(target.host()).isEmpty()) {
             state->restartAt = target;
             reply->abort();
             return;
@@ -544,10 +643,10 @@ void Fetcher::send(const FetchRequest &request, std::function<void(const FetchRe
     deadline->start(int(budgetMs));
 
     connect(reply, &QNetworkReply::finished, this,
-            [this, reply, state, deadline, request, limits, hops, pinning, target, candidates, result,
+            [this, reply, state, deadline, request, limits, hops, routed, ownRedirects, target, candidates, result,
              done]() mutable {
         // Qt asked for the proxy before connecting, so the route is done with.
-        if (pinning) {
+        if (routed) {
             const auto route = m_routes->routes.find(target);
             if (route != m_routes->routes.end() && --route->requests == 0)
                 m_routes->routes.erase(route);
@@ -555,6 +654,8 @@ void Fetcher::send(const FetchRequest &request, std::function<void(const FetchRe
         // Past the deadline when it is not positive, even if the deadline's
         // timer has not run yet; then no further request is started.
         const qint64 remainingMs = deadline->remainingTime();
+        QElapsedTimer since;
+        since.start();
         deadline->stop();
         reply->deleteLater();
         const int status = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
@@ -572,7 +673,7 @@ void Fetcher::send(const FetchRequest &request, std::function<void(const FetchRe
             send(request, std::move(done), limits, hops, remainingMs, candidates.mid(1));
             return;
         }
-        if (pinning && state->error.isEmpty() && reply->error() == QNetworkReply::NoError
+        if (ownRedirects && state->error.isEmpty() && reply->error() == QNetworkReply::NoError
             && isRedirectStatus(status) && !location.isEmpty()) {
             // A redirect's body costs what any other does.
             state->body += reply->readAll();
@@ -582,9 +683,12 @@ void Fetcher::send(const FetchRequest &request, std::function<void(const FetchRe
             result.finalUrl = state->current;
             result.status = status;
             result.error = refusedRedirect(state->current, next, limits);
+            // Judging an overlay target asks for its proxy, which can block,
+            // so the time left is taken after it.
+            const qint64 leftMs = remainingMs - since.elapsed();
             if (result.error.isEmpty() && hops >= limits.maxRedirects)
-                result.error = QStringLiteral("more than %1 redirects").arg(limits.maxRedirects);
-            if (result.error.isEmpty() && remainingMs <= 0)
+                result.error = tooManyRedirects(limits);
+            if (result.error.isEmpty() && leftMs <= 0)
                 result.error = timedOut(limits);
             if (!result.error.isEmpty())
                 return done(result);
@@ -599,7 +703,7 @@ void Fetcher::send(const FetchRequest &request, std::function<void(const FetchRe
                 hop.lastModified.clear();
                 hop.received += received;
                 done(hop);
-            }, limits, hops + 1, remainingMs);
+            }, limits, hops + 1, leftMs);
             return;
         }
         if (state->restartAt.isValid() && state->error.isEmpty()) {
@@ -608,12 +712,15 @@ void Fetcher::send(const FetchRequest &request, std::function<void(const FetchRe
                 result.error = timedOut(limits);
                 return done(result);
             }
-            // Starts over once at most: the new request has no validators.
-            // It gets only what is left of the deadline and the redirects,
-            // so the restart doesn't stretch the limits of the fetch.
+            // Starts over for a request that carried validators (once: the
+            // new request has none) or for a redirect to an overlay host
+            // (each such hop). It gets only what is left of the deadline and
+            // the redirects, so restarts don't stretch the limits of the
+            // fetch.
             Limits remaining = limits;
-            remaining.timeoutMs = int(remainingMs);
             remaining.maxRedirects = qMax(0, limits.maxRedirects - state->hops);
+            if (remaining.statedMaxRedirects < 0)
+                remaining.statedMaxRedirects = limits.maxRedirects;
             fetchWithin({state->restartAt, {}, {}},
                         [url = result.url, received = result.received, permanent = state->permanent,
                          done](FetchResult restarted) {
@@ -624,7 +731,7 @@ void Fetcher::send(const FetchRequest &request, std::function<void(const FetchRe
                 restarted.lastModified.clear();
                 restarted.received += received;
                 done(restarted);
-            }, remaining);
+            }, remaining, 0, remainingMs);
             return;
         }
         if (state->error.isEmpty() && reply->error() == QNetworkReply::NoError) {
@@ -633,7 +740,7 @@ void Fetcher::send(const FetchRequest &request, std::function<void(const FetchRe
                 state->error = QStringLiteral("response is larger than %1 MiB").arg(megabytes(limits.maxBytes));
         }
         result.received = state->body.size();
-        result.finalUrl = pinning ? state->current : reply->url();
+        result.finalUrl = ownRedirects ? state->current : reply->url();
         result.redirected = state->hops > 0;
         result.status = status;
         result.etag = QString::fromLatin1(reply->rawHeader("ETag"));
@@ -642,7 +749,7 @@ void Fetcher::send(const FetchRequest &request, std::function<void(const FetchRe
         if (!state->error.isEmpty())
             result.error = state->error;
         else if (reply->error() == QNetworkReply::TooManyRedirectsError)
-            result.error = QStringLiteral("more than %1 redirects").arg(limits.maxRedirects);
+            result.error = tooManyRedirects(limits);
         // The first URL was checked to be http(s), so an unknown scheme can
         // only come from a redirect Qt refused before asking us (file:, data:).
         else if (reply->error() == QNetworkReply::ProtocolUnknownError)
