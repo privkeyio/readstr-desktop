@@ -222,7 +222,10 @@ bool Fetcher::isLocalHost(const QString &host) {
     // are for names.
     QHostAddress address;
     if (!address.setAddress(name))
+        // A first label of localhost, as in localhost.localdomain, is
+        // loopback to many resolvers, and Qt never proxies it.
         return name == QLatin1String("localhost") || name.endsWith(QLatin1String(".localhost"))
+            || name.startsWith(QLatin1String("localhost.")) || name.endsWith(QLatin1String(".localdomain"))
             || name.endsWith(QLatin1String(".local")) || name.endsWith(QLatin1String(".internal"))
             || !name.contains('.');
     if (address.protocol() == QAbstractSocket::IPv6Protocol) {
@@ -289,8 +292,12 @@ bool Fetcher::isHomeNetworkName(const QString &host) {
     QString name = host.toLower();
     if (name.endsWith('.'))
         name.chop(1);
+    // fritz.box only: .box itself is a public top-level domain.
     return name.endsWith(QLatin1String(".lan")) || name.endsWith(QLatin1String(".home"))
-        || name == QLatin1String("home.arpa") || name.endsWith(QLatin1String(".home.arpa"));
+        || name == QLatin1String("home.arpa") || name.endsWith(QLatin1String(".home.arpa"))
+        || name == QLatin1String("fritz.box") || name.endsWith(QLatin1String(".fritz.box"))
+        || name.endsWith(QLatin1String(".intranet")) || name.endsWith(QLatin1String(".corp"))
+        || name.endsWith(QLatin1String(".private"));
 }
 
 void Fetcher::fetch(const FetchRequest &request, std::function<void(const FetchResult &)> done) {

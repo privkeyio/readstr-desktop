@@ -92,8 +92,9 @@ public:
     // The nostrconnect:// link a signer app scans for `pairing`.
     static QString nostrConnectUri(const Pairing &pairing);
     // Whether a relay from a URI may be used: wss:// to a public host that
-    // is not a .onion, .i2p or .exit name (RelayPool::isPublicRelay()), or
-    // one of `trustedRelays`.
+    // is not a .onion, .i2p or .exit name (RelayPool::isPublicRelay() as
+    // HintSource::Own, so a home network name may be one), or one of
+    // `trustedRelays`.
     static bool isAllowedRelay(const QString &relay, const QStringList &trustedRelays);
 
     // Null when the pairing's client key is not a key. `userPubkey` is the

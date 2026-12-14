@@ -2968,12 +2968,12 @@ void Backend::publishNext(const std::shared_ptr<PublishRun> &run) {
         // Read articles turned off while a relay still connects are not sent
         // to it either.
         const auto stillWanted = [self, kind, readsOff] { return self && !readsOff(self, kind); };
-        // Of the relays someone else named, only those that answered the
-        // pull in full: any other, such as one that refused it, one still
-        // connecting when a follow-up's grace ended, or a write relay the
-        // pull found only in its follow-up, may hold a newer event from
-        // another device that this would replace unmerged. The configured
-        // relays always get it.
+        // Of the account's nprofile and write relays, only those that
+        // answered the pull in full: any other, such as one that refused
+        // it, one still connecting when a follow-up's grace ended, or a
+        // write relay the pull found only in its follow-up, may hold a newer
+        // event from another device that this would replace unmerged. The
+        // configured relays always get it.
         QStringList extraRelays = Sync::extraRelays(run->account);
         extraRelays.removeIf(
             [&run](const QString &relay) { return !run->answeredRelays.contains(RelayPool::relayKey(relay)); });
@@ -3021,7 +3021,7 @@ void Backend::publishNext(const std::shared_ptr<PublishRun> &run) {
                         self->reloadLibrary();
                     self->publishNext(run);
                 });
-        }, stillWanted);
+        }, stillWanted, HintSource::Own);
     });
 }
 

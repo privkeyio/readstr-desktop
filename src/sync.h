@@ -165,9 +165,10 @@ inline constexpr int maxRelayUrlLength = 512;
 // need in a pull (limits()).
 inline constexpr qsizetype maxRelayListContentLength = 1024;
 // The write relays of relay list `event` as a pull or publish may ask
-// them, someone else's relays as an nprofile's hints are: each "r" tag with
-// no marker or "write", public (RelayPool::isPublicRelay(), so no .onion,
-// .i2p or .exit name), with no query or fragment, written as the pool tells
+// them, the account's own relays as its nprofile's hints are: each "r" tag
+// with no marker or "write", public (RelayPool::isPublicRelay() as
+// HintSource::Own, so no .onion, .i2p or .exit name, but a home network
+// name may be one), with no query or fragment, written as the pool tells
 // relays apart (RelayPool::relayKey()), each once, in order.
 QStringList writeRelays(const NostrEvent &event);
 // The newest relay list of `pubkey`'s among `events`, or null.
