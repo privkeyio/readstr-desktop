@@ -65,6 +65,11 @@ public:
     // under what this session could not save, which may be newer than what
     // feedRemoteImages() last read.
     std::optional<bool> takeFeedRemoteImages(const QString &feedUrl);
+    // Why the last change to the feed's own choice could not be saved, if
+    // it is still unsaved, so that what changed it can say so.
+    QString feedSaveError(const QString &feedUrl) const {
+        return m_unsavedFeeds.contains(feedUrl) ? m_saveError : QString();
+    }
 
     static constexpr char loadRemoteImagesKey[] = "loadRemoteImages";
     static constexpr char feedRemoteImagesKey[] = "feedRemoteImages";

@@ -31998,6 +31998,69 @@ while IFS= read -r line; do printf '%s\n' "${line%$'\r'}"; done <&3 > "$READSTR_
         QCOMPARE(Settings().feedRemoteImages(), (QJsonObject{{feed, true}}));
     }
 
+    // A settings file the feed's choice cannot be saved to: a long URL set
+    // in `backend`'s settings takes it past the read limit, so that every
+    // write after fails as well.
+    static void failSettingsWrites(Backend &backend)
+    {
+        backend.settings()->setFeedRemoteImages("https://a.invalid/" + QString(300, 'a'), false);
+        QVERIFY2(backend.settings()->error().startsWith("cannot write "), qPrintable(backend.settings()->error()));
+    }
+    static void writeFullSettings(const QString &feed)
+    {
+        QVERIFY(QDir().mkpath(QFileInfo(Paths::settingsFile()).absolutePath()));
+        write(Paths::settingsFile(), "{\"future\":\"" + QByteArray(64 * 1024 - 100, 'x')
+                                         + "\",\"feedRemoteImages\":{\"" + feed.toUtf8() + "\":true}}");
+    }
+
+    // An unsubscribe, or its undo, whose change to the feed's choice of
+    // images cannot be saved says so after what it did.
+    void backendSaysWhenTheFeedsImagesCannotBeSaved()
+    {
+        QTemporaryDir dir;
+        const EnvironmentGuard guard({"READSTR_HOME"});
+        qputenv("READSTR_HOME", dir.path().toUtf8());
+        seedImageArticles({"<p>One</p>"});
+        const QString feed = "https://blog.invalid/feed";
+        writeFullSettings(feed);
+        Backend backend;
+        QVERIFY(backend.settings()->loadRemoteImagesFor(feed));
+        failSettingsWrites(backend);
+        Store store;
+        QVERIFY(store.open());
+        const qint64 id = store.feeds().first().id;
+        QVERIFY(backend.unsubscribe(id));
+        QTRY_VERIFY(!store.feed(id) && !backend.settings()->loadRemoteImagesFor(feed));
+        QVERIFY2(backend.status().startsWith("Cannot save the settings: cannot write "), qPrintable(backend.status()));
+        backend.undo();
+        QTRY_VERIFY(store.feed(id) && backend.settings()->loadRemoteImagesFor(feed));
+        QVERIFY2(backend.status().startsWith("Cannot save the settings: cannot write "), qPrintable(backend.status()));
+    }
+
+    // Likewise at closing, on stderr, with no window left to say so.
+    void backendReportsTheFeedsImagesUnsavedAtClose()
+    {
+        QTemporaryDir dir;
+        const EnvironmentGuard guard({"READSTR_HOME"});
+        qputenv("READSTR_HOME", dir.path().toUtf8());
+        seedImageArticles({"<p>One</p>"});
+        const QString feed = "https://blog.invalid/feed";
+        writeFullSettings(feed);
+        auto backend = std::make_unique<Backend>();
+        failSettingsWrites(*backend);
+        Store store;
+        QVERIFY(store.open());
+        const qint64 id = store.feeds().first().id;
+        QVERIFY(backend->unsubscribe(id));
+        // The worker gets to it, but the window never hears back.
+        QDeadlineTimer deadline(5000);
+        while (store.feed(id) && !deadline.hasExpired())
+            QThread::msleep(20);
+        QVERIFY(!store.feed(id));
+        QTest::ignoreMessage(QtWarningMsg, QRegularExpression("^readstr: Cannot save the settings: cannot write "));
+        backend.reset();
+    }
+
     // Leaving an article drops its images on their way, and they never
     // show on the next.
     void backendDropsTheImagesOfAnArticleLeft()

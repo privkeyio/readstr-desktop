@@ -614,8 +614,9 @@ private:
         std::atomic<int> state = Queued;
         // What must follow the write outside the library even should the
         // window close before its `done` runs: run here with its result,
-        // just before `done`, or at closing.
-        std::function<void(const WriteResult &)> settle;
+        // just before `done`, or at closing. It returns why the settings it
+        // changed could not be saved, if they could not.
+        std::function<QString(const WriteResult &)> settle;
     };
     // Runs `write` on `store`, on the worker or, at closing, here: skipped
     // once write.undo->failed is set, which it sets when `work` fails.
@@ -625,7 +626,7 @@ private:
     void writeOnWorker(std::function<int(Store &)> work, const QString &failure,
                        std::function<void(const WriteResult &)> done,
                        const std::shared_ptr<UndoState> &undo = {},
-                       std::function<void(const WriteResult &)> settle = {});
+                       std::function<QString(const WriteResult &)> settle = {});
     // Flags shown before the worker has saved them.
     struct PendingFlags {
         bool read = false;

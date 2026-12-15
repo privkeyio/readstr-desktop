@@ -247,6 +247,7 @@ Backend::~Backend() {
     // in the settings, follows it still, those the worker did included,
     // but no longer reaches the window, whose images are gone.
     disconnect(&m_settings, nullptr, this, nullptr);
+    QString unsavedBefore;
     for (const std::shared_ptr<UserWrite> &write : std::as_const(m_userWrites)) {
         QString error;
         if (write->state == UserWrite::Failed)
@@ -255,8 +256,11 @@ Backend::~Backend() {
             error = runWrite(*write, m_store).error;
         if (!error.isEmpty())
             qWarning("readstr: %s", qPrintable(write->failure.arg(error)));
-        if (write->settle)
-            write->settle(write->result);
+        const QString unsaved = write->settle ? write->settle(write->result) : QString();
+        // Once for each reason, as every save after the first failure is
+        // likely to fail alike.
+        if (!unsaved.isEmpty() && unsaved != std::exchange(unsavedBefore, unsaved))
+            qWarning("readstr: %s", qPrintable(tr("Cannot save the settings: %1").arg(unsaved)));
     }
 }
 
@@ -281,7 +285,7 @@ void Backend::onWorker(std::function<Result(Store &)> work, std::function<void(c
 
 void Backend::writeOnWorker(std::function<int(Store &)> work, const QString &failure,
                             std::function<void(const WriteResult &)> done, const std::shared_ptr<UndoState> &undo,
-                            std::function<void(const WriteResult &)> settle) {
+                            std::function<QString(const WriteResult &)> settle) {
     auto write = std::make_shared<UserWrite>();
     write->work = std::move(work);
     write->failure = failure;
@@ -292,9 +296,13 @@ void Backend::writeOnWorker(std::function<int(Store &)> work, const QString &fai
         [write](Store &store) { return runWrite(*write, store); },
         [this, write, done = std::move(done)](const WriteResult &result) {
             m_userWrites.removeOne(write);
-            if (write->settle)
-                write->settle(result);
+            const QString unsaved = write->settle ? write->settle(result) : QString();
             done(result);
+            // After what `done` shows, which would hide it, and even when
+            // the settings had failed with the same reason before, which
+            // errorChanged does not tell again.
+            if (!unsaved.isEmpty())
+                setStatus(tr("Cannot save the settings: %1").arg(unsaved), true);
         });
 }
 
@@ -1587,8 +1595,10 @@ void Backend::removeSubscription(qint64 feedId, const QString &title, const QStr
             // its articles may still be shown, as that choice has them. What
             // the file holds then, rather than what was last read from it,
             // is what an undo puts back.
-            if (result.error.isEmpty() && !result.skipped)
-                *images = m_settings.takeFeedRemoteImages(url);
+            if (!result.error.isEmpty() || result.skipped)
+                return QString();
+            *images = m_settings.takeFeedRemoteImages(url);
+            return m_settings.feedSaveError(url);
         });
 }
 
@@ -1642,8 +1652,10 @@ void Backend::restoreSubscription(qint64 feedId, const QString &url,
         {},
         [this, url, images, skipped](const WriteResult &result) {
             // Back with the feed, and only once the feed is.
-            if (!*skipped && result.error.isEmpty() && *images)
-                m_settings.setFeedRemoteImages(url, **images);
+            if (*skipped || !result.error.isEmpty() || !*images)
+                return QString();
+            m_settings.setFeedRemoteImages(url, **images);
+            return m_settings.feedSaveError(url);
         });
 }
 
