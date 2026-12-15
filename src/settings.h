@@ -7,6 +7,8 @@
 #include <QString>
 #include <QTimer>
 
+#include <optional>
+
 // The user's preferences, one JSON object in Paths::settingsFile()
 // (settings.json), shown to QML as properties. A missing file is the
 // defaults. So is one that cannot be read or is not a JSON object, with the
@@ -59,6 +61,10 @@ public:
     Q_INVOKABLE void setFeedRemoteImages(const QString &feedUrl, bool load);
     // Back to following loadRemoteImages, as for a feed unsubscribed from.
     Q_INVOKABLE void clearFeedRemoteImages(const QString &feedUrl);
+    // Clears it, returning the choice it cleared: the file's as it is now,
+    // under what this session could not save, which may be newer than what
+    // feedRemoteImages() last read.
+    std::optional<bool> takeFeedRemoteImages(const QString &feedUrl);
 
     static constexpr char loadRemoteImagesKey[] = "loadRemoteImages";
     static constexpr char feedRemoteImagesKey[] = "feedRemoteImages";
@@ -84,10 +90,13 @@ private:
     // Stores and saves `value`; false when it was already the value. With
     // a `feedUrl`, `key` is feedRemoteImagesKey and `value` that one feed's
     // entry, or undefined to remove it, set in the feeds as the file holds
-    // them now, so that the entries changed elsewhere meanwhile are kept.
-    bool change(const QString &key, const QJsonValue &value, const QString &feedUrl = QString());
-    // Sets, or with an undefined `load` removes, one feed's entry.
-    void changeFeedRemoteImages(const QString &feedUrl, const QJsonValue &load);
+    // them now, so that the entries changed elsewhere meanwhile are kept;
+    // what that entry was before goes into `previous`.
+    bool change(const QString &key, const QJsonValue &value, const QString &feedUrl = QString(),
+                QJsonValue *previous = nullptr);
+    // Sets, or with an undefined `load` removes, one feed's entry, and
+    // returns what it was.
+    QJsonValue changeFeedRemoteImages(const QString &feedUrl, const QJsonValue &load);
     // The file's settings into `values`, an empty object when there is no
     // file; false, with the reason in `error`, when it cannot be read.
     bool read(QJsonObject *values, QString *error) const;

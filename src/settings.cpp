@@ -159,7 +159,7 @@ void Settings::setError(const QString &error, bool unreadable) {
     emit errorChanged();
 }
 
-bool Settings::change(const QString &key, const QJsonValue &value, const QString &feedUrl) {
+bool Settings::change(const QString &key, const QJsonValue &value, const QString &feedUrl, QJsonValue *previous) {
     // From the file as it is now, so what was changed elsewhere since it
     // was last read is neither lost nor written back over. A file that
     // cannot be read is replaced with what this session holds.
@@ -180,6 +180,8 @@ bool Settings::change(const QString &key, const QJsonValue &value, const QString
     QJsonValue next = value;
     if (!feedUrl.isEmpty()) {
         QJsonObject feeds = merged.value(key).toObject();
+        if (previous)
+            *previous = feeds.value(feedUrl);
         feedChanged = feeds.value(feedUrl) != value;
         if (value.isUndefined())
             feeds.remove(feedUrl);
@@ -247,10 +249,17 @@ void Settings::clearFeedRemoteImages(const QString &feedUrl) {
     changeFeedRemoteImages(feedUrl, QJsonValue(QJsonValue::Undefined));
 }
 
-void Settings::changeFeedRemoteImages(const QString &feedUrl, const QJsonValue &load) {
+std::optional<bool> Settings::takeFeedRemoteImages(const QString &feedUrl) {
+    const QJsonValue own = changeFeedRemoteImages(feedUrl, QJsonValue(QJsonValue::Undefined));
+    return own.isBool() ? std::optional<bool>(own.toBool()) : std::nullopt;
+}
+
+QJsonValue Settings::changeFeedRemoteImages(const QString &feedUrl, const QJsonValue &load) {
     if (feedUrl.isEmpty())
-        return;
-    change(QLatin1String(feedRemoteImagesKey), load, feedUrl);
+        return QJsonValue(QJsonValue::Undefined);
+    QJsonValue previous(QJsonValue::Undefined);
+    change(QLatin1String(feedRemoteImagesKey), load, feedUrl, &previous);
+    return previous;
 }
 
 bool Settings::set(const QString &key, const QJsonValue &value, QString *error) {

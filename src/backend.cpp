@@ -243,7 +243,10 @@ Backend::~Backend() {
     // The user's own changes still queued behind a refresh are not lost
     // with it; nothing else writes now, so this store does not wait. Those
     // the worker saved are not done twice, and as the window can no longer
-    // say that one failed, stderr does.
+    // say that one failed, stderr does. What each leaves to follow it, as
+    // in the settings, follows it still, those the worker did included,
+    // but no longer reaches the window, whose images are gone.
+    disconnect(&m_settings, nullptr, this, nullptr);
     for (const std::shared_ptr<UserWrite> &write : std::as_const(m_userWrites)) {
         QString error;
         if (write->state == UserWrite::Failed)
@@ -252,6 +255,8 @@ Backend::~Backend() {
             error = runWrite(*write, m_store).error;
         if (!error.isEmpty())
             qWarning("readstr: %s", qPrintable(write->failure.arg(error)));
+        if (write->settle)
+            write->settle(write->result);
     }
 }
 
@@ -275,16 +280,20 @@ void Backend::onWorker(std::function<Result(Store &)> work, std::function<void(c
 }
 
 void Backend::writeOnWorker(std::function<int(Store &)> work, const QString &failure,
-                            std::function<void(const WriteResult &)> done, const std::shared_ptr<UndoState> &undo) {
+                            std::function<void(const WriteResult &)> done, const std::shared_ptr<UndoState> &undo,
+                            std::function<void(const WriteResult &)> settle) {
     auto write = std::make_shared<UserWrite>();
     write->work = std::move(work);
     write->failure = failure;
     write->undo = undo;
+    write->settle = std::move(settle);
     m_userWrites << write;
     onWorker<WriteResult>(
         [write](Store &store) { return runWrite(*write, store); },
         [this, write, done = std::move(done)](const WriteResult &result) {
             m_userWrites.removeOne(write);
+            if (write->settle)
+                write->settle(result);
             done(result);
         });
 }
@@ -295,6 +304,7 @@ Backend::WriteResult Backend::runWrite(UserWrite &write, Store &store) {
     // nothing to reverse.
     if (write.undo && write.undo->failed) {
         result.skipped = true;
+        write.result = result;
         write.state = UserWrite::Saved;
         return result;
     }
@@ -305,6 +315,7 @@ Backend::WriteResult Backend::runWrite(UserWrite &write, Store &store) {
         if (write.undo)
             write.undo->failed = true;
     }
+    write.result = result;
     write.state = result.changed < 0 ? UserWrite::Failed : UserWrite::Saved;
     return result;
 }
@@ -1551,7 +1562,7 @@ void Backend::removeSubscription(qint64 feedId, const QString &title, const QStr
             return 1;
         },
         failure,
-        [this, feedId, title, url, images, failure, finished, undoable](const WriteResult &result) {
+        [this, feedId, title, failure, finished, undoable](const WriteResult &result) {
             if (--m_removing[feedId] <= 0)
                 m_removing.remove(feedId);
             if (!result.error.isEmpty() || result.skipped) {
@@ -1565,16 +1576,20 @@ void Backend::removeSubscription(qint64 feedId, const QString &title, const QStr
                 setStatus(*undoable ? tr("Unsubscribed from %1").arg(title)
                                     : tr("Unsubscribed from %1 (too large to undo)").arg(title));
                 schedulePublish(Sync::subscriptionsKind);
-                // Its own choice of images goes with it, so the settings do
-                // not keep a list of feeds long gone.
-                const QJsonValue own = m_settings.feedRemoteImages().value(url);
-                *images = own.isBool() ? std::optional<bool>(own.toBool()) : std::nullopt;
-                m_settings.clearFeedRemoteImages(url);
             }
             finished(result.error.isEmpty() && !result.skipped && *undoable);
             reloadLibrary();
         },
-        state);
+        state,
+        [this, url, images](const WriteResult &result) {
+            // Its own choice of images goes with it, so the settings do not
+            // keep a list of feeds long gone, once it is gone: until then
+            // its articles may still be shown, as that choice has them. What
+            // the file holds then, rather than what was last read from it,
+            // is what an undo puts back.
+            if (result.error.isEmpty() && !result.skipped)
+                *images = m_settings.takeFeedRemoteImages(url);
+        });
 }
 
 void Backend::restoreSubscription(qint64 feedId, const QString &url,
@@ -1605,7 +1620,7 @@ void Backend::restoreSubscription(qint64 feedId, const QString &url,
             return 1;
         },
         failure,
-        [this, feedId, url, images, failure, finished, state, lasting, skipped](const WriteResult &result) {
+        [this, feedId, failure, finished, state, lasting, skipped](const WriteResult &result) {
             if (*skipped) {
                 finished(false);
                 return;
@@ -1620,11 +1635,15 @@ void Backend::restoreSubscription(qint64 feedId, const QString &url,
             // redo is deleting it once more.
             if (!m_removing.contains(feedId))
                 m_unsubscribed.remove(feedId);
-            if (*images)
-                m_settings.setFeedRemoteImages(url, **images);
             schedulePublish(Sync::subscriptionsKind);
             finished(true);
             reloadLibrary();
+        },
+        {},
+        [this, url, images, skipped](const WriteResult &result) {
+            // Back with the feed, and only once the feed is.
+            if (!*skipped && result.error.isEmpty() && *images)
+                m_settings.setFeedRemoteImages(url, **images);
         });
 }
 
