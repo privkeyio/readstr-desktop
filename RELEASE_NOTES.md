@@ -31,8 +31,10 @@ Privacy and network:
 
 - A .onion or .i2p address for a feed, an image, or a video is fetched only
   through a SOCKS5 proxy that looks names up itself, such as Tor or I2P's,
-  and is refused otherwise. The name never goes to your DNS. A .exit address
-  is always refused, since it lets whoever wrote it pick the Tor exit node.
+  and is refused otherwise. Readstr never looks the name up itself, but a
+  PAC script in your system's proxy settings may (a `dnsResolve()` call in
+  it runs before Readstr sees the proxy). A .exit address is always
+  refused, since it lets whoever wrote it pick the Tor exit node.
   Readstr takes the proxy from the system's proxy settings, which read the
   `http_proxy` and `https_proxy` environment variables, not `all_proxy`. To
   use Tor, start Readstr with both set to `socks5h://127.0.0.1:9050` (or
@@ -52,8 +54,10 @@ Privacy and network:
 Feeds and reading:
 
 - A feed that moved for good (HTTP 301 or 308) is fetched from its new
-  address from then on. If the new address stops holding a feed, Readstr
-  goes back to the old one.
+  address from then on, when the address asked was https or the move only
+  sends that same address on to https. A move read over plain http
+  could be forged, so it is followed on each refresh but not kept. If the
+  new address stops holding a feed, Readstr goes back to the old one.
 - Latin-1 named entities such as `&eacute;` and `&Uuml;` are decoded, in new
   articles and in those stored before. `&#128;` to `&#159;` read as the
   Windows-1252 characters they stand for, as browsers read them.
@@ -203,6 +207,10 @@ Tor and I2P:
   traffic through Tor, is not enough for .onion feeds: Readstr refuses them
   unless `http_proxy` and `https_proxy` name a SOCKS5 proxy. `all_proxy` is
   not read.
+- A PAC script in the system's proxy settings is run with a .onion or .i2p
+  name before Readstr sees the proxy, for a feed, image, or video address
+  and for a relay you set, and a `dnsResolve()` call in it sends the name
+  to your DNS.
 - A feed, image, or video link that someone else wrote can still make
   Readstr send a request to any onion service your Tor client reaches,
   though whoever wrote it does not see the answer.

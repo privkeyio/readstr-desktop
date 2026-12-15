@@ -793,9 +793,14 @@ identifies you, use conditional GETs (ETag and Last-Modified), follow at most
 30 seconds or 10 MiB. A feed whose redirects were all permanent (301 or 308)
 is fetched from where they led from then on, and from its own address again
 if that place stops holding a feed; its own address stays the one listed,
-exported, and synced. Feeds are parsed up to 1000 items, and XML that declares
-entities (billion laughs, external entities) is refused. OPML files are read
-up to 8 MiB, 5000 outlines, and 64 levels of folders.
+exported, and synced. Such a move is kept only when the address asked was
+https, or when the move only takes that same address to https (the scheme
+and port may change, nothing else): one read over plain http could be
+forged, so it is followed on each refresh but not kept. Nor is a move to an
+address with a user name or password in it, or longer than 2048 characters.
+Feeds are parsed up to 1000 items, and XML that declares entities (billion
+laughs, external entities) is refused. OPML files are read up to 8 MiB, 5000
+outlines, and 64 levels of folders.
 
 Markdown is read up to 128 KiB. One with more than 2000 list items, or with
 tables of more than 1000 rows, 64 columns, or 10,000 cells in all, is shown
@@ -831,14 +836,16 @@ aborted. At most 40 megapixels of one article's images are shown; past that
 the rest stay links.
 
 A `.onion` or `.i2p` address, of a feed, an image, a thumbnail, or a video,
-is never looked up on this machine: it is fetched only through a SOCKS5
-proxy that looks names up itself, such as Tor or I2P's, and is refused
-otherwise, on the first request and on every redirect. Readstr takes the
-proxy from the system's settings, which Qt reads from `http_proxy` and
-`https_proxy` (for Tor, `socks5h://127.0.0.1:9050`, or `socks5://`, which
-works the same), never from `all_proxy`; other feeds and images then go
-through it too. Running Readstr under `torsocks`, or on a system that sends
-all its traffic through Tor, is not enough without those variables. A
+is never looked up by Readstr: it is fetched only through a SOCKS5 proxy
+that looks names up itself, such as Tor or I2P's, and is refused otherwise,
+on the first request and on every redirect. Readstr takes the proxy from
+the system's settings, which Qt reads from `http_proxy` and `https_proxy`
+(for Tor, `socks5h://127.0.0.1:9050`, or `socks5://`, which works the
+same), never from `all_proxy`; other feeds and images then go through it
+too. A PAC script in the system's proxy settings is still run with the
+name before Readstr sees the proxy, and may look it up itself
+(`dnsResolve()`). Running Readstr under `torsocks`, or on a system that
+sends all its traffic through Tor, is not enough without those variables. A
 `.exit` address is always refused, since it lets whoever wrote it choose the
 Tor exit node, and so is an overlay name longer than the 255 bytes SOCKS5
 carries. A `.onion`, `.i2p`, or `.exit` relay in an nprofile's hints or a
@@ -846,7 +853,8 @@ relay list is skipped, even your own, and so is one in a `bunker://` link
 unless it is one of your configured sync relays. A relay you set in
 `READSTR_RELAYS`, and a `bunker://` relay that matches one, are used as
 written, so a `.onion` name there goes to your DNS unless a SOCKS5 proxy in
-those variables looks it up. A link someone else wrote can still make
+those variables looks it up, and a PAC script is run with it too. A link
+someone else wrote can still make
 Readstr send a request to any onion service your Tor client reaches, though
 they do not see the answer.
 
