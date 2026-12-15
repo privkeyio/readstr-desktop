@@ -1149,9 +1149,11 @@ int tags(const QString &command, const QStringList &arguments, QTextStream &out,
 
 // Plays a video in mpv until mpv exits, with mpv's http and https requests
 // going through a VideoProxy, which refuses this machine and the local
-// network, and its other TCP connections held by Landlock to the proxy's
-// port, at any address. The window starts this detached, so the video keeps
-// playing after it closes.
+// network, and mpv in a network namespace of its own where the proxy is all
+// there is to reach, its TCP connections held by Landlock to the proxy's
+// port besides. Where the namespace cannot be had, Landlock alone keeps them
+// to that port, at any address, and a note says so. The window starts this
+// detached, so the video keeps playing after it closes.
 int play(const QString &command, const QStringList &arguments, QTextStream &, QTextStream &err) {
     static const QString cannotConfine = QStringLiteral(
         "this system cannot keep mpv off the local network (it needs Linux 6.7 or later with Landlock)");
@@ -1182,8 +1184,27 @@ int play(const QString &command, const QStringList &arguments, QTextStream &, QT
     player.setProcessChannelMode(QProcess::ForwardedChannels);
     player.setInputChannelMode(QProcess::ForwardedInputChannel);
     player.setProcessEnvironment(VideoPlayer::mpvEnvironment(proxy.port(), QProcessEnvironment::systemEnvironment()));
-    if (!VideoPlayer::confineTcpTo(player, proxy.port()))
-        return fail(command, cannotConfine, err);
+    // A failure that may pass is not taken for a system without the
+    // namespaces, so mpv is not run with less than it could have.
+    int probeError = 0;
+    const bool isolated = VideoPlayer::canIsolate(&probeError);
+    if (probeError)
+        return fail(command,
+                    "could not tell whether mpv can have a network of its own: " + qt_error_string(probeError), err);
+    QString handOffFailure;
+    if (isolated) {
+        QString error;
+        if (!VideoPlayer::isolate(player, proxy, &error,
+                                  [&handOffFailure](const QString &reason) { handOffFailure = reason; }))
+            return fail(command, error.isEmpty() ? cannotConfine : "could not give mpv a network of its own: " + error,
+                        err);
+    } else {
+        err << "readstr " << command
+            << ": note: this system cannot give mpv a network of its own (it needs unprivileged user namespaces), "
+               "so Landlock alone keeps its TCP connections to the proxy's port, at any address\n";
+        if (!VideoPlayer::confineTcpTo(player, proxy.port()))
+            return fail(command, cannotConfine, err);
+    }
     QEventLoop loop;
     QObject::connect(&player, &QProcess::finished, &loop, &QEventLoop::quit);
     player.start(mpv, VideoPlayer::mpvArguments(proxy.port(), url));
@@ -1191,6 +1212,9 @@ int play(const QString &command, const QStringList &arguments, QTextStream &, QT
         return fail(command, "mpv did not start: " + player.errorString(), err);
     if (player.state() != QProcess::NotRunning)
         loop.exec();
+    // mpv was killed for it, so it is what went wrong.
+    if (!handOffFailure.isEmpty())
+        return fail(command, "could not hand mpv's listener to the proxy: " + handOffFailure, err);
     return player.exitStatus() == QProcess::NormalExit && player.exitCode() == 0 ? 0 : 1;
 }
 

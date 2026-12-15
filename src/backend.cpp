@@ -1300,15 +1300,21 @@ void Backend::playVideo() {
     // playlist or an HLS stream, so the check above is not enough. `readstr
     // play` runs mpv with its http and https requests going through a proxy
     // that refuses this machine and the local network, keeps it to the
-    // protocols and formats that go through that proxy, and with Landlock
-    // holds its other TCP connections to the proxy's port, at any address
-    // (see VideoProxy). It stays with mpv, so the video plays
-    // on after the window closes. "--" ends the options, so no URL can pass
-    // for one.
+    // protocols and formats that go through that proxy, in a network
+    // namespace of its own where no other IP address is reached, and with
+    // Landlock holds its other TCP connections to the proxy's port (see
+    // VideoProxy). It stays with mpv, so the video plays on after the window
+    // closes. "--" ends the options, so no URL can pass for one.
     const QStringList arguments = {QStringLiteral("play"), QStringLiteral("--"), url.toString(QUrl::FullyEncoded)};
+    // Where mpv cannot have a network namespace, `readstr play` notes it on
+    // its unseen stderr, so the window says it too. A failure that may pass
+    // is left to the helper, which refuses to start on it.
+    int probeError = 0;
+    const bool landlockAlone = !VideoPlayer::canIsolate(&probeError) && !probeError;
     switch (m_launch(QCoreApplication::applicationFilePath(), arguments)) {
     case Launch::Started:
-        setStatus(tr("Playing %1 in mpv").arg(m_article.title));
+        setStatus(landlockAlone ? tr("Playing %1 in mpv. This system cannot give mpv a network of its own (it needs unprivileged user namespaces), so Landlock alone keeps its TCP connections to the proxy's port, at any address").arg(m_article.title)
+                                : tr("Playing %1 in mpv").arg(m_article.title));
         break;
     case Launch::Missing:
         setStatus(tr("Cannot play the video: mpv is not installed"), true);

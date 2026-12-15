@@ -357,16 +357,31 @@ audio formats (mp4, WebM, HLS, DASH, MPEG-TS and the like, never `rtsp`,
 `sdp`, or `rtp`), its yt-dlp hook is off (`--ytdl=no`), and `no_proxy` is
 removed from its environment. The whitelisted `tcp`, `tls`, and
 `httpproxy` could still name a host on the local network directly in a
-playlist or manifest, so mpv and whatever it runs are confined with
-Landlock 4 or later (Linux 6.7) to TCP connections to the proxy's port, on
-any address, since Landlock rules name ports only: a listener on that port
-elsewhere on the local network stays reachable, though the port is random.
-Without Landlock, or a readstr built against older kernel headers,
-`readstr play` refuses to run mpv and Play says why in the status bar. These options come after your
-`mpv.conf` and outrank it, but mpv applies auto profiles (`[protocol.*]`,
-`[extension.*]`, and conditional ones) per file over them, and an mpv
-script can change them while the video plays; Landlock still limits TCP
-whatever they change, though not UDP or local sockets.
+playlist or manifest, so mpv and whatever it runs get user and network
+namespaces of their own, where the only interface is loopback and the only
+listener the proxy's, at 127.0.0.1 and its port: every other IP address,
+the rest of 127.0.0.0/8 and the local network among them, is unreachable
+over TCP and UDP alike, and so are abstract Unix sockets, which belong to
+the network namespace. mpv keeps your uid and gid there, with no
+capabilities. Unix sockets in the file system are not part of the network
+namespace and connect as before: Wayland, PipeWire, the D-Bus buses, and
+the resolver daemons behind nss-resolve and nss-mdns, through which a host
+name in a manifest can still be looked up from this machine, though no
+connection to what it names gets out. Landlock alone left all of these
+open too. mpv is also confined with Landlock 4 or later (Linux 6.7)
+to TCP connections to the proxy's port. Where unprivileged user namespaces
+are not allowed (a sysctl, an AppArmor profile, or a container's seccomp
+filter), Landlock alone confines it, and only its TCP connections: they
+are kept to the proxy's port, on any address, since Landlock rules name
+ports only, so a listener on that port elsewhere on the local network stays
+reachable, though the port is random, and mpv can still send UDP anywhere.
+`readstr play` notes this on stderr. Without Landlock, or a readstr built
+against older kernel headers, `readstr play` refuses to run mpv and Play
+says why in the status bar. These options come after your `mpv.conf` and
+outrank it, but mpv applies auto profiles (`[protocol.*]`, `[extension.*]`,
+and conditional ones) per file over them, and an mpv script can change them
+while the video plays; the namespaces and Landlock hold as described
+whatever they change.
 
 Readstr asks relay.damus.io, relay.primal.net, nos.lol, and relay.snort.social
 (plus an nprofile's own relay hints when you subscribe), only over `wss://`.

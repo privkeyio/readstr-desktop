@@ -7,6 +7,7 @@
 #include <QStringList>
 #include <QTcpServer>
 #include <QUrl>
+#include <functional>
 #include <memory>
 #include <optional>
 
@@ -14,9 +15,11 @@
 // URL from someone else's event can have them reach this machine or the
 // local network, whatever it leads to: a redirect, a playlist entry, or an
 // HLS variant or segment. Other TCP connections mpv makes (a tcp:// or
-// httpproxy:// URL in a manifest) skip it and are confined only to its
-// port, at any address, by confineTcpTo. It listens on 127.0.0.1 alone, at a port the
-// system picks, and takes two kinds of request, each on its own connection:
+// httpproxy:// URL in a manifest) skip it, and VideoPlayer::isolate leaves
+// them nowhere else to go, or, where it cannot, confineTcpTo keeps them to
+// its port at any address. It listens on 127.0.0.1 alone, at a port the
+// system picks, and in mpv's own network namespace when adopt() hands it that
+// listener, and takes two kinds of request, each on its own connection:
 //
 // - a plain http GET or HEAD in absolute form (GET http://host/path), sent
 //   on to the host in origin form with "Connection: close", so the next
@@ -76,14 +79,21 @@ public:
     QHostAddress address() const { return m_server.serverAddress(); }
     quint16 port() const { return m_server.serverPort(); }
     QString errorString() const { return m_server.errorString(); }
+    // Takes the connections to `descriptor`, a TCP socket listening in
+    // another network namespace (mpv's, see VideoPlayer::isolate), as it
+    // takes its own, through a duplicate of it, so the caller closes
+    // `descriptor` whatever comes of it. Returns false, with the reason in
+    // `error`, when it cannot.
+    bool adopt(qintptr descriptor, QString *error = nullptr);
     // The connections open now.
     int connections() const { return *m_connections; }
 
 private:
     class Connection;
-    void accept();
+    void accept(QTcpServer &server);
 
     QTcpServer m_server;
+    QTcpServer m_adopted;
     Limits m_limits;
     // Shared with each connection, which counts itself out when it goes,
     // even after the proxy.
@@ -135,4 +145,40 @@ void setConfinementForTests(std::optional<bool> available);
 // rather than run mpv unconfined. Returns false, setting nothing, when this
 // build cannot confine at all.
 bool confineTcpTo(QProcess &process, quint16 port);
+// Whether this system lets an unprivileged process have user and network
+// namespaces of its own, which isolate() needs, asked of a child made for
+// the purpose that tries the whole setup, since a sysctl, an AppArmor
+// profile or a container's seccomp filter can each forbid it. A refusal or
+// a success is kept for later calls, except a full namespace limit, which
+// may free up and so is asked again. A failure that may pass (no memory, no
+// descriptors) is not, and leaves its errno in `error` (0 otherwise), so
+// the caller can refuse to start rather than settle for less.
+bool canIsolate(int *error = nullptr);
+#ifdef READSTR_TESTS
+// Has canIsolate() answer `available`, or the system again with nullopt.
+void setIsolationForTests(std::optional<bool> available);
+// What isolate() is to get wrong on purpose, so its failures run on any
+// system with Landlock: the namespaces refused in the child, as a system
+// that forbids them refuses them, or, without entering them, no listener
+// handed over, or a TCP socket that is not listening.
+enum class IsolationFault { None, Namespaces, NoListener, NotAListener };
+void setIsolationFaultForTests(IsolationFault fault);
+#endif
+// What confineTcpTo does, and before it moves `process` into user and
+// network namespaces of its own, with no capabilities even as root there,
+// where the only interface is loopback and 127.0.0.1 at the proxy's port a
+// listener that `proxy` adopts once the process starts. Every other IP
+// address, the rest of 127.0.0.0/8 and the local network among them, is
+// unreachable, over TCP and UDP alike, and so are abstract Unix sockets,
+// which belong to the network namespace. Unix sockets in the file system do
+// not, so the process still reaches Wayland, PipeWire, the D-Bus buses, and
+// the resolver daemons behind nss-resolve and nss-mdns, through which a host
+// name can still be looked up, as it could with Landlock alone. When the
+// namespaces or the confinement fail in the child, so does the start, and
+// when the listener does not reach the proxy, the process is killed and
+// `handOffFailed` called with the reason. Returns false when this build
+// cannot confine at all, setting nothing, or when the channel for the
+// listener cannot be made, with the reason in `error`.
+bool isolate(QProcess &process, VideoProxy &proxy, QString *error = nullptr,
+             std::function<void(const QString &reason)> handOffFailed = {});
 }
