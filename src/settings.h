@@ -31,6 +31,10 @@ class Settings : public QObject {
     Q_OBJECT
     // Off by default: no article image is fetched unless the user asks.
     Q_PROPERTY(bool loadRemoteImages READ loadRemoteImages WRITE setLoadRemoteImages NOTIFY loadRemoteImagesChanged)
+    // Each feed's own choice, by its URL: true to always load its articles'
+    // images, false to never; a feed not in it follows loadRemoteImages.
+    // An entry that is not true or false is left out, and kept in the file.
+    Q_PROPERTY(QJsonObject feedRemoteImages READ feedRemoteImages NOTIFY feedRemoteImagesChanged)
     Q_PROPERTY(QString error READ error NOTIFY errorChanged)
 
 public:
@@ -48,7 +52,16 @@ public:
     bool loadRemoteImages() const { return value(loadRemoteImagesKey).toBool(false); }
     void setLoadRemoteImages(bool on);
 
+    QJsonObject feedRemoteImages() const;
+    // Whether the articles of the feed at `feedUrl` load their images: its
+    // own choice, else loadRemoteImages().
+    bool loadRemoteImagesFor(const QString &feedUrl) const;
+    Q_INVOKABLE void setFeedRemoteImages(const QString &feedUrl, bool load);
+    // Back to following loadRemoteImages, as for a feed unsubscribed from.
+    Q_INVOKABLE void clearFeedRemoteImages(const QString &feedUrl);
+
     static constexpr char loadRemoteImagesKey[] = "loadRemoteImages";
+    static constexpr char feedRemoteImagesKey[] = "feedRemoteImages";
 
     // The settings as the file holds them, every known one with its value
     // or its default, for the CLI.
@@ -60,6 +73,7 @@ public:
 
 signals:
     void loadRemoteImagesChanged();
+    void feedRemoteImagesChanged();
     void errorChanged();
 
 private:
@@ -67,16 +81,23 @@ private:
     static QJsonValue defaultValue(const QString &key);
     // The stored value when it has its default's type, else the default.
     QJsonValue value(const QString &key) const;
-    // Stores and saves `value`; false when it was already the value.
-    bool change(const QString &key, const QJsonValue &value);
+    // Stores and saves `value`; false when it was already the value. With
+    // a `feedUrl`, `key` is feedRemoteImagesKey and `value` that one feed's
+    // entry, or undefined to remove it, set in the feeds as the file holds
+    // them now, so that the entries changed elsewhere meanwhile are kept.
+    bool change(const QString &key, const QJsonValue &value, const QString &feedUrl = QString());
+    // Sets, or with an undefined `load` removes, one feed's entry.
+    void changeFeedRemoteImages(const QString &feedUrl, const QJsonValue &load);
     // The file's settings into `values`, an empty object when there is no
     // file; false, with the reason in `error`, when it cannot be read.
     bool read(QJsonObject *values, QString *error) const;
     // Reads the file again, after a change made elsewhere.
     void reload();
+    // `values` with the changes this session could not save on top.
+    QJsonObject withUnsaved(QJsonObject values) const;
     // Takes `values`, with the changes this session could not save on top,
     // and signals each known setting whose value that changes.
-    void apply(QJsonObject values);
+    void apply(const QJsonObject &values);
     // Watches the file, its directory, or while there is none the
     // directory above it; a file replaced by a rename is a new one to
     // watch.
@@ -88,8 +109,12 @@ private:
     // The changes whose write failed, kept for the session over what the
     // file says.
     QJsonObject m_unsaved;
-    // Why m_unsaved could not be written, kept so that it is the error again
-    // once a file that was unreadable meanwhile reads again.
+    // Likewise each feed's entry in feedRemoteImages, by its URL, null for
+    // one removed, laid over the file's feeds rather than replacing them.
+    QJsonObject m_unsavedFeeds;
+    // Why m_unsaved or m_unsavedFeeds could not be written, kept so that it
+    // is the error again once a file that was unreadable meanwhile reads
+    // again.
     QString m_saveError;
     QString m_error;
     bool m_unreadable = false;

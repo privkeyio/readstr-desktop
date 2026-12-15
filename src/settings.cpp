@@ -6,6 +6,8 @@
 #include <QJsonDocument>
 #include <QJsonParseError>
 
+#include <algorithm>
+
 #include "library.h"
 #include "paths.h"
 #include "smallfile.h"
@@ -30,6 +32,8 @@ Settings::Settings(const QString &path, QObject *parent) : QObject(parent), m_pa
 QJsonValue Settings::defaultValue(const QString &key) {
     if (key == QLatin1String(loadRemoteImagesKey))
         return false;
+    if (key == QLatin1String(feedRemoteImagesKey))
+        return QJsonObject();
     return QJsonValue(QJsonValue::Undefined);
 }
 
@@ -41,9 +45,26 @@ QJsonValue Settings::value(const QString &key) const {
 
 QJsonObject Settings::all() const {
     QJsonObject known;
-    for (const char *key : {loadRemoteImagesKey})
-        known.insert(QLatin1String(key), value(QLatin1String(key)));
+    known.insert(QLatin1String(loadRemoteImagesKey), loadRemoteImages());
+    known.insert(QLatin1String(feedRemoteImagesKey), feedRemoteImages());
     return known;
+}
+
+QJsonObject Settings::feedRemoteImages() const {
+    // Built afresh rather than erased from, which is quadratic in a large
+    // object.
+    const QJsonObject stored = value(QLatin1String(feedRemoteImagesKey)).toObject();
+    QJsonObject feeds;
+    for (auto it = stored.constBegin(); it != stored.constEnd(); ++it) {
+        if (it->isBool())
+            feeds.insert(it.key(), *it);
+    }
+    return feeds;
+}
+
+bool Settings::loadRemoteImagesFor(const QString &feedUrl) const {
+    const QJsonValue own = value(QLatin1String(feedRemoteImagesKey)).toObject().value(feedUrl);
+    return own.isBool() ? own.toBool() : loadRemoteImages();
 }
 
 bool Settings::read(QJsonObject *values, QString *error) const {
@@ -97,16 +118,37 @@ void Settings::reload() {
     if (!readable)
         setError(error, true);
     else
-        setError(m_unsaved.isEmpty() ? QString() : m_saveError);
+        setError(m_unsaved.isEmpty() && m_unsavedFeeds.isEmpty() ? QString() : m_saveError);
 }
 
-void Settings::apply(QJsonObject values) {
+QJsonObject Settings::withUnsaved(QJsonObject values) const {
     for (auto it = m_unsaved.constBegin(); it != m_unsaved.constEnd(); ++it)
         values.insert(it.key(), it.value());
+    if (m_unsavedFeeds.isEmpty())
+        return values;
+    // Only the feeds this session changed, so that the file's choice for
+    // every other feed, made elsewhere meanwhile, still holds here and is
+    // not written back over.
+    const QString key = QLatin1String(feedRemoteImagesKey);
+    QJsonObject feeds = values.value(key).toObject();
+    for (auto it = m_unsavedFeeds.constBegin(); it != m_unsavedFeeds.constEnd(); ++it) {
+        if (it->isNull())
+            feeds.remove(it.key());
+        else
+            feeds.insert(it.key(), *it);
+    }
+    values.insert(key, feeds);
+    return values;
+}
+
+void Settings::apply(const QJsonObject &values) {
     const bool loadedRemoteImages = loadRemoteImages();
-    m_values = values;
+    const QJsonObject feedsBefore = feedRemoteImages();
+    m_values = withUnsaved(values);
     if (loadRemoteImages() != loadedRemoteImages)
         emit loadRemoteImagesChanged();
+    if (feedRemoteImages() != feedsBefore)
+        emit feedRemoteImagesChanged();
 }
 
 void Settings::setError(const QString &error, bool unreadable) {
@@ -117,7 +159,7 @@ void Settings::setError(const QString &error, bool unreadable) {
     emit errorChanged();
 }
 
-bool Settings::change(const QString &key, const QJsonValue &value) {
+bool Settings::change(const QString &key, const QJsonValue &value, const QString &feedUrl) {
     // From the file as it is now, so what was changed elsewhere since it
     // was last read is neither lost nor written back over. A file that
     // cannot be read is replaced with what this session holds.
@@ -128,18 +170,32 @@ bool Settings::change(const QString &key, const QJsonValue &value) {
     // A value whose write failed is written again even when it is asked
     // for again unchanged, so a retry once the problem is mended saves it
     // and clears the error; only one the file already holds is skipped.
-    const bool unchanged = values.value(key) == value && !m_unsaved.contains(key);
-    for (auto it = m_unsaved.constBegin(); it != m_unsaved.constEnd(); ++it)
-        values.insert(it.key(), it.value());
-    if (unchanged) {
+    const bool feedsUnsaved = key == QLatin1String(feedRemoteImagesKey) && !m_unsavedFeeds.isEmpty();
+    const bool pending = m_unsaved.contains(key) || feedsUnsaved;
+    // What this session could not save is the value it holds.
+    QJsonObject merged = withUnsaved(values);
+    // One feed's entry is set or removed in the feeds as they are now, the
+    // others left as they are, even those this version cannot use.
+    bool feedChanged = false;
+    QJsonValue next = value;
+    if (!feedUrl.isEmpty()) {
+        QJsonObject feeds = merged.value(key).toObject();
+        feedChanged = feeds.value(feedUrl) != value;
+        if (value.isUndefined())
+            feeds.remove(feedUrl);
+        else
+            feeds.insert(feedUrl, value);
+        next = feedChanged ? QJsonValue(feeds) : merged.value(key);
+    }
+    if (values.value(key) == next && !pending) {
         apply(values);
         return false;
     }
-    values.insert(key, value);
+    merged.insert(key, next);
     // Compact, so that a file of large unknown keys which reads now is not
     // pushed past the read limit by indentation; one that would still not
     // read again is left as it is.
-    const QByteArray data = QJsonDocument(values).toJson(QJsonDocument::Compact);
+    const QByteArray data = QJsonDocument(merged).toJson(QJsonDocument::Compact);
     const QString directory = QFileInfo(m_path).absolutePath();
     // The directory holds the library's settings and, beside them, the
     // user's other private files, so only they may list it.
@@ -158,12 +214,23 @@ bool Settings::change(const QString &key, const QJsonValue &value) {
         error = QStringLiteral("cannot create %1").arg(directory);
     else
         Library::writePrivately(m_path, data, &error);
-    if (error.isEmpty())
+    if (error.isEmpty()) {
         m_unsaved = {};
-    else
+        m_unsavedFeeds = {};
+    } else if (feedUrl.isEmpty()) {
         m_unsaved.insert(key, value);
+        // Every feed's choice replaced, so none of the earlier ones is
+        // laid over it.
+        if (key == QLatin1String(feedRemoteImagesKey))
+            m_unsavedFeeds = {};
+    } else if (feedChanged) {
+        // Kept as this one feed's change, a removal as null, rather than as
+        // the whole object, which would hide what is changed elsewhere for
+        // the other feeds.
+        m_unsavedFeeds.insert(feedUrl, value.isUndefined() ? QJsonValue(QJsonValue::Null) : value);
+    }
     m_saveError = error;
-    apply(values);
+    apply(merged);
     // Saved, a file that could not be read before is replaced and so no
     // longer an error.
     setError(error);
@@ -174,19 +241,41 @@ bool Settings::change(const QString &key, const QJsonValue &value) {
 
 void Settings::setLoadRemoteImages(bool on) { change(QLatin1String(loadRemoteImagesKey), on); }
 
+void Settings::setFeedRemoteImages(const QString &feedUrl, bool load) { changeFeedRemoteImages(feedUrl, load); }
+
+void Settings::clearFeedRemoteImages(const QString &feedUrl) {
+    changeFeedRemoteImages(feedUrl, QJsonValue(QJsonValue::Undefined));
+}
+
+void Settings::changeFeedRemoteImages(const QString &feedUrl, const QJsonValue &load) {
+    if (feedUrl.isEmpty())
+        return;
+    change(QLatin1String(feedRemoteImagesKey), load, feedUrl);
+}
+
 bool Settings::set(const QString &key, const QJsonValue &value, QString *error) {
     const QJsonValue fallback = defaultValue(key);
     if (fallback.isUndefined()) {
         *error = QStringLiteral("unknown setting %1").arg(key);
         return false;
     }
-    if (value.type() != fallback.type()) {
-        *error = QStringLiteral("%1 takes %2").arg(key, fallback.isBool() ? QStringLiteral("true or false")
-                                                                         : QStringLiteral("another value"));
+    // Each feed's choice too, so that a typo is refused rather than saved
+    // to be ignored.
+    const QJsonObject feeds = value.toObject();
+    const bool allBools = std::all_of(feeds.begin(), feeds.end(), [](const QJsonValue &load) {
+        return load.isBool();
+    });
+    if (value.type() != fallback.type() || !allBools) {
+        *error = QStringLiteral("%1 takes %2").arg(key, fallback.isBool()
+                                                            ? QStringLiteral("true or false")
+                                                            : QStringLiteral("a JSON object of feed URLs to true or "
+                                                                             "false, such as {} for none"));
         return false;
     }
     if (key == QLatin1String(loadRemoteImagesKey))
         setLoadRemoteImages(value.toBool());
+    else
+        change(key, value);
     *error = m_error;
     return m_error.isEmpty();
 }

@@ -480,5 +480,9 @@
   "#%1 will be taken off the %Ln feeds that carry it.": {
     "one": "#%1 fjernes fra det %Ln feed, der har det.",
     "other": "#%1 fjernes fra de %Ln feeds, der har det."
-  }
+  },
+  "Remote images": "Eksterne billeder",
+  "Default": "Standard",
+  "Always": "Altid",
+  "Never": "Aldrig"
 }

@@ -141,11 +141,13 @@ Backend::Backend(FilePicker *picker, QObject *parent)
         renderArticle();
         emit articleHtmlChanged();
     });
-    connect(&m_settings, &Settings::loadRemoteImagesChanged, this, [this] {
+    const auto imagesSettingChanged = [this] {
         // articleImagesShown changed even when the text did not.
         if (!updateImages())
             emit articleHtmlChanged();
-    });
+    };
+    connect(&m_settings, &Settings::loadRemoteImagesChanged, this, imagesSettingChanged);
+    connect(&m_settings, &Settings::feedRemoteImagesChanged, this, imagesSettingChanged);
     if (!m_settings.error().isEmpty())
         setStatus(tr("Cannot read the settings, so the defaults apply: %1").arg(m_settings.error()), true);
     // The file is read again whenever it changes, so it may turn out
@@ -695,7 +697,7 @@ Thumbnails::Limits Backend::imageLimits() {
 }
 
 bool Backend::articleImagesShown() const {
-    return hasArticle() && (m_settings.loadRemoteImages() || m_imagesFor == m_article.id);
+    return hasArticle() && (m_settings.loadRemoteImagesFor(m_article.feedUrl) || m_imagesFor == m_article.id);
 }
 
 void Backend::clearLocalImages() {
@@ -1495,22 +1497,25 @@ bool Backend::unsubscribe(qint64 feedId) {
         return false;
     }
     const QString title = Nip19::shortNpub(feed->title, feed->url);
+    const QString url = feed->url;
     // An undo puts back what the delete took, as it took it: deleting for
     // real, rather than only once the undo can no longer come, keeps the
     // library, the headless commands, and the subscription list published
     // meanwhile telling the same story, and the undo subscribes again.
     auto snapshot = std::make_shared<FeedSnapshot>();
+    auto images = std::make_shared<std::optional<bool>>();
     auto command = std::make_shared<UndoCommand>();
     command->label = [title] { return tr("unsubscribed from %1").arg(title); };
     command->mayRetry = true;
-    command->apply = [this, feedId, title, snapshot, state = command->state](bool undo, const Finished &finished) {
+    command->apply = [this, feedId, title, url, snapshot, images, state = command->state](bool undo,
+                                                                                        const Finished &finished) {
         if (undo)
-            restoreSubscription(feedId, snapshot, state, finished);
+            restoreSubscription(feedId, url, snapshot, images, state, finished);
         else
-            removeSubscription(feedId, title, snapshot, state, finished);
+            removeSubscription(feedId, title, url, snapshot, images, state, finished);
     };
     pushUndo(command);
-    removeSubscription(feedId, title, snapshot, command->state, [this, command](bool ok) {
+    removeSubscription(feedId, title, url, snapshot, images, command->state, [this, command](bool ok) {
         if (!ok)
             dropUndo(command);
         else
@@ -1519,7 +1524,9 @@ bool Backend::unsubscribe(qint64 feedId) {
     return true;
 }
 
-void Backend::removeSubscription(qint64 feedId, const QString &title, const std::shared_ptr<FeedSnapshot> &snapshot,
+void Backend::removeSubscription(qint64 feedId, const QString &title, const QString &url,
+                                 const std::shared_ptr<FeedSnapshot> &snapshot,
+                                 const std::shared_ptr<std::optional<bool>> &images,
                                  const std::shared_ptr<UndoState> &state, const Finished &finished) {
     // The feed leaves the window at once and comes back if the delete fails.
     ++m_removing[feedId];
@@ -1544,7 +1551,7 @@ void Backend::removeSubscription(qint64 feedId, const QString &title, const std:
             return 1;
         },
         failure,
-        [this, feedId, title, failure, finished, undoable](const WriteResult &result) {
+        [this, feedId, title, url, images, failure, finished, undoable](const WriteResult &result) {
             if (--m_removing[feedId] <= 0)
                 m_removing.remove(feedId);
             if (!result.error.isEmpty() || result.skipped) {
@@ -1558,6 +1565,11 @@ void Backend::removeSubscription(qint64 feedId, const QString &title, const std:
                 setStatus(*undoable ? tr("Unsubscribed from %1").arg(title)
                                     : tr("Unsubscribed from %1 (too large to undo)").arg(title));
                 schedulePublish(Sync::subscriptionsKind);
+                // Its own choice of images goes with it, so the settings do
+                // not keep a list of feeds long gone.
+                const QJsonValue own = m_settings.feedRemoteImages().value(url);
+                *images = own.isBool() ? std::optional<bool>(own.toBool()) : std::nullopt;
+                m_settings.clearFeedRemoteImages(url);
             }
             finished(result.error.isEmpty() && !result.skipped && *undoable);
             reloadLibrary();
@@ -1565,7 +1577,9 @@ void Backend::removeSubscription(qint64 feedId, const QString &title, const std:
         state);
 }
 
-void Backend::restoreSubscription(qint64 feedId, const std::shared_ptr<const FeedSnapshot> &snapshot,
+void Backend::restoreSubscription(qint64 feedId, const QString &url,
+                                  const std::shared_ptr<const FeedSnapshot> &snapshot,
+                                  const std::shared_ptr<const std::optional<bool>> &images,
                                   const std::shared_ptr<UndoState> &state, const Finished &finished) {
     const QString failure = undoFailure(true);
     // Whether the restore failed for good, so the undo cannot come again.
@@ -1591,7 +1605,7 @@ void Backend::restoreSubscription(qint64 feedId, const std::shared_ptr<const Fee
             return 1;
         },
         failure,
-        [this, feedId, failure, finished, state, lasting, skipped](const WriteResult &result) {
+        [this, feedId, url, images, failure, finished, state, lasting, skipped](const WriteResult &result) {
             if (*skipped) {
                 finished(false);
                 return;
@@ -1606,6 +1620,8 @@ void Backend::restoreSubscription(qint64 feedId, const std::shared_ptr<const Fee
             // redo is deleting it once more.
             if (!m_removing.contains(feedId))
                 m_unsubscribed.remove(feedId);
+            if (*images)
+                m_settings.setFeedRemoteImages(url, **images);
             schedulePublish(Sync::subscriptionsKind);
             finished(true);
             reloadLibrary();

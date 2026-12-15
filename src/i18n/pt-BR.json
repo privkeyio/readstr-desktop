@@ -310,5 +310,6 @@
     "many": "%1 será excluída, e os seus %Ln de feeds ficarão sem categoria.",
     "other": "%1 será excluída, e os seus %Ln feeds ficarão sem categoria."
   },
-  "Delete the tag?": "Excluir a tag?"
+  "Delete the tag?": "Excluir a tag?",
+  "Default": "Padrão"
 }

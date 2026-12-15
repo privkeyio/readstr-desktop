@@ -497,5 +497,9 @@
     "one": "#%1 será retirada do %Ln feed que a tem.",
     "many": "#%1 será retirada dos %Ln de feeds que a têm.",
     "other": "#%1 será retirada dos %Ln feeds que a têm."
-  }
+  },
+  "Remote images": "Imagens remotas",
+  "Default": "Predefinido",
+  "Always": "Sempre",
+  "Never": "Nunca"
 }

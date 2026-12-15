@@ -93,7 +93,8 @@ class Backend : public QObject {
     // are shown, when each becomes its local copy once that is fetched.
     Q_PROPERTY(QString articleHtml READ articleHtml NOTIFY articleHtmlChanged)
     // Whether the article has images, and whether they are shown: always
-    // with Load remote images on, else once loadArticleImages() asks.
+    // when its feed loads remote images (Settings::loadRemoteImagesFor()),
+    // else once loadArticleImages() asks.
     Q_PROPERTY(bool articleHasImages READ articleHasImages NOTIFY articleHtmlChanged)
     Q_PROPERTY(bool articleImagesShown READ articleImagesShown NOTIFY articleHtmlChanged)
     Q_PROPERTY(bool articleRead READ articleRead NOTIFY articleChanged)
@@ -704,10 +705,15 @@ private:
     void restoreReads(const std::shared_ptr<const QList<ReadChange>> &changes, bool undo,
                       const std::shared_ptr<UndoState> &state, const Finished &finished);
     // Deletes the feed, keeping what it deletes in `snapshot` for an undo,
-    // within the snapshot budget, and puts it back from there.
-    void removeSubscription(qint64 feedId, const QString &title, const std::shared_ptr<FeedSnapshot> &snapshot,
+    // within the snapshot budget, and puts it back from there. The feed's
+    // own choice of remote images, by its `url`, goes with it into
+    // `images`, and comes back with it.
+    void removeSubscription(qint64 feedId, const QString &title, const QString &url,
+                            const std::shared_ptr<FeedSnapshot> &snapshot,
+                            const std::shared_ptr<std::optional<bool>> &images,
                             const std::shared_ptr<UndoState> &state, const Finished &finished);
-    void restoreSubscription(qint64 feedId, const std::shared_ptr<const FeedSnapshot> &snapshot,
+    void restoreSubscription(qint64 feedId, const QString &url, const std::shared_ptr<const FeedSnapshot> &snapshot,
+                             const std::shared_ptr<const std::optional<bool>> &images,
                              const std::shared_ptr<UndoState> &state, const Finished &finished);
 
     void setStatus(const QString &message, bool error = false);
