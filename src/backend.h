@@ -93,7 +93,8 @@ class Backend : public QObject {
     // are shown, when each becomes its local copy once that is fetched.
     Q_PROPERTY(QString articleHtml READ articleHtml NOTIFY articleHtmlChanged)
     // Whether the article has images, and whether they are shown: always
-    // with Load remote images on, else once loadArticleImages() asks.
+    // when its feed loads remote images (Settings::loadRemoteImagesFor()),
+    // else once loadArticleImages() asks.
     Q_PROPERTY(bool articleHasImages READ articleHasImages NOTIFY articleHtmlChanged)
     Q_PROPERTY(bool articleImagesShown READ articleImagesShown NOTIFY articleHtmlChanged)
     Q_PROPERTY(bool articleRead READ articleRead NOTIFY articleChanged)
@@ -609,16 +610,23 @@ private:
         std::shared_ptr<UndoState> undo;
         // Set on the worker before `state`, read once it has stopped.
         QString error;
+        WriteResult result;
         std::atomic<int> state = Queued;
+        // What must follow the write outside the library even should the
+        // window close before its `done` runs: run here with its result,
+        // just before `done`, or at closing. It returns why the settings it
+        // changed could not be saved, if they could not.
+        std::function<QString(const WriteResult &)> settle;
     };
     // Runs `write` on `store`, on the worker or, at closing, here: skipped
     // once write.undo->failed is set, which it sets when `work` fails.
     static WriteResult runWrite(UserWrite &write, Store &store);
     // With `undo`, skips `work` once undo->failed is set, and sets it when
-    // `work` fails.
+    // `work` fails. `settle` is UserWrite::settle.
     void writeOnWorker(std::function<int(Store &)> work, const QString &failure,
                        std::function<void(const WriteResult &)> done,
-                       const std::shared_ptr<UndoState> &undo = {});
+                       const std::shared_ptr<UndoState> &undo = {},
+                       std::function<QString(const WriteResult &)> settle = {});
     // Flags shown before the worker has saved them.
     struct PendingFlags {
         bool read = false;
@@ -704,10 +712,15 @@ private:
     void restoreReads(const std::shared_ptr<const QList<ReadChange>> &changes, bool undo,
                       const std::shared_ptr<UndoState> &state, const Finished &finished);
     // Deletes the feed, keeping what it deletes in `snapshot` for an undo,
-    // within the snapshot budget, and puts it back from there.
-    void removeSubscription(qint64 feedId, const QString &title, const std::shared_ptr<FeedSnapshot> &snapshot,
+    // within the snapshot budget, and puts it back from there. The feed's
+    // own choice of remote images, by its `url`, goes with it into
+    // `images`, and comes back with it.
+    void removeSubscription(qint64 feedId, const QString &title, const QString &url,
+                            const std::shared_ptr<FeedSnapshot> &snapshot,
+                            const std::shared_ptr<std::optional<bool>> &images,
                             const std::shared_ptr<UndoState> &state, const Finished &finished);
-    void restoreSubscription(qint64 feedId, const std::shared_ptr<const FeedSnapshot> &snapshot,
+    void restoreSubscription(qint64 feedId, const QString &url, const std::shared_ptr<const FeedSnapshot> &snapshot,
+                             const std::shared_ptr<const std::optional<bool>> &images,
                              const std::shared_ptr<UndoState> &state, const Finished &finished);
 
     void setStatus(const QString &message, bool error = false);

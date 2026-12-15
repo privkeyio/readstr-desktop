@@ -7213,10 +7213,12 @@ private slots:
         qputenv("READSTR_HOME", dir.path().toUtf8());
         QString out, err;
         QCOMPARE(run({"settings"}, out, err), 0);
-        QCOMPARE(out, QString("loadRemoteImages false\n"));
+        // Every setting, a feed's own choice of images as an object, {}
+        // while no feed has one.
+        QCOMPARE(out, QString("feedRemoteImages {}\nloadRemoteImages false\n"));
         out.clear();
         QCOMPARE(run({"settings", "--json"}, out, err), 0);
-        QCOMPARE(out, QString("{\"loadRemoteImages\":false}\n"));
+        QCOMPARE(out, QString("{\"feedRemoteImages\":{},\"loadRemoteImages\":false}\n"));
         QVERIFY(!QFileInfo::exists(dir.path() + "/config/settings.json"));
 
         out.clear();
@@ -7225,10 +7227,12 @@ private slots:
         QVERIFY(Settings().loadRemoteImages());
         QCOMPARE(mode(dir.path() + "/config/settings.json"), 0600);
         QCOMPARE(run({"settings", "--json"}, out, err), 0);
-        QCOMPARE(out, QString("{\"loadRemoteImages\":true}\n"));
+        QCOMPARE(out, QString("{\"feedRemoteImages\":{},\"loadRemoteImages\":true}\n"));
 
         for (const QStringList &bad : {QStringList{"settings", "set", "loadRemoteImages", "yes"},
                                        QStringList{"settings", "set", "nope", "true"},
+                                       QStringList{"settings", "set", "feedRemoteImages", "true"},
+                                       QStringList{"settings", "set", "feedRemoteImages", "{\"https://a.invalid\": 1}"},
                                        QStringList{"settings", "set", "loadRemoteImages"},
                                        QStringList{"settings", "get"}}) {
             err.clear();
@@ -7242,10 +7246,104 @@ private slots:
         out.clear();
         err.clear();
         QCOMPARE(run({"settings"}, out, err), 1);
-        QCOMPARE(out, QString("loadRemoteImages false\n"));
+        QCOMPARE(out, QString("feedRemoteImages {}\nloadRemoteImages false\n"));
         QVERIFY2(err.contains("these are the defaults"), qPrintable(err));
         QCOMPARE(run({"settings", "set", "loadRemoteImages", "true"}, out, err), 0);
         QVERIFY(Settings().loadRemoteImages());
+
+        // Each feed's choice, as one object of bools that replaces the last.
+        err.clear();
+        QCOMPARE(run({"settings", "set", "feedRemoteImages", "{\"https://a.invalid/feed\": false}"}, out, err), 0);
+        QVERIFY(err.isEmpty());
+        QVERIFY(!Settings().loadRemoteImagesFor("https://a.invalid/feed"));
+        QCOMPARE(run({"settings", "set", "feedRemoteImages", "{\"https://b.invalid/feed\": true}"}, out, err), 0);
+        QCOMPARE(Settings().feedRemoteImages(), (QJsonObject{{"https://b.invalid/feed", true}}));
+        out.clear();
+        QCOMPARE(run({"settings"}, out, err), 0);
+        QCOMPARE(out, QString("feedRemoteImages {\"https://b.invalid/feed\":true}\nloadRemoteImages true\n"));
+        err.clear();
+        QCOMPARE(run({"settings", "set", "feedRemoteImages", "{\"https://b.invalid/feed\": \"yes\"}"}, out, err), 1);
+        QCOMPARE(err, QString("readstr settings: feedRemoteImages takes a JSON object of feed URLs to true or false, "
+                              "such as {} for none\n"));
+        QCOMPARE(Settings().feedRemoteImages(), (QJsonObject{{"https://b.invalid/feed", true}}));
+        QCOMPARE(run({"settings", "set", "feedRemoteImages", "{}"}, out, err), 0);
+        QVERIFY(Settings().feedRemoteImages().isEmpty());
+
+        // A feed URL reaches the terminal with DEL and the C1 controls as
+        // spaces and bidirectional formatting dropped, as in the feed list;
+        // the JSON keeps it as it is.
+        const QString odd = QString("https://x.invalid/") + QChar(0x7F) + QChar(0x9B) + QChar(0x202E) + "feed";
+        QCOMPARE(run({"settings", "set", "feedRemoteImages", "{\"" + odd + "\": true}"}, out, err), 0);
+        QCOMPARE(Settings().feedRemoteImages(), (QJsonObject{{odd, true}}));
+        out.clear();
+        QCOMPARE(run({"settings"}, out, err), 0);
+        QCOMPARE(out, QString("feedRemoteImages {\"https://x.invalid/  feed\":true}\nloadRemoteImages true\n"));
+        out.clear();
+        QCOMPARE(run({"settings", "--json"}, out, err), 0);
+        QCOMPARE(QJsonDocument::fromJson(out.toUtf8()).object().value("feedRemoteImages").toObject(),
+                 (QJsonObject{{odd, true}}));
+    }
+
+    // `readstr unsubscribe` forgets the feed's choice of images, as the
+    // window does, and leaves the others'.
+    void cliUnsubscribeForgetsTheFeedsImages()
+    {
+        QTemporaryDir dir;
+        const EnvironmentGuard guard({"READSTR_HOME"});
+        qputenv("READSTR_HOME", dir.path().toUtf8());
+        seedImageArticles({"<p>One</p>"});
+        qint64 id = 0;
+        {
+            Store store;
+            QVERIFY(store.open());
+            id = store.feeds().first().id;
+        }
+        Settings().setFeedRemoteImages("https://blog.invalid/feed", true);
+        Settings().setFeedRemoteImages("https://other.invalid/feed", false);
+        QString out, err;
+        QCOMPARE(run({"unsubscribe", QString::number(id)}, out, err), 0);
+        QCOMPARE(Settings().feedRemoteImages(), (QJsonObject{{"https://other.invalid/feed", false}}));
+        QVERIFY2(err.isEmpty(), qPrintable(err));
+
+        // Settings that cannot be written leave the feed unsubscribed, and
+        // say that its choice is left behind. The file is a link into a
+        // directory no one may write to, except root, who may write
+        // anywhere and so forgets the choice.
+        {
+            Store store;
+            QVERIFY(store.open());
+            id = store.addFeed("https://blog.invalid/feed", "Blog");
+        }
+        const QString path = dir.path() + "/config/settings.json";
+        const QString locked = dir.path() + "/locked";
+        QVERIFY(QDir().mkpath(locked));
+        write(locked + "/settings.json", "{\"feedRemoteImages\":{\"https://blog.invalid/feed\":true}}");
+        QVERIFY(QFile::remove(path));
+        QVERIFY(QFile::link(locked + "/settings.json", path));
+        QVERIFY(QFile::setPermissions(locked, QFile::ReadOwner | QFile::ExeOwner));
+        // Writable again however the test ends, or the temporary directory
+        // cannot be removed.
+        const auto unlock = qScopeGuard(
+            [&] { QFile::setPermissions(locked, QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner); });
+        QFile probe(locked + "/probe");
+        const bool writable = probe.open(QIODevice::WriteOnly);
+        if (writable)
+            probe.remove();
+        out.clear();
+        err.clear();
+        QCOMPARE(run({"unsubscribe", QString::number(id)}, out, err), 0);
+        QVERIFY(out.startsWith("Unsubscribed from "));
+        if (writable) {
+            QVERIFY2(err.isEmpty(), qPrintable(err));
+            QVERIFY(Settings().feedRemoteImages().isEmpty());
+        } else {
+            QVERIFY2(err.startsWith("readstr unsubscribe: cannot forget the feed's choice of images: cannot write "),
+                     qPrintable(err));
+            QCOMPARE(Settings().feedRemoteImages(), (QJsonObject{{"https://blog.invalid/feed", true}}));
+        }
+        Store store;
+        QVERIFY(store.open());
+        QVERIFY(!store.feed(id));
     }
 
     void cliSubscribeLeavesNothingBehindOnFailure()
@@ -31198,7 +31296,7 @@ while IFS= read -r line; do printf '%s\n' "${line%$'\r'}"; done <&3 > "$READSTR_
         QCOMPARE(QDir(dir.path() + "/config").entryList(QDir::Files), QStringList({"settings.json"}));
         // As after a restart.
         QVERIFY(Settings().loadRemoteImages());
-        QCOMPARE(Settings().all(), QJsonObject({{"loadRemoteImages", true}}));
+        QCOMPARE(Settings().all(), QJsonObject({{"loadRemoteImages", true}, {"feedRemoteImages", QJsonObject()}}));
 
         // A newer version's keys survive a change.
         write(path, "{\"loadRemoteImages\": true, \"future\": [1, 2]}");
@@ -31309,6 +31407,152 @@ while IFS= read -r line; do printf '%s\n' "${line%$'\r'}"; done <&3 > "$READSTR_
         QCOMPARE(error, QString("loadRemoteImages takes true or false"));
         QVERIFY(settings.set("loadRemoteImages", false, &error));
         QVERIFY(!Settings().loadRemoteImages());
+    }
+
+    // Each feed's own choice of remote images is one entry of an object
+    // in the file: set, changed and removed alone, so another feed's entry
+    // written meanwhile elsewhere, or one this version cannot use, stays.
+    void settingsKeepEachFeedsRemoteImages()
+    {
+        QTemporaryDir dir;
+        const EnvironmentGuard guard({"READSTR_HOME"});
+        qputenv("READSTR_HOME", dir.path().toUtf8());
+        const QString path = dir.path() + "/config/settings.json";
+        const QString a = "https://a.invalid/feed", b = "https://b.invalid/feed";
+        {
+            Settings settings;
+            QVERIFY(settings.feedRemoteImages().isEmpty());
+            QVERIFY(!settings.loadRemoteImagesFor(a));
+            // Removing a choice there is none of writes nothing.
+            settings.clearFeedRemoteImages(a);
+            QVERIFY(!QFileInfo::exists(path));
+            QSignalSpy changed(&settings, &Settings::feedRemoteImagesChanged);
+            QSignalSpy global(&settings, &Settings::loadRemoteImagesChanged);
+            settings.setFeedRemoteImages(a, true);
+            settings.setFeedRemoteImages(a, true);
+            QCOMPARE(changed.size(), 1);
+            QCOMPARE(global.size(), 0);
+            QVERIFY(settings.loadRemoteImagesFor(a));
+            QVERIFY(!settings.loadRemoteImagesFor(b));
+            // Written meanwhile elsewhere, kept by the next change.
+            Settings().setFeedRemoteImages(b, false);
+            settings.setLoadRemoteImages(true);
+            QVERIFY(!settings.loadRemoteImagesFor(b));
+            QVERIFY(settings.loadRemoteImagesFor("https://c.invalid/feed"));
+            settings.setFeedRemoteImages(a, false);
+            QVERIFY(!settings.loadRemoteImagesFor(a));
+            QCOMPARE(changed.size(), 3);
+        }
+        QCOMPARE(mode(path), 0600);
+        QCOMPARE(readObject(path), (QJsonObject{{"loadRemoteImages", true},
+                                                {"feedRemoteImages", QJsonObject{{a, false}, {b, false}}}}));
+        QCOMPARE(Settings().all(), (QJsonObject{{"loadRemoteImages", true},
+                                                {"feedRemoteImages", QJsonObject{{a, false}, {b, false}}}}));
+        Settings().clearFeedRemoteImages(a);
+        QCOMPARE(Settings().feedRemoteImages(), (QJsonObject{{b, false}}));
+
+        // An entry that is not true or false is left out and kept; so is
+        // the whole value when it is no object, until a feed's is set.
+        write(path, "{\"feedRemoteImages\": {\"" + a.toUtf8() + "\": \"always\", \"" + b.toUtf8()
+                        + "\": true, \"x\": null}}");
+        {
+            Settings settings;
+            QVERIFY(settings.error().isEmpty());
+            QCOMPARE(settings.feedRemoteImages(), (QJsonObject{{b, true}}));
+            QVERIFY(!settings.loadRemoteImagesFor(a));
+            settings.clearFeedRemoteImages(b);
+            QVERIFY(settings.feedRemoteImages().isEmpty());
+        }
+        QCOMPARE(readObject(path).value("feedRemoteImages").toObject(),
+                 (QJsonObject{{a, "always"}, {"x", QJsonValue(QJsonValue::Null)}}));
+        write(path, "{\"feedRemoteImages\": [true]}");
+        QVERIFY(Settings().feedRemoteImages().isEmpty());
+        QVERIFY(Settings().error().isEmpty());
+        Settings().clearFeedRemoteImages(a);
+        QCOMPARE(readObject(path).value("feedRemoteImages"), QJsonValue(QJsonArray{true}));
+        Settings().setFeedRemoteImages(a, true);
+        QCOMPARE(readObject(path).value("feedRemoteImages").toObject(), (QJsonObject{{a, true}}));
+
+        // A change made elsewhere is signalled.
+        Settings window;
+        QSignalSpy changed(&window, &Settings::feedRemoteImagesChanged);
+        QString out, err;
+        QCOMPARE(run({"settings", "set", "feedRemoteImages", "{\"" + b + "\": false}"}, out, err), 0);
+        QTRY_COMPARE(changed.size(), 1);
+        QCOMPARE(window.feedRemoteImages(), (QJsonObject{{b, false}}));
+        // A change that leaves every entry as it was says nothing.
+        write(path, "{\"feedRemoteImages\": {\"" + b.toUtf8() + "\": false}, \"future\": 1}");
+        QTest::qWait(300);
+        QCOMPARE(changed.size(), 1);
+
+        // What the CLI may set.
+        QString error;
+        QVERIFY(!window.set("feedRemoteImages", true, &error));
+        QCOMPARE(error, QString("feedRemoteImages takes a JSON object of feed URLs to true or false, such as {} for "
+                                "none"));
+        QVERIFY(!window.set("feedRemoteImages", QJsonObject{{a, 1}}, &error));
+        QVERIFY(window.set("feedRemoteImages", QJsonObject{{a, true}}, &error));
+        QCOMPARE(Settings().feedRemoteImages(), (QJsonObject{{a, true}}));
+    }
+
+    // A feed's choice whose write failed holds for the session over the
+    // file's, without hiding the other feeds' choices made elsewhere
+    // meanwhile, and the next write that succeeds keeps them.
+    void settingsKeepOtherFeedsAfterAFailedWrite()
+    {
+        QTemporaryDir dir;
+        const EnvironmentGuard guard({"READSTR_HOME"});
+        qputenv("READSTR_HOME", dir.path().toUtf8());
+        const QString path = dir.path() + "/config/settings.json";
+        const QString a = "https://a.invalid/" + QString(300, 'a'), b = "https://b.invalid/feed",
+                      c = "https://c.invalid/feed";
+        // Reads now, but not once a's long URL is added.
+        const QByteArray full =
+            "{\"future\":\"" + QByteArray(64 * 1024 - 100, 'x') + "\",\"loadRemoteImages\":true}";
+        QVERIFY(QDir().mkpath(dir.path() + "/config"));
+        write(path, full);
+        Settings settings;
+        QVERIFY(settings.error().isEmpty());
+        settings.setFeedRemoteImages(a, false);
+        QVERIFY2(settings.error().startsWith("cannot write " + path), qPrintable(settings.error()));
+        QVERIFY(!settings.loadRemoteImagesFor(a));
+        QVERIFY(settings.loadRemoteImagesFor(b));
+
+        // b set to never elsewhere, so a write fits again.
+        QSignalSpy changed(&settings, &Settings::feedRemoteImagesChanged);
+        write(path, "{\"loadRemoteImages\":true,\"feedRemoteImages\":{\"" + b.toUtf8() + "\":false}}");
+        QTRY_COMPARE(changed.size(), 1);
+        QVERIFY(!settings.loadRemoteImagesFor(b));
+        QVERIFY(!settings.loadRemoteImagesFor(a));
+        QCOMPARE(settings.feedRemoteImages(), (QJsonObject{{a, false}, {b, false}}));
+        QVERIFY(!Settings().loadRemoteImagesFor(b));
+
+        // An entry changed elsewhere, other than a, wins over the session's
+        // older view of it; a is still the session's.
+        write(path, "{\"loadRemoteImages\":true,\"feedRemoteImages\":{\"" + a.toUtf8() + "\":true,\""
+                        + b.toUtf8() + "\":true}}");
+        QTRY_COMPARE(changed.size(), 2);
+        QCOMPARE(settings.feedRemoteImages(), (QJsonObject{{a, false}, {b, true}}));
+
+        settings.setFeedRemoteImages(c, true);
+        QVERIFY2(settings.error().isEmpty(), qPrintable(settings.error()));
+        QCOMPARE(readObject(path), (QJsonObject{{"loadRemoteImages", true},
+                                                {"feedRemoteImages", QJsonObject{{a, false}, {b, true}, {c, true}}}}));
+
+        // A removal whose write failed holds too, over the file's entry.
+        write(path, "{\"future\":\"" + QByteArray(64 * 1024 - 200, 'x') + "\",\"feedRemoteImages\":{\""
+                        + c.toUtf8() + "\":true}}");
+        QTRY_COMPARE(settings.feedRemoteImages(), (QJsonObject{{c, true}}));
+        settings.setFeedRemoteImages(a, false);
+        QVERIFY2(settings.error().startsWith("cannot write " + path), qPrintable(settings.error()));
+        settings.clearFeedRemoteImages(c);
+        QCOMPARE(settings.feedRemoteImages(), (QJsonObject{{a, false}}));
+        write(path, "{\"feedRemoteImages\":{\"" + b.toUtf8() + "\":false,\"" + c.toUtf8() + "\":true}}");
+        QTRY_COMPARE(settings.feedRemoteImages(), (QJsonObject{{a, false}, {b, false}}));
+        settings.setLoadRemoteImages(true);
+        QVERIFY2(settings.error().isEmpty(), qPrintable(settings.error()));
+        QCOMPARE(readObject(path), (QJsonObject{{"loadRemoteImages", true},
+                                                {"feedRemoteImages", QJsonObject{{a, false}, {b, false}}}}));
     }
 
     // Each limit of an article's images holds, as the thumbnails' do.
@@ -31470,6 +31714,351 @@ while IFS= read -r line; do printf '%s\n' "${line%$'\r'}"; done <&3 > "$READSTR_
         backend.settings()->setLoadRemoteImages(false);
         QVERIFY(!backend.articleHtml().contains("<img"));
         QVERIFY(backend.articleHtml().contains("[image: o]</a>"));
+    }
+
+    // A feed's own choice of remote images wins over the setting for its
+    // articles, takes effect on the open article at once, still lets one
+    // article's images be loaded when it says never, and goes with the
+    // feed when it is unsubscribed from, to come back on an undo.
+    void backendFollowsEachFeedsRemoteImages()
+    {
+        QTemporaryDir dir;
+        const EnvironmentGuard guard({"READSTR_HOME"});
+        qputenv("READSTR_HOME", dir.path().toUtf8());
+        FakeHttpServer server;
+        server.serve("/a.png", png(300, 200), "image/png");
+        server.serve("/b.png", png(30, 30), "image/png");
+        seedImageArticles({"<p>One</p><img src=\"" + server.url("/a.png").toString() + "\" alt=a>",
+                           "<p>Two</p><img src=\"" + server.url("/b.png").toString() + "\" alt=b>"});
+        const QString feed = "https://blog.invalid/feed";
+        Backend backend;
+        Thumbnails::Limits limits = Backend::imageLimits();
+        limits.publicHostsOnly = false;
+        backend.setImageLimits(limits);
+        Settings *settings = backend.settings();
+        QVERIFY(!settings->loadRemoteImages());
+        backend.selectArticle(0);
+        QVERIFY(!backend.articleImagesShown());
+
+        // Another feed's choice changes nothing here.
+        settings->setFeedRemoteImages("https://other.invalid/feed", true);
+        QVERIFY(!backend.articleImagesShown());
+        QTest::qWait(200);
+        QVERIFY(server.requests.isEmpty());
+
+        // Off, but always for this feed: shown at once, and on the next.
+        QSignalSpy html(&backend, &Backend::articleHtmlChanged);
+        settings->setFeedRemoteImages(feed, true);
+        QVERIFY(backend.articleImagesShown());
+        QVERIFY(!html.isEmpty());
+        QTRY_VERIFY(backend.articleHtml().contains("<img src=\"file:"));
+        backend.selectArticle(1);
+        QVERIFY(backend.articleImagesShown());
+        QTRY_VERIFY(backend.articleHtml().contains("<img src=\"file:"));
+        QCOMPARE(server.requests.size(), 2);
+
+        // On, but never for this feed: links at once.
+        settings->setLoadRemoteImages(true);
+        settings->setFeedRemoteImages(feed, false);
+        QVERIFY(!backend.articleImagesShown());
+        QVERIFY(!backend.articleHtml().contains("<img"));
+        QVERIFY(backend.articleHtml().contains("[image: b]</a>"));
+        // Asked for, this article's alone still show.
+        backend.loadArticleImages();
+        QVERIFY(backend.articleImagesShown());
+        QTRY_VERIFY(backend.articleHtml().contains("<img src=\"file:"));
+        backend.selectArticle(0);
+        QVERIFY(!backend.articleImagesShown());
+        // Back to the setting, which is on.
+        settings->clearFeedRemoteImages(feed);
+        QVERIFY(backend.articleImagesShown());
+        QTRY_VERIFY(backend.articleHtml().contains("<img src=\"file:"));
+        QCOMPARE(Settings().feedRemoteImages(), (QJsonObject{{"https://other.invalid/feed", true}}));
+
+        // Gone with the feed, and back with it on an undo; the other stays.
+        settings->setFeedRemoteImages(feed, false);
+        Store store;
+        QVERIFY(store.open());
+        const qint64 id = store.feeds().first().id;
+        QVERIFY(backend.unsubscribe(id));
+        QTRY_COMPARE(backend.status(), QString("Unsubscribed from Blog"));
+        QCOMPARE(Settings().feedRemoteImages(), (QJsonObject{{"https://other.invalid/feed", true}}));
+        backend.undo();
+        QTRY_COMPARE(backend.status(), QString("Undid: unsubscribed from Blog"));
+        QVERIFY(store.feed(id));
+        QCOMPARE(Settings().feedRemoteImages(),
+                 (QJsonObject{{"https://other.invalid/feed", true}, {feed, false}}));
+        backend.redo();
+        QTRY_COMPARE(backend.status(), QString("Redid: unsubscribed from Blog"));
+        QCOMPARE(Settings().feedRemoteImages(), (QJsonObject{{"https://other.invalid/feed", true}}));
+    }
+
+    // What an unsubscribe takes of a feed's choice of images is what the
+    // file holds once the feed is gone, even when another process changed
+    // it since the window last read it, and an undo puts back that.
+    void backendTakesTheFeedsImagesAsTheFileHoldsThem()
+    {
+        QTemporaryDir dir;
+        const EnvironmentGuard guard({"READSTR_HOME"});
+        qputenv("READSTR_HOME", dir.path().toUtf8());
+        seedImageArticles({"<p>One</p>"});
+        const QString feed = "https://blog.invalid/feed";
+        // The take itself, with the file newer than what was read.
+        {
+            Settings window;
+            window.setFeedRemoteImages(feed, true);
+            Settings().setFeedRemoteImages(feed, false);
+            QCOMPARE(window.feedRemoteImages().value(feed), QJsonValue(true));
+            QCOMPARE(window.takeFeedRemoteImages(feed), std::optional<bool>(false));
+            QVERIFY(Settings().feedRemoteImages().isEmpty());
+            QCOMPARE(window.takeFeedRemoteImages(feed), std::nullopt);
+        }
+        Backend backend;
+        backend.settings()->setFeedRemoteImages(feed, true);
+        Store store;
+        QVERIFY(store.open());
+        const qint64 id = store.feeds().first().id;
+        // Never, from the CLI, before the window has read it again.
+        Settings().setFeedRemoteImages(feed, false);
+        QCOMPARE(backend.settings()->feedRemoteImages().value(feed), QJsonValue(true));
+        QVERIFY(backend.unsubscribe(id));
+        QTRY_COMPARE(backend.status(), QString("Unsubscribed from Blog"));
+        QVERIFY(Settings().feedRemoteImages().isEmpty());
+        backend.undo();
+        QTRY_COMPARE(backend.status(), QString("Undid: unsubscribed from Blog"));
+        QCOMPARE(Settings().feedRemoteImages(), (QJsonObject{{feed, false}}));
+        QVERIFY(!backend.settings()->loadRemoteImagesFor(feed));
+    }
+
+    // A feed's choice of images stays while its unsubscribe is on its way,
+    // so an article of it never loads images it would not have, and stays
+    // when the unsubscribe fails; an undo skipped behind that leaves it.
+    void backendKeepsTheFeedsImagesUntilItIsGone()
+    {
+        QTemporaryDir dir;
+        const EnvironmentGuard guard({"READSTR_HOME"});
+        qputenv("READSTR_HOME", dir.path().toUtf8());
+        FakeHttpServer server;
+        server.serve("/a.png", png(30, 30), "image/png");
+        seedImageArticles({"<p>One</p><img src=\"" + server.url("/a.png").toString() + "\" alt=a>"});
+        const QString feed = "https://blog.invalid/feed";
+        const QString path = Paths::databaseFile();
+        Settings().setLoadRemoteImages(true);
+        Settings().setFeedRemoteImages(feed, false);
+        Backend backend;
+        Thumbnails::Limits limits = Backend::imageLimits();
+        limits.publicHostsOnly = false;
+        backend.setImageLimits(limits);
+        backend.selectArticle(0);
+        QVERIFY(backend.hasArticle());
+        QVERIFY(!backend.articleImagesShown());
+        Store store;
+        QVERIFY(store.open());
+        const qint64 id = store.feeds().first().id;
+
+        // On its way: the choice holds, for the article and in the file.
+        QVERIFY(backend.unsubscribe(id));
+        QVERIFY(!backend.articleImagesShown());
+        QCOMPARE(Settings().feedRemoteImages(), (QJsonObject{{feed, false}}));
+        QVERIFY(!backend.settings()->loadRemoteImagesFor(feed));
+        QTRY_COMPARE(backend.status(), QString("Unsubscribed from Blog"));
+        QVERIFY(!backend.articleImagesShown());
+        QVERIFY(Settings().feedRemoteImages().isEmpty());
+        backend.undo();
+        QTRY_COMPARE(backend.status(), QString("Undid: unsubscribed from Blog"));
+        QCOMPARE(Settings().feedRemoteImages(), (QJsonObject{{feed, false}}));
+        backend.selectArticle(0);
+        QVERIFY(backend.hasArticle());
+        QVERIFY(!backend.articleImagesShown());
+        QTest::qWait(200);
+        QVERIFY(server.requests.isEmpty());
+        QVERIFY(!backend.articleHtml().contains("<img"));
+
+        // A delete that fails, and the undo queued behind it, skipped, keep
+        // it.
+        QCOMPARE(rawExec(path, "CREATE TRIGGER refuse BEFORE DELETE ON feeds"
+                               " BEGIN SELECT RAISE(ABORT, 'refused'); END"),
+                 QString());
+        QVERIFY(backend.unsubscribe(id));
+        backend.undo();
+        QTRY_VERIFY(backend.status().startsWith("Cannot unsubscribe:"));
+        QTRY_VERIFY(!backend.canUndo() && !backend.canRedo());
+        QVERIFY(store.feed(id));
+        QCOMPARE(Settings().feedRemoteImages(), (QJsonObject{{feed, false}}));
+        QVERIFY(!backend.settings()->loadRemoteImagesFor(feed));
+        QCOMPARE(rawExec(path, "DROP TRIGGER refuse"), QString());
+
+        // One too large to undo goes with its choice, and the undo queued
+        // behind it, skipped, brings neither back.
+        backend.setUndoBudget(Backend::undoBytes, 100, Backend::snapshotItems);
+        QVERIFY(backend.unsubscribe(id));
+        backend.undo();
+        QTRY_COMPARE(backend.status(), QString("Unsubscribed from Blog (too large to undo)"));
+        QTRY_VERIFY(!backend.canUndo() && !backend.canRedo());
+        QVERIFY(!store.feed(id));
+        QVERIFY(Settings().feedRemoteImages().isEmpty());
+        QTest::qWait(200);
+        QVERIFY(Settings().feedRemoteImages().isEmpty());
+    }
+
+    // An undo of an unsubscribe that fails for now leaves the feed's choice
+    // of images out with the feed, and the undo tried again brings both.
+    void backendRestoresTheFeedsImagesOnARetriedUndo()
+    {
+        QTemporaryDir dir;
+        const EnvironmentGuard guard({"READSTR_HOME"});
+        qputenv("READSTR_HOME", dir.path().toUtf8());
+        seedImageArticles({"<p>One</p>"});
+        const QString feed = "https://blog.invalid/feed";
+        const QString path = Paths::databaseFile();
+        Settings().setFeedRemoteImages(feed, true);
+        Backend backend;
+        Store store;
+        QVERIFY(store.open());
+        const qint64 id = store.feeds().first().id;
+        QVERIFY(backend.unsubscribe(id));
+        QTRY_COMPARE(backend.status(), QString("Unsubscribed from Blog"));
+        QVERIFY(Settings().feedRemoteImages().isEmpty());
+        QCOMPARE(rawExec(path, "CREATE TRIGGER refuse BEFORE INSERT ON feeds"
+                               " BEGIN SELECT RAISE(ABORT, 'refused'); END"),
+                 QString());
+        backend.undo();
+        QTRY_VERIFY(backend.status().startsWith("Cannot undo:"));
+        QVERIFY(backend.canUndo());
+        QVERIFY(!store.feed(id));
+        QVERIFY(Settings().feedRemoteImages().isEmpty());
+        QCOMPARE(rawExec(path, "DROP TRIGGER refuse"), QString());
+        backend.undo();
+        QTRY_COMPARE(backend.status(), QString("Undid: unsubscribed from Blog"));
+        QVERIFY(store.feed(id));
+        QCOMPARE(Settings().feedRemoteImages(), (QJsonObject{{feed, true}}));
+    }
+
+    // Closing before the window hears back from an unsubscribe, or from
+    // its undo, still takes the feed's choice of images, or puts it back,
+    // whether the worker got to the write or the closing does.
+    void backendSettlesTheFeedsImagesAtClose()
+    {
+        QTemporaryDir dir;
+        const EnvironmentGuard guard({"READSTR_HOME"});
+        qputenv("READSTR_HOME", dir.path().toUtf8());
+        seedImageArticles({"<p>One</p>"});
+        const QString feed = "https://blog.invalid/feed";
+        Store store;
+        QVERIFY(store.open());
+        const qint64 id = store.feeds().first().id;
+        // Waits for the worker without taking this thread's events.
+        const auto waitForFeed = [&store](qint64 feedId, bool there) {
+            QDeadlineTimer deadline(5000);
+            while (bool(store.feed(feedId)) != there && !deadline.hasExpired())
+                QThread::msleep(20);
+            return bool(store.feed(feedId)) == there;
+        };
+
+        // The worker saved the delete, but the window never hears back.
+        Settings().setFeedRemoteImages(feed, false);
+        auto backend = std::make_unique<Backend>();
+        const auto join = qScopeGuard([&backend] { backend.reset(); });
+        QVERIFY(backend->unsubscribe(id));
+        QVERIFY(waitForFeed(id, false));
+        QCOMPARE(Settings().feedRemoteImages(), (QJsonObject{{feed, false}}));
+        backend.reset();
+        QVERIFY(Settings().feedRemoteImages().isEmpty());
+
+        // Its undo, likewise.
+        backend = std::make_unique<Backend>();
+        QVERIFY(store.addFeed(feed, "Blog") > 0);
+        const qint64 again = store.feeds().first().id;
+        Settings().setFeedRemoteImages(feed, false);
+        QVERIFY(backend->unsubscribe(again));
+        QTRY_COMPARE(backend->status(), QString("Unsubscribed from Blog"));
+        QVERIFY(Settings().feedRemoteImages().isEmpty());
+        backend->undo();
+        QVERIFY(waitForFeed(again, true));
+        QVERIFY(Settings().feedRemoteImages().isEmpty());
+        backend.reset();
+        QCOMPARE(Settings().feedRemoteImages(), (QJsonObject{{feed, false}}));
+
+        // Closed at once, the closing likely does the write itself.
+        backend = std::make_unique<Backend>();
+        QVERIFY(backend->unsubscribe(again));
+        backend.reset();
+        QVERIFY(!store.feed(again));
+        QVERIFY(Settings().feedRemoteImages().isEmpty());
+        backend = std::make_unique<Backend>();
+        QVERIFY(store.addFeed(feed, "Blog") > 0);
+        const qint64 third = store.feeds().first().id;
+        Settings().setFeedRemoteImages(feed, true);
+        QVERIFY(backend->unsubscribe(third));
+        QTRY_COMPARE(backend->status(), QString("Unsubscribed from Blog"));
+        QVERIFY(Settings().feedRemoteImages().isEmpty());
+        backend->undo();
+        backend.reset();
+        QVERIFY(store.feed(third));
+        QCOMPARE(Settings().feedRemoteImages(), (QJsonObject{{feed, true}}));
+    }
+
+    // A settings file the feed's choice cannot be saved to: a long URL set
+    // in `backend`'s settings takes it past the read limit, so that every
+    // write after fails as well.
+    static void failSettingsWrites(Backend &backend)
+    {
+        backend.settings()->setFeedRemoteImages("https://a.invalid/" + QString(300, 'a'), false);
+        QVERIFY2(backend.settings()->error().startsWith("cannot write "), qPrintable(backend.settings()->error()));
+    }
+    static void writeFullSettings(const QString &feed)
+    {
+        QVERIFY(QDir().mkpath(QFileInfo(Paths::settingsFile()).absolutePath()));
+        write(Paths::settingsFile(), "{\"future\":\"" + QByteArray(64 * 1024 - 100, 'x')
+                                         + "\",\"feedRemoteImages\":{\"" + feed.toUtf8() + "\":true}}");
+    }
+
+    // An unsubscribe, or its undo, whose change to the feed's choice of
+    // images cannot be saved says so after what it did.
+    void backendSaysWhenTheFeedsImagesCannotBeSaved()
+    {
+        QTemporaryDir dir;
+        const EnvironmentGuard guard({"READSTR_HOME"});
+        qputenv("READSTR_HOME", dir.path().toUtf8());
+        seedImageArticles({"<p>One</p>"});
+        const QString feed = "https://blog.invalid/feed";
+        writeFullSettings(feed);
+        Backend backend;
+        QVERIFY(backend.settings()->loadRemoteImagesFor(feed));
+        failSettingsWrites(backend);
+        Store store;
+        QVERIFY(store.open());
+        const qint64 id = store.feeds().first().id;
+        QVERIFY(backend.unsubscribe(id));
+        QTRY_VERIFY(!store.feed(id) && !backend.settings()->loadRemoteImagesFor(feed));
+        QVERIFY2(backend.status().startsWith("Cannot save the settings: cannot write "), qPrintable(backend.status()));
+        backend.undo();
+        QTRY_VERIFY(store.feed(id) && backend.settings()->loadRemoteImagesFor(feed));
+        QVERIFY2(backend.status().startsWith("Cannot save the settings: cannot write "), qPrintable(backend.status()));
+    }
+
+    // Likewise at closing, on stderr, with no window left to say so.
+    void backendReportsTheFeedsImagesUnsavedAtClose()
+    {
+        QTemporaryDir dir;
+        const EnvironmentGuard guard({"READSTR_HOME"});
+        qputenv("READSTR_HOME", dir.path().toUtf8());
+        seedImageArticles({"<p>One</p>"});
+        const QString feed = "https://blog.invalid/feed";
+        writeFullSettings(feed);
+        auto backend = std::make_unique<Backend>();
+        failSettingsWrites(*backend);
+        Store store;
+        QVERIFY(store.open());
+        const qint64 id = store.feeds().first().id;
+        QVERIFY(backend->unsubscribe(id));
+        // The worker gets to it, but the window never hears back.
+        QDeadlineTimer deadline(5000);
+        while (store.feed(id) && !deadline.hasExpired())
+            QThread::msleep(20);
+        QVERIFY(!store.feed(id));
+        QTest::ignoreMessage(QtWarningMsg, QRegularExpression("^readstr: Cannot save the settings: cannot write "));
+        backend.reset();
     }
 
     // Leaving an article drops its images on their way, and they never
@@ -32115,6 +32704,90 @@ while IFS= read -r line; do printf '%s\n' "${line%$'\r'}"; done <&3 > "$READSTR_
         QTRY_VERIFY(loaded.backend->articleHtml().contains("<img src=\"file:"));
         QTRY_VERIFY(!button->property("visible").toBool());
         QCOMPARE(server.requests.size(), 2);
+    }
+
+    // A feed's right-click menu sets its own choice of remote images, from
+    // the keyboard as with the mouse, and checks the choice the settings
+    // hold, however they came to hold it.
+    void feedMenuSetsTheFeedsRemoteImages()
+    {
+        QTemporaryDir dir;
+        const EnvironmentGuard guard({"READSTR_HOME"});
+        qputenv("READSTR_HOME", dir.path().toUtf8());
+        seedImageArticles({"<p>One</p><img src=\"https://img.invalid/a.png\" alt=a>"});
+        const QString feed = "https://blog.invalid/feed";
+        write(dir.path() + "/language", "en");
+        QTest::failOnWarning(QRegularExpression("Binding loop|qrc:/"));
+        LoadedWindow loaded(dir.path() + "/language");
+        QVERIFY(loaded.window);
+        QVERIFY(QTest::qWaitForWindowExposed(loaded.window));
+        Settings *settings = loaded.backend->settings();
+        QObject *menu = loaded.window->findChild<QObject *>("feedMenu");
+        QObject *images = loaded.window->findChild<QObject *>("feedMenuImages");
+        QVERIFY(menu && images);
+        QQuickItem *row = nullptr;
+        QTRY_VERIFY((row = sourceRow(loaded.window, "feed")));
+        const auto choices = [&loaded] {
+            QStringList checked;
+            for (const char *name : {"feedImagesDefault", "feedImagesAlways", "feedImagesNever"}) {
+                QObject *item = loaded.window->findChild<QObject *>(name);
+                if (item && item->property("checked").toBool())
+                    checked << name;
+            }
+            return checked;
+        };
+        // Right-clicks the feed and picks the choice at `index` from the
+        // keyboard: Down to Remote images, Right into it, Down, Return.
+        const auto pick = [&](int index) {
+            QTest::mouseClick(loaded.window, Qt::RightButton, {},
+                              row->mapToScene(QPointF(row->width() / 2, row->height() / 2)).toPoint());
+            QTRY_VERIFY(menu->property("opened").toBool());
+            int at = -1;
+            const int count = menu->property("count").toInt();
+            for (int i = 0; i < count && at < 0; ++i) {
+                QQuickItem *item = nullptr;
+                QVERIFY(QMetaObject::invokeMethod(menu, "itemAt", Q_RETURN_ARG(QQuickItem *, item), Q_ARG(int, i)));
+                if (item && item->property("text").toString() == "Remote images")
+                    at = i;
+            }
+            QVERIFY(at > 0);
+            for (int presses = 0; presses < count && menu->property("currentIndex").toInt() != at; ++presses)
+                QTest::keyClick(loaded.window, Qt::Key_Down);
+            QCOMPARE(menu->property("currentIndex").toInt(), at);
+            QTest::keyClick(loaded.window, Qt::Key_Right);
+            QTRY_VERIFY(images->property("opened").toBool());
+            for (int presses = 0; presses < 3 && images->property("currentIndex").toInt() != index; ++presses)
+                QTest::keyClick(loaded.window, Qt::Key_Down);
+            QCOMPARE(images->property("currentIndex").toInt(), index);
+            QTest::keyClick(loaded.window, Qt::Key_Return);
+            QTRY_VERIFY(!menu->property("visible").toBool());
+            QTRY_VERIFY(!images->property("visible").toBool());
+        };
+
+        QCOMPARE(choices(), QStringList{"feedImagesDefault"});
+        pick(1);
+        QCOMPARE(settings->feedRemoteImages(), (QJsonObject{{feed, true}}));
+        QCOMPARE(Settings().feedRemoteImages(), (QJsonObject{{feed, true}}));
+        QCOMPARE(choices(), QStringList{"feedImagesAlways"});
+        pick(2);
+        QCOMPARE(Settings().feedRemoteImages(), (QJsonObject{{feed, false}}));
+        QCOMPARE(choices(), QStringList{"feedImagesNever"});
+        // The choice already made stays checked when picked again.
+        pick(2);
+        QCOMPARE(Settings().feedRemoteImages(), (QJsonObject{{feed, false}}));
+        QCOMPARE(choices(), QStringList{"feedImagesNever"});
+        pick(0);
+        QVERIFY(Settings().feedRemoteImages().isEmpty());
+        QCOMPARE(choices(), QStringList{"feedImagesDefault"});
+        pick(0);
+        QVERIFY(settings->feedRemoteImages().isEmpty());
+        QCOMPARE(choices(), QStringList{"feedImagesDefault"});
+
+        // Set elsewhere, the menu follows.
+        settings->setFeedRemoteImages(feed, true);
+        QCOMPARE(choices(), QStringList{"feedImagesAlways"});
+        settings->clearFeedRemoteImages(feed);
+        QCOMPARE(choices(), QStringList{"feedImagesDefault"});
     }
 
     // Publishing
@@ -38581,6 +39254,13 @@ private:
         QFile file(path);
         QVERIFY(file.open(QIODevice::WriteOnly));
         file.write(contents);
+    }
+
+    // The JSON object the file at `path` holds, empty when there is none.
+    static QJsonObject readObject(const QString &path)
+    {
+        QFile file(path);
+        return file.open(QIODevice::ReadOnly) ? QJsonDocument::fromJson(file.readAll()).object() : QJsonObject();
     }
 };
 

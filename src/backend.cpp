@@ -141,11 +141,13 @@ Backend::Backend(FilePicker *picker, QObject *parent)
         renderArticle();
         emit articleHtmlChanged();
     });
-    connect(&m_settings, &Settings::loadRemoteImagesChanged, this, [this] {
+    const auto imagesSettingChanged = [this] {
         // articleImagesShown changed even when the text did not.
         if (!updateImages())
             emit articleHtmlChanged();
-    });
+    };
+    connect(&m_settings, &Settings::loadRemoteImagesChanged, this, imagesSettingChanged);
+    connect(&m_settings, &Settings::feedRemoteImagesChanged, this, imagesSettingChanged);
     if (!m_settings.error().isEmpty())
         setStatus(tr("Cannot read the settings, so the defaults apply: %1").arg(m_settings.error()), true);
     // The file is read again whenever it changes, so it may turn out
@@ -241,7 +243,11 @@ Backend::~Backend() {
     // The user's own changes still queued behind a refresh are not lost
     // with it; nothing else writes now, so this store does not wait. Those
     // the worker saved are not done twice, and as the window can no longer
-    // say that one failed, stderr does.
+    // say that one failed, stderr does. What each leaves to follow it, as
+    // in the settings, follows it still, those the worker did included,
+    // but no longer reaches the window, whose images are gone.
+    disconnect(&m_settings, nullptr, this, nullptr);
+    QString unsavedBefore;
     for (const std::shared_ptr<UserWrite> &write : std::as_const(m_userWrites)) {
         QString error;
         if (write->state == UserWrite::Failed)
@@ -250,6 +256,11 @@ Backend::~Backend() {
             error = runWrite(*write, m_store).error;
         if (!error.isEmpty())
             qWarning("readstr: %s", qPrintable(write->failure.arg(error)));
+        const QString unsaved = write->settle ? write->settle(write->result) : QString();
+        // Once for each reason, as every save after the first failure is
+        // likely to fail alike.
+        if (!unsaved.isEmpty() && unsaved != std::exchange(unsavedBefore, unsaved))
+            qWarning("readstr: %s", qPrintable(tr("Cannot save the settings: %1").arg(unsaved)));
     }
 }
 
@@ -273,17 +284,25 @@ void Backend::onWorker(std::function<Result(Store &)> work, std::function<void(c
 }
 
 void Backend::writeOnWorker(std::function<int(Store &)> work, const QString &failure,
-                            std::function<void(const WriteResult &)> done, const std::shared_ptr<UndoState> &undo) {
+                            std::function<void(const WriteResult &)> done, const std::shared_ptr<UndoState> &undo,
+                            std::function<QString(const WriteResult &)> settle) {
     auto write = std::make_shared<UserWrite>();
     write->work = std::move(work);
     write->failure = failure;
     write->undo = undo;
+    write->settle = std::move(settle);
     m_userWrites << write;
     onWorker<WriteResult>(
         [write](Store &store) { return runWrite(*write, store); },
         [this, write, done = std::move(done)](const WriteResult &result) {
             m_userWrites.removeOne(write);
+            const QString unsaved = write->settle ? write->settle(result) : QString();
             done(result);
+            // After what `done` shows, which would hide it, and even when
+            // the settings had failed with the same reason before, which
+            // errorChanged does not tell again.
+            if (!unsaved.isEmpty())
+                setStatus(tr("Cannot save the settings: %1").arg(unsaved), true);
         });
 }
 
@@ -293,6 +312,7 @@ Backend::WriteResult Backend::runWrite(UserWrite &write, Store &store) {
     // nothing to reverse.
     if (write.undo && write.undo->failed) {
         result.skipped = true;
+        write.result = result;
         write.state = UserWrite::Saved;
         return result;
     }
@@ -303,6 +323,7 @@ Backend::WriteResult Backend::runWrite(UserWrite &write, Store &store) {
         if (write.undo)
             write.undo->failed = true;
     }
+    write.result = result;
     write.state = result.changed < 0 ? UserWrite::Failed : UserWrite::Saved;
     return result;
 }
@@ -695,7 +716,7 @@ Thumbnails::Limits Backend::imageLimits() {
 }
 
 bool Backend::articleImagesShown() const {
-    return hasArticle() && (m_settings.loadRemoteImages() || m_imagesFor == m_article.id);
+    return hasArticle() && (m_settings.loadRemoteImagesFor(m_article.feedUrl) || m_imagesFor == m_article.id);
 }
 
 void Backend::clearLocalImages() {
@@ -1495,22 +1516,25 @@ bool Backend::unsubscribe(qint64 feedId) {
         return false;
     }
     const QString title = Nip19::shortNpub(feed->title, feed->url);
+    const QString url = feed->url;
     // An undo puts back what the delete took, as it took it: deleting for
     // real, rather than only once the undo can no longer come, keeps the
     // library, the headless commands, and the subscription list published
     // meanwhile telling the same story, and the undo subscribes again.
     auto snapshot = std::make_shared<FeedSnapshot>();
+    auto images = std::make_shared<std::optional<bool>>();
     auto command = std::make_shared<UndoCommand>();
     command->label = [title] { return tr("unsubscribed from %1").arg(title); };
     command->mayRetry = true;
-    command->apply = [this, feedId, title, snapshot, state = command->state](bool undo, const Finished &finished) {
+    command->apply = [this, feedId, title, url, snapshot, images, state = command->state](bool undo,
+                                                                                        const Finished &finished) {
         if (undo)
-            restoreSubscription(feedId, snapshot, state, finished);
+            restoreSubscription(feedId, url, snapshot, images, state, finished);
         else
-            removeSubscription(feedId, title, snapshot, state, finished);
+            removeSubscription(feedId, title, url, snapshot, images, state, finished);
     };
     pushUndo(command);
-    removeSubscription(feedId, title, snapshot, command->state, [this, command](bool ok) {
+    removeSubscription(feedId, title, url, snapshot, images, command->state, [this, command](bool ok) {
         if (!ok)
             dropUndo(command);
         else
@@ -1519,7 +1543,9 @@ bool Backend::unsubscribe(qint64 feedId) {
     return true;
 }
 
-void Backend::removeSubscription(qint64 feedId, const QString &title, const std::shared_ptr<FeedSnapshot> &snapshot,
+void Backend::removeSubscription(qint64 feedId, const QString &title, const QString &url,
+                                 const std::shared_ptr<FeedSnapshot> &snapshot,
+                                 const std::shared_ptr<std::optional<bool>> &images,
                                  const std::shared_ptr<UndoState> &state, const Finished &finished) {
     // The feed leaves the window at once and comes back if the delete fails.
     ++m_removing[feedId];
@@ -1562,10 +1588,23 @@ void Backend::removeSubscription(qint64 feedId, const QString &title, const std:
             finished(result.error.isEmpty() && !result.skipped && *undoable);
             reloadLibrary();
         },
-        state);
+        state,
+        [this, url, images](const WriteResult &result) {
+            // Its own choice of images goes with it, so the settings do not
+            // keep a list of feeds long gone, once it is gone: until then
+            // its articles may still be shown, as that choice has them. What
+            // the file holds then, rather than what was last read from it,
+            // is what an undo puts back.
+            if (!result.error.isEmpty() || result.skipped)
+                return QString();
+            *images = m_settings.takeFeedRemoteImages(url);
+            return m_settings.feedSaveError(url);
+        });
 }
 
-void Backend::restoreSubscription(qint64 feedId, const std::shared_ptr<const FeedSnapshot> &snapshot,
+void Backend::restoreSubscription(qint64 feedId, const QString &url,
+                                  const std::shared_ptr<const FeedSnapshot> &snapshot,
+                                  const std::shared_ptr<const std::optional<bool>> &images,
                                   const std::shared_ptr<UndoState> &state, const Finished &finished) {
     const QString failure = undoFailure(true);
     // Whether the restore failed for good, so the undo cannot come again.
@@ -1609,6 +1648,14 @@ void Backend::restoreSubscription(qint64 feedId, const std::shared_ptr<const Fee
             schedulePublish(Sync::subscriptionsKind);
             finished(true);
             reloadLibrary();
+        },
+        {},
+        [this, url, images, skipped](const WriteResult &result) {
+            // Back with the feed, and only once the feed is.
+            if (*skipped || !result.error.isEmpty() || !*images)
+                return QString();
+            m_settings.setFeedRemoteImages(url, **images);
+            return m_settings.feedSaveError(url);
         });
 }
 

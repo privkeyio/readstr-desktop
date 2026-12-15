@@ -401,6 +401,15 @@ int unsubscribe(const QString &command, const QStringList &arguments, QTextStrea
     if (!feed || !store.removeFeed(id))
         return fail(command, store.lastError(), err);
     markSubscriptionsPending(command, store, err);
+    // As in the window, the feed's own choice of images goes with it. The
+    // feed is gone either way, so a failed write is said but is not a
+    // failure; a choice left behind would apply to the feed if subscribed
+    // to again.
+    Settings settings;
+    settings.clearFeedRemoteImages(feed->url);
+    if (!settings.error().isEmpty())
+        err << "readstr " << command << ": cannot forget the feed's choice of images: "
+            << printable(settings.error()) << "\n";
     out << "Unsubscribed from " << printable(feed->title) << "\n";
     return 0;
 }
@@ -746,10 +755,12 @@ int settings(const QString &command, const QStringList &arguments, QTextStream &
     if (options.json) {
         out << QJsonDocument(all).toJson(QJsonDocument::Compact) << "\n";
     } else {
-        // Each value as JSON, as `set` takes it.
+        // Each value as JSON, as `set` takes it. Compact JSON leaves DEL,
+        // the C1 controls and bidirectional formatting in feed URLs as they
+        // are, so the line is made printable as the feed list is.
         for (auto it = all.constBegin(); it != all.constEnd(); ++it) {
             const QByteArray json = QJsonDocument(QJsonArray{*it}).toJson(QJsonDocument::Compact);
-            out << it.key() << " " << QString::fromUtf8(json.mid(1).chopped(1)) << "\n";
+            out << printable(it.key() + " " + QString::fromUtf8(json.mid(1).chopped(1))) << "\n";
         }
     }
     return settings.error().isEmpty() ? 0 : 1;

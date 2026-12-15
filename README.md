@@ -61,11 +61,12 @@ counts and a feed's last refresh error under it),
 the articles of the selected source in the middle, newest first, and the
 article itself on the right. A category's heading is a source too, listing
 the articles of its feeds. Selecting an article marks it read. Right-click
-a feed to refresh it, move it to a category, edit its tags, or unsubscribe
-(and, for a Nostr author, to open their profile on njump.me or copy their
-npub), a category's heading or a tag to rename or delete it, or a saved
-view to edit, move, or delete it; the `⋮` menu has refresh, mark the view
-read, OPML import and export, Sync with Nostr, Filters, and new saved views.
+a feed to refresh it, move it to a category, edit its tags, set whether its
+articles load remote images, or unsubscribe (and, for a Nostr author, to
+open their profile on njump.me or copy their npub), a category's heading or
+a tag to rename or delete it, or a saved view to edit, move, or delete it;
+the `⋮` menu has refresh, mark the view read, OPML import and export, Sync
+with Nostr, Filters, and new saved views.
 
 `Ctrl+F` searches the articles of the selected source: their titles, authors,
 summaries, and text (as the reader shows it, so markup and link addresses
@@ -96,6 +97,9 @@ link's address rather than the image's. `O` opens the whole article there.
 images, fetches that article's images and shows them inline, this once: the
 next article, or this one opened again, shows links again. **Load remote images** (in
 **Settings…** on the ⋮ menu) does the same for every article you open.
+**Remote images** on a feed's right-click menu overrides that for the
+feed's articles: **Always** or **Never** load them, or **Default** to
+follow the setting; unsubscribing forgets the choice.
 Either way only the open article's images are fetched, never those of the
 list, and leaving the article drops the fetches still on their way. They
 come through the same guarded fetcher as video thumbnails (see Limits), are
@@ -675,7 +679,7 @@ those that take `--json` print one line of JSON whose shape is stable (below).
 | `readstr sync [--json]` | Pull and merge the web app's sync events now; exits 1 if anything failed or was refused |
 | `readstr filters [--json]` | List the keyword filter rules in the order they apply (add and edit them in the window) |
 | `readstr settings [--json]` | List the settings and their values |
-| `readstr settings set KEY VALUE` | Change a setting, such as `readstr settings set loadRemoteImages true`; a running window picks it up at once |
+| `readstr settings set KEY VALUE` | Change a setting, such as `readstr settings set loadRemoteImages true`; a running window picks it up at once. `feedRemoteImages` takes a JSON object of feed URLs to `true` (always load images) or `false` (never), replacing every feed's choice |
 | `readstr play [--] URL` | Play an http(s) video in mpv behind the proxy described under Nostr, until mpv exits, refusing without Landlock; what the window's Play runs |
 | `readstr version [--json]`, `readstr --version` | Print the version |
 
@@ -774,7 +778,7 @@ ISO 8601 (`2026-11-19T20:57:14Z`), and anything unknown is `null`.
 {"unread": 20}
 
 // readstr settings --json (every setting, with its default when not set)
-{"loadRemoteImages": false}
+{"feedRemoteImages": {}, "loadRemoteImages": false}
 
 // readstr version --json
 {"name": "readstr", "version": "0.2.0", "qt": "6.12.0"}

@@ -12,7 +12,8 @@ import QtQuick.Layouts
 // A view with rules that cannot be applied here says so, and one whose
 // source cannot be told here is shown disabled. A right click on a view,
 // even a disabled one, edits, moves, or deletes it; on a feed, besides
-// refreshing or unsubscribing, moves it to a category or edits its tags;
+// refreshing or unsubscribing, moves it to a category, edits its tags, or
+// sets whether its articles load remote images;
 // and on a category's heading or a tag, renames or deletes it. A category's
 // heading selects its feeds' articles, as a tag does.
 Rectangle {
@@ -171,6 +172,7 @@ Rectangle {
                 required property string kind
                 required property var feedId
                 required property string title
+                required property string url
                 required property string category
                 required property int unread
                 required property string lastError
@@ -382,6 +384,7 @@ Rectangle {
                         if (mouse.button === Qt.RightButton && row.kind === "feed") {
                             feedMenu.feedId = row.feedId
                             feedMenu.feedTitle = row.title
+                            feedMenu.feedUrl = row.url
                             feedMenu.nostr = row.nostr
                             feedMenu.popup(row, mouse.x, mouse.y)
                         } else if (mouse.button === Qt.RightButton && row.kind === "view") {
@@ -406,7 +409,11 @@ Rectangle {
         id: feedMenu
         property var feedId: 0
         property string feedTitle: ""
+        property string feedUrl: ""
         property bool nostr: false
+        // The feed's own choice of remote images, undefined when it follows
+        // the setting.
+        readonly property var remoteImages: backend.settings.feedRemoteImages[feedUrl]
         objectName: "feedMenu"
         implicitWidth: pane.menuWidth(feedMenu)
         Material.roundedScale: theme.radius
@@ -422,8 +429,27 @@ Rectangle {
         MenuItem { text: qsTr("Copy npub"); visible: feedMenu.nostr; height: visible ? implicitHeight : 0; onTriggered: backend.copyNpub(feedMenu.feedId) }
         MenuItem { objectName: "feedMenuMove"; text: qsTr("Move to category…"); onTriggered: pane.moveFeedRequested(feedMenu.feedId, feedMenu.feedTitle) }
         MenuItem { objectName: "feedMenuTags"; text: qsTr("Tags…"); onTriggered: pane.feedTagsRequested(feedMenu.feedId, feedMenu.feedTitle) }
+        Menu {
+            id: feedImagesMenu
+            objectName: "feedMenuImages"
+            title: qsTr("Remote images")
+            implicitWidth: pane.menuWidth(feedImagesMenu)
+            Material.roundedScale: theme.radius
+            background: Rectangle {
+                radius: Math.min(4, theme.radius)
+                color: Qt.tint(theme.background, Qt.alpha(theme.foreground, 0.08))
+                border.color: Qt.alpha(theme.foreground, 0.15)
+                border.width: 1
+            }
+            // Exclusive, so picking the choice already made keeps it checked.
+            MenuItem { objectName: "feedImagesDefault"; text: qsTr("Default"); checkable: true; ButtonGroup.group: feedImagesGroup; checked: feedMenu.remoteImages === undefined; onTriggered: backend.settings.clearFeedRemoteImages(feedMenu.feedUrl) }
+            MenuItem { objectName: "feedImagesAlways"; text: qsTr("Always"); checkable: true; ButtonGroup.group: feedImagesGroup; checked: feedMenu.remoteImages === true; onTriggered: backend.settings.setFeedRemoteImages(feedMenu.feedUrl, true) }
+            MenuItem { objectName: "feedImagesNever"; text: qsTr("Never"); checkable: true; ButtonGroup.group: feedImagesGroup; checked: feedMenu.remoteImages === false; onTriggered: backend.settings.setFeedRemoteImages(feedMenu.feedUrl, false) }
+        }
         MenuItem { text: qsTr("Unsubscribe…"); onTriggered: pane.unsubscribeRequested(feedMenu.feedId, feedMenu.feedTitle) }
     }
+
+    ButtonGroup { id: feedImagesGroup }
 
     Menu {
         id: categoryMenu
