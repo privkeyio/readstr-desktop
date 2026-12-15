@@ -133,6 +133,7 @@
   "Play the video in mpv": "Воспроизвести видео в mpv",
   "This article has no video to play": "В этой статье нет видео для воспроизведения",
   "Playing %1 in mpv": "Воспроизводится %1 в mpv",
+  "Playing %1 in mpv. This system cannot give mpv a network of its own (it needs unprivileged user namespaces), so Landlock alone keeps it to the proxy's port, at any address": "Воспроизводится %1 в mpv. Эта система не может дать mpv собственную сеть (нужны непривилегированные пространства имён пользователей), поэтому только Landlock удерживает его на порту прокси, по любому адресу",
   "Cannot play the video: mpv is not installed": "Не удаётся воспроизвести видео: mpv не установлен",
   "Cannot play the video: mpv did not start": "Не удаётся воспроизвести видео: mpv не запустился",
   "Cannot play the video: it is on this machine or the local network": "Не удаётся воспроизвести видео: оно находится на этом компьютере или в локальной сети",

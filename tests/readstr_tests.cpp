@@ -53,13 +53,23 @@
 #include <atomic>
 #include <cstdio>
 #include <climits>
+#include <cstdlib>
+#include <cstring>
+#include <functional>
 #include <optional>
 #include <secp256k1.h>
 #include <secp256k1_extrakeys.h>
 #include <secp256k1_schnorrsig.h>
 #include <stdexcept>
+#include <string>
+#include <arpa/inet.h>
+#include <fcntl.h>
+#include <netinet/in.h>
+#include <sys/socket.h>
 #include <sys/stat.h>
+#include <sys/un.h>
 #include <thread>
+#include <unistd.h>
 #include <tuple>
 
 #include "articlemodel.h"
@@ -857,6 +867,11 @@ private:
 
 class ReadstrTests : public QObject {
     Q_OBJECT
+
+public:
+    // Runs before the application exists, so that this binary can stand in
+    // for mpv, without Qt, in runConfinedChild().
+    static void initMain();
 
 private slots:
     void initTestCase()
@@ -29116,9 +29131,14 @@ private slots:
         qputenv("READSTR_HOME", dir.path().toUtf8());
         // Thumbnails on this machine, which the window never asks.
         seedVideos(QUrl("http://127.0.0.1:1/a.jpg"), QUrl("http://127.0.0.1:1/b.jpg"));
-        // As on a kernel that can confine mpv, whichever this one is.
-        const auto restore = qScopeGuard([] { VideoPlayer::setConfinementForTests(std::nullopt); });
+        // As on a kernel that can confine mpv, and a system that can give it
+        // a network of its own, whichever this one is.
+        const auto restore = qScopeGuard([] {
+            VideoPlayer::setConfinementForTests(std::nullopt);
+            VideoPlayer::setIsolationForTests(std::nullopt);
+        });
         VideoPlayer::setConfinementForTests(true);
+        VideoPlayer::setIsolationForTests(true);
         Backend backend;
         QList<QPair<QString, QStringList>> launched;
         Backend::Launch answer = Backend::Launch::Started;
@@ -29137,6 +29157,18 @@ private slots:
         QCOMPARE(launched.first().second, QStringList({"play", "--", "https://cdn.example.com/a.mp4"}));
         QVERIFY(!backend.statusError());
         QVERIFY(backend.status().contains("Slow"));
+        QVERIFY2(!backend.status().contains("Landlock"), qPrintable(backend.status()));
+        // Where it cannot, the window notes it, as `readstr play` does on a
+        // stderr nobody sees from here, and plays all the same.
+        VideoPlayer::setIsolationForTests(false);
+        backend.playVideo();
+        QCOMPARE(launched.size(), 2);
+        QVERIFY(!backend.statusError());
+        QVERIFY2(backend.status().contains("Slow") && backend.status().endsWith(
+                     ". This system cannot give mpv a network of its own (it needs unprivileged user namespaces), "
+                     "so Landlock alone keeps it to the proxy's port, at any address"),
+                 qPrintable(backend.status()));
+        VideoPlayer::setIsolationForTests(true);
 
         answer = Backend::Launch::Missing;
         backend.playVideo();
@@ -29152,14 +29184,14 @@ private slots:
         VideoPlayer::setConfinementForTests(false);
         answer = Backend::Launch::Started;
         backend.playVideo();
-        QCOMPARE(launched.size(), 3);
+        QCOMPARE(launched.size(), 4);
         QVERIFY(backend.statusError());
         QCOMPARE(backend.status(), QString("Cannot play the video: this system cannot keep mpv off the local network "
                                            "(it needs Linux 6.7 or later with Landlock)"));
         VideoPlayer::setConfinementForTests(true);
         backend.selectArticle(2);
         backend.playVideo();
-        QCOMPARE(launched.size(), 3);
+        QCOMPARE(launched.size(), 4);
         QCOMPARE(backend.status(), QString("This article has no video to play"));
 
         // Without mpv on PATH the real launcher says so, and starts nothing,
@@ -29648,14 +29680,22 @@ while IFS= read -r line; do printf '%s\n' "${line%$'\r'}"; done <&3 > "$READSTR_
                                                   : QStringList();
         };
 
-        const auto restore = qScopeGuard([] { VideoPlayer::setConfinementForTests(std::nullopt); });
+        const auto restore = qScopeGuard([] {
+            VideoPlayer::setConfinementForTests(std::nullopt);
+            VideoPlayer::setIsolationForTests(std::nullopt);
+            VideoPlayer::setIsolationFaultForTests(VideoPlayer::IsolationFault::None);
+        });
         QString o, e;
         // The run itself needs the kernel's Landlock, which no test can
         // stand in for.
         const bool confinable = VideoPlayer::landlockAbi() >= 4;
+        static const QString fallback = "readstr play: note: this system cannot give mpv a network of its own (it "
+                                        "needs unprivileged user namespaces), so Landlock alone keeps it to the "
+                                        "proxy's port, at any address\n";
         if (confinable) {
             QCOMPARE(run({"play", "--", "https://video.example.com/a.m3u8"}, o, e), 0);
-            QVERIFY2(e.isEmpty(), qPrintable(e));
+            // A note only where mpv cannot have a network of its own.
+            QCOMPARE(e, VideoPlayer::canIsolate() ? QString() : fallback);
             const QStringList arguments = lines(".args");
             QCOMPARE(arguments.size(), 8);
             QVERIFY2(arguments.first().startsWith("--http-proxy=http://127.0.0.1:"), qPrintable(arguments.first()));
@@ -29680,6 +29720,33 @@ while IFS= read -r line; do printf '%s\n' "${line%$'\r'}"; done <&3 > "$READSTR_
                      qPrintable(proxied.join('|')));
             // And could connect nowhere else.
             QCOMPARE(lines(".direct"), QStringList{"refused"});
+
+            // Without the namespaces Landlock alone confines mpv, as the
+            // note says, and still keeps it off other ports.
+            VideoPlayer::setIsolationForTests(false);
+            for (const char *suffix : {".proxy", ".direct"})
+                QFile::remove(out + suffix);
+            e.clear();
+            QCOMPARE(run({"play", "--", "https://video.example.com/a.m3u8"}, o, e), 0);
+            QCOMPARE(e, fallback);
+            QVERIFY2(lines(".proxy").value(0).startsWith("HTTP/1.1 403 "), qPrintable(lines(".proxy").join('|')));
+            QCOMPARE(lines(".direct"), QStringList{"refused"});
+
+            // Where the namespaces are to be had but fail, mpv does not
+            // start, and where its listener does not reach the proxy, it is
+            // killed; either way the reason is told.
+            VideoPlayer::setIsolationForTests(true);
+            VideoPlayer::setIsolationFaultForTests(VideoPlayer::IsolationFault::Namespaces);
+            e.clear();
+            QCOMPARE(run({"play", "--", "https://video.example.com/a.m3u8"}, o, e), 1);
+            QVERIFY2(e.startsWith("readstr play: mpv did not start: ") && e.contains("could not give mpv a network of its own"),
+                     qPrintable(e));
+            VideoPlayer::setIsolationFaultForTests(VideoPlayer::IsolationFault::NoListener);
+            e.clear();
+            QCOMPARE(run({"play", "--", "https://video.example.com/a.m3u8"}, o, e), 1);
+            QCOMPARE(e, QString("readstr play: could not hand mpv's listener to the proxy: mpv's listener never came\n"));
+            VideoPlayer::setIsolationFaultForTests(VideoPlayer::IsolationFault::None);
+            VideoPlayer::setIsolationForTests(std::nullopt);
         }
 
         // What the window checks, checked again, and mpv's absence named,
@@ -29732,6 +29799,151 @@ while IFS= read -r line; do printf '%s\n' "${line%$'\r'}"; done <&3 > "$READSTR_
         QVERIFY2(e.contains("Landlock"), qPrintable(e));
         // mpv, there on PATH, was never started.
         QVERIFY(!QFileInfo::exists(ran));
+    }
+
+    void isolatedMpvReachesTheProxyAlone()
+    {
+        if (VideoPlayer::landlockAbi() < 4)
+            QSKIP("this kernel has no Landlock 4 to run mpv confined with");
+        const auto restore = qScopeGuard([] { VideoPlayer::setIsolationForTests(std::nullopt); });
+        VideoPlayer::setIsolationForTests(std::nullopt);
+        // Landlock alone, the fallback, keeps mpv to the proxy's port but
+        // not its address, so a listener at that port elsewhere is reached.
+        QMap<QString, QString> report = runConfinedChild(
+            [](QProcess &child, VideoProxy &proxy) { return VideoPlayer::confineTcpTo(child, proxy.port()); });
+        QVERIFY2(report.value("proxy").startsWith("HTTP/1.1 403 "), qPrintable(report.value("proxy")));
+        QCOMPARE(report.value("other"), QString("open"));
+        QCOMPARE(report.value("unix"), QString("open"));
+        // The socket left open on exec was closed before mpv ran.
+        QCOMPARE(report.value("fds"), QString("none"));
+        int probeError = 0;
+        const bool isolable = VideoPlayer::canIsolate(&probeError);
+        QCOMPARE(probeError, 0);
+        if (!isolable)
+            QSKIP("this system does not allow unprivileged user and network namespaces");
+
+        // In a network namespace of its own mpv still reaches the proxy,
+        // which refused this machine for being this machine, and so was
+        // reached, and the socket in the file system, Wayland's and
+        // PipeWire's kind, as itself; nothing else.
+        QString handOff;
+        report = runConfinedChild([&handOff](QProcess &child, VideoProxy &proxy) {
+            return VideoPlayer::isolate(child, proxy, nullptr, [&handOff](const QString &reason) { handOff = reason; });
+        });
+        QVERIFY2(report.value("proxy").startsWith("HTTP/1.1 403 "),
+                 qPrintable(report.value("proxy") + report.value("error") + handOff));
+        QCOMPARE(report.value("other"), QString("refused"));
+        QCOMPARE(report.value("unix"), QString("open"));
+        QCOMPARE(report.value("uid"), QString::number(getuid()));
+        QCOMPARE(report.value("fds"), QString("none"));
+        QCOMPARE(report.value("exit"), QString("normal"));
+        QVERIFY(handOff.isEmpty());
+        // With no capability, whatever its uid there, root's among them, and
+        // none to be had from exec.
+        const QStringList capabilities = report.value("caps").split(' ', Qt::SkipEmptyParts);
+        QCOMPARE(capabilities.size(), 5);
+        for (const QString &capability : capabilities)
+            QVERIFY2(QRegularExpression("^Cap(Inh|Prm|Eff|Bnd|Amb)=0+$").match(capability).hasMatch(),
+                     qPrintable(capability));
+    }
+
+    void isolationFailingInTheChildFailsTheStart()
+    {
+        if (VideoPlayer::landlockAbi() < 4)
+            QSKIP("this kernel has no Landlock 4 to run mpv confined with");
+        const auto restore = qScopeGuard([] {
+            VideoPlayer::setIsolationForTests(std::nullopt);
+            VideoPlayer::setIsolationFaultForTests(VideoPlayer::IsolationFault::None);
+        });
+        VideoPlayer::setIsolationForTests(std::nullopt);
+        const auto isolate = [](QProcess &child, VideoProxy &proxy) { return VideoPlayer::isolate(child, proxy); };
+        // Where the namespaces are refused, the child cannot enter them,
+        // and the program is not run with less than was asked for: as this
+        // system refuses them, if it does, and as made to.
+        if (!VideoPlayer::canIsolate()) {
+            const QMap<QString, QString> report = runConfinedChild(isolate);
+            QVERIFY2(report.value("error").contains("network of its own"), qPrintable(report.value("error")));
+            QVERIFY(!report.contains("proxy"));
+        }
+        VideoPlayer::setIsolationFaultForTests(VideoPlayer::IsolationFault::Namespaces);
+        const QMap<QString, QString> report = runConfinedChild(isolate);
+        QVERIFY2(report.value("error").contains("could not give mpv a network of its own"),
+                 qPrintable(report.value("error")));
+        QVERIFY2(report.value("error").contains(qt_error_string(EPERM)), qPrintable(report.value("error")));
+        QVERIFY(!report.contains("proxy"));
+    }
+
+    void isolationKillsWhatGetsNoListenerToTheProxy_data()
+    {
+        QTest::addColumn<VideoPlayer::IsolationFault>("fault");
+        QTest::addColumn<QString>("reason");
+        QTest::newRow("none sent") << VideoPlayer::IsolationFault::NoListener << "mpv's listener never came";
+        QTest::newRow("not listening") << VideoPlayer::IsolationFault::NotAListener
+                                       << "it is not a TCP socket listening";
+    }
+
+    void isolationKillsWhatGetsNoListenerToTheProxy()
+    {
+        QFETCH(VideoPlayer::IsolationFault, fault);
+        QFETCH(QString, reason);
+        if (VideoPlayer::landlockAbi() < 4)
+            QSKIP("this kernel has no Landlock 4 to run mpv confined with");
+        const auto restore =
+            qScopeGuard([] { VideoPlayer::setIsolationFaultForTests(VideoPlayer::IsolationFault::None); });
+        VideoPlayer::setIsolationFaultForTests(fault);
+        // The program started, but its connections would wait on a listener
+        // nobody answers, so it is killed, and the reason handed on.
+        QString handOff;
+        const QMap<QString, QString> report = runConfinedChild([&handOff](QProcess &child, VideoProxy &proxy) {
+            return VideoPlayer::isolate(child, proxy, nullptr, [&handOff](const QString &reason) { handOff = reason; });
+        });
+        QVERIFY2(!report.contains("error"), qPrintable(report.value("error")));
+        QCOMPARE(handOff, reason);
+        QCOMPARE(report.value("exit"), QString("crash"));
+        QVERIFY(!report.contains("timeout"));
+    }
+
+    void proxyAdoptsListeningTcpSocketsAlone()
+    {
+        // What adopt() refuses, it refuses before Qt has it, and leaves to
+        // the caller to close, so it is never closed twice.
+        VideoProxy proxy;
+        QString error;
+        QVERIFY(!proxy.adopt(-1, &error));
+        QCOMPARE(error, qt_error_string(EBADF));
+        const int notListening = socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC, 0);
+        QVERIFY(notListening >= 0);
+        QVERIFY(!proxy.adopt(notListening, &error));
+        QCOMPARE(error, QString("it is not a TCP socket listening"));
+        QVERIFY(fcntl(notListening, F_GETFD) != -1);
+        ::close(notListening);
+        const int datagram = socket(AF_INET, SOCK_DGRAM | SOCK_CLOEXEC, 0);
+        QVERIFY(datagram >= 0);
+        QVERIFY(!proxy.adopt(datagram, &error));
+        QVERIFY(fcntl(datagram, F_GETFD) != -1);
+        ::close(datagram);
+
+        // A listener it takes through a copy, so the caller's is closed and
+        // the proxy still answers on it.
+        const int listener = socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC, 0);
+        QVERIFY(listener >= 0);
+        sockaddr_in address{};
+        address.sin_family = AF_INET;
+        address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+        socklen_t length = sizeof address;
+        QVERIFY(::bind(listener, reinterpret_cast<const sockaddr *>(&address), sizeof address) == 0);
+        QVERIFY(::listen(listener, 4) == 0);
+        QVERIFY(getsockname(listener, reinterpret_cast<sockaddr *>(&address), &length) == 0);
+        QVERIFY(proxy.adopt(listener, &error));
+        ::close(listener);
+        QVERIFY(!proxy.adopt(listener, &error));
+        QCOMPARE(error, QString("the proxy has taken a listener already"));
+        QTcpSocket client;
+        client.connectToHost(QHostAddress::LocalHost, ntohs(address.sin_port));
+        QVERIFY(client.waitForConnected(5000));
+        client.write("CONNECT 127.0.0.1:443 HTTP/1.1\r\n\r\n");
+        QTRY_VERIFY(client.canReadLine());
+        QVERIFY2(client.readLine().startsWith("HTTP/1.1 403 "), "the proxy did not answer on the adopted listener");
     }
 
     void thumbnailsFetchDecodeAndCache()
@@ -38212,6 +38424,57 @@ while IFS= read -r line; do printf '%s\n' "${line%$'\r'}"; done <&3 > "$READSTR_
     }
 
 private:
+    // What the stand-in for mpv, confinedChild() in this binary, reports
+    // when started with `confine` for a proxy that has a listener of the
+    // test's on its port at 127.0.0.2 and a Unix socket in the file system
+    // beside it, keyed by what it tried, with "exit" for how it ended and
+    // "timeout" if it had to be killed for taking too long.
+    static QMap<QString, QString> runConfinedChild(const std::function<bool(QProcess &, VideoProxy &)> &confine)
+    {
+        QMap<QString, QString> report;
+        VideoProxy proxy;
+        if (!proxy.listen())
+            return report;
+        // Where Landlock alone confines mpv, a host on the local network
+        // could listen at the proxy's port; 127.0.0.2 stands in for it.
+        QTcpServer other;
+        QTemporaryDir dir;
+        QLocalServer local;
+        if (!other.listen(QHostAddress("127.0.0.2"), proxy.port()) || !local.listen(dir.filePath("wayland-0")))
+            return report;
+        QProcess child;
+        QProcessEnvironment environment = QProcessEnvironment::systemEnvironment();
+        environment.insert("READSTR_TEST_CHILD_PORT", QString::number(proxy.port()));
+        environment.insert("READSTR_TEST_CHILD_OTHER", "127.0.0.2");
+        environment.insert("READSTR_TEST_CHILD_SOCKET", local.fullServerName());
+        child.setProcessEnvironment(environment);
+        if (!confine(child, proxy))
+            return report;
+        // A socket of this machine's network left open on exec, as a
+        // library might leave one, which the child must not get.
+        const int inherited = socket(AF_INET, SOCK_STREAM, 0);
+        child.start(QCoreApplication::applicationFilePath(), {});
+        const bool started = child.waitForStarted(10000);
+        if (inherited >= 0)
+            ::close(inherited);
+        if (!started) {
+            report.insert("error", child.errorString());
+            return report;
+        }
+        QDeadlineTimer deadline(20000);
+        while (child.state() != QProcess::NotRunning && !deadline.hasExpired())
+            QTest::qWait(20);
+        if (child.state() != QProcess::NotRunning) {
+            child.kill();
+            child.waitForFinished();
+            report.insert("timeout", "yes");
+        }
+        for (const QString &line : QString::fromUtf8(child.readAllStandardOutput()).split('\n', Qt::SkipEmptyParts))
+            report.insert(line.section(' ', 0, 0), line.section(' ', 1));
+        report.insert("exit", child.exitStatus() == QProcess::NormalExit ? "normal" : "crash");
+        return report;
+    }
+
     // `type`, a dialog of the window, alone in an active window as `dialog`.
     static std::unique_ptr<QObject> dialogProbe(QQmlEngine &engine, Backend &backend, const QString &type)
     {
@@ -39263,6 +39526,85 @@ private:
         return file.open(QIODevice::ReadOnly) ? QJsonDocument::fromJson(file.readAll()).object() : QJsonObject();
     }
 };
+
+namespace {
+// A TCP connection to `address`:`port`, or -1.
+int connectTcp(const char *address, int port)
+{
+    sockaddr_in to{};
+    to.sin_family = AF_INET;
+    to.sin_port = htons(quint16(port));
+    if (inet_pton(AF_INET, address, &to.sin_addr) != 1)
+        return -1;
+    const int fd = socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC, 0);
+    if (fd >= 0 && ::connect(fd, reinterpret_cast<const sockaddr *>(&to), sizeof to) == 0)
+        return fd;
+    if (fd >= 0)
+        ::close(fd);
+    return -1;
+}
+
+// The stand-in for mpv that runConfinedChild() starts, this binary again
+// with READSTR_TEST_CHILD_PORT, READSTR_TEST_CHILD_OTHER (an address) and
+// READSTR_TEST_CHILD_SOCKET (a path) set, with no Qt in it, since nothing
+// here is to go through the proxy unless it is told to. It asks the proxy at
+// 127.0.0.1 and that port for a tunnel to this machine, which only a proxy
+// that was reached refuses, tries the other address at the same port and the
+// Unix socket, and prints what came of each and the uid it runs as.
+void confinedChild(const char *portText, const char *otherAddress, const char *socketPath)
+{
+    const int port = std::atoi(portText);
+    std::string proxy = "unreachable";
+    if (const int fd = connectTcp("127.0.0.1", port); fd >= 0) {
+        static const char request[] = "CONNECT 127.0.0.1:443 HTTP/1.1\r\n\r\n";
+        proxy.clear();
+        if (::write(fd, request, sizeof request - 1) == ssize_t(sizeof request - 1)) {
+            char c;
+            while (proxy.size() < 200 && ::read(fd, &c, 1) == 1 && c != '\r')
+                proxy += c;
+        }
+        ::close(fd);
+    }
+    const int other = connectTcp(otherAddress, port);
+    if (other >= 0)
+        ::close(other);
+    sockaddr_un path{};
+    path.sun_family = AF_UNIX;
+    std::strncpy(path.sun_path, socketPath, sizeof path.sun_path - 1);
+    const int local = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
+    const bool unixOpen = local >= 0 && ::connect(local, reinterpret_cast<const sockaddr *>(&path), sizeof path) == 0;
+    if (local >= 0)
+        ::close(local);
+    // What it was left open, past its standard streams, before it opens
+    // anything to find out more.
+    std::string fds;
+    for (int fd = 3; fd < 1024; ++fd)
+        if (fcntl(fd, F_GETFD) != -1)
+            fds += (fds.empty() ? "" : ",") + std::to_string(fd);
+    std::string capabilities;
+    if (FILE *status = std::fopen("/proc/self/status", "re")) {
+        char line[256], name[16], value[32];
+        while (std::fgets(line, sizeof line, status))
+            if (std::sscanf(line, "%15[^:]: %31s", name, value) == 2 && std::strncmp(name, "Cap", 3) == 0)
+                capabilities += std::string(capabilities.empty() ? "" : " ") + name + "=" + value;
+        std::fclose(status);
+    }
+    std::printf("proxy %s\nother %s\nunix %s\nuid %u\nfds %s\ncaps %s\n", proxy.c_str(),
+                other >= 0 ? "open" : "refused", unixOpen ? "open" : "refused", unsigned(getuid()),
+                fds.empty() ? "none" : fds.c_str(), capabilities.c_str());
+    std::fflush(stdout);
+    _exit(0);
+}
+}
+
+void ReadstrTests::initMain()
+{
+    const char *port = std::getenv("READSTR_TEST_CHILD_PORT");
+    const char *other = std::getenv("READSTR_TEST_CHILD_OTHER");
+    const char *socketPath = std::getenv("READSTR_TEST_CHILD_SOCKET");
+    if (port && other && socketPath)
+        confinedChild(port, other, socketPath);
+}
 
 QTEST_MAIN(ReadstrTests)
 #include "readstr_tests.moc"

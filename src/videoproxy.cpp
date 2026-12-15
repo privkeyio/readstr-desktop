@@ -8,11 +8,24 @@
 
 #include "fetcher.h"
 
+#include <atomic>
 #include <cctype>
 #include <cerrno>
+#include <csignal>
+#include <cstdio>
+#include <cstring>
 #include <utility>
+#include <fcntl.h>
+#include <linux/capability.h>
+#include <linux/securebits.h>
+#include <net/if.h>
+#include <netinet/in.h>
+#include <sched.h>
+#include <sys/ioctl.h>
 #include <sys/prctl.h>
+#include <sys/socket.h>
 #include <sys/syscall.h>
+#include <sys/wait.h>
 #include <unistd.h>
 #if __has_include(<linux/landlock.h>)
 #include <linux/landlock.h>
@@ -460,15 +473,50 @@ private:
 };
 
 VideoProxy::VideoProxy(QObject *parent) : QObject(parent) {
-    connect(&m_server, &QTcpServer::pendingConnectionAvailable, this, &VideoProxy::accept);
+    for (QTcpServer *server : {&m_server, &m_adopted})
+        connect(server, &QTcpServer::pendingConnectionAvailable, this, [this, server] { accept(*server); });
 }
 
 VideoProxy::~VideoProxy() = default;
 
 bool VideoProxy::listen() { return m_server.listen(QHostAddress::LocalHost, 0); }
 
-void VideoProxy::accept() {
-    while (QTcpSocket *client = m_server.nextPendingConnection()) {
+bool VideoProxy::adopt(qintptr descriptor, QString *error) {
+    const auto failed = [error](const QString &reason) {
+        if (error)
+            *error = reason;
+        return false;
+    };
+    if (m_adopted.isListening())
+        return failed(QStringLiteral("the proxy has taken a listener already"));
+    // Qt closes a descriptor it fails to take on some of its failures and
+    // not on others, so it gets a duplicate, and only once it has nothing
+    // left to refuse: a TCP socket over IPv4, listening, and not blocking.
+    const int fd = int(descriptor);
+    const auto option = [fd](int name, int *value) {
+        socklen_t length = sizeof *value;
+        return getsockopt(fd, SOL_SOCKET, name, value, &length) == 0;
+    };
+    int domain = 0, type = 0, listening = 0;
+    if (!option(SO_DOMAIN, &domain) || !option(SO_TYPE, &type) || !option(SO_ACCEPTCONN, &listening))
+        return failed(qt_error_string(errno));
+    if (domain != AF_INET || type != SOCK_STREAM || !listening)
+        return failed(QStringLiteral("it is not a TCP socket listening"));
+    const int flags = fcntl(fd, F_GETFL);
+    if (flags < 0 || fcntl(fd, F_SETFL, flags | O_NONBLOCK) != 0)
+        return failed(qt_error_string(errno));
+    const int copy = fcntl(fd, F_DUPFD_CLOEXEC, 0);
+    if (copy < 0)
+        return failed(qt_error_string(errno));
+    // Left open when Qt refuses it anyway, rather than closed, since Qt may
+    // have closed it, and another thread been given the number since.
+    if (!m_adopted.setSocketDescriptor(copy))
+        return failed(m_adopted.errorString());
+    return true;
+}
+
+void VideoProxy::accept(QTcpServer &server) {
+    while (QTcpSocket *client = server.nextPendingConnection()) {
         if (*m_connections >= m_limits.maxConnections) {
             client->write(response(503, "too many connections"));
             client->disconnectFromHost();
@@ -488,8 +536,10 @@ QStringList mpvArguments(quint16 port, const QUrl &url) {
     const QString whitelist = QString::fromLatin1(protocolWhitelist);
     // The command line outranks mpv.conf, but not the auto profiles
     // ([protocol.*], [extension.*] and conditional ones), which mpv applies
-    // per file over it, nor a script; Landlock still limits TCP whatever
-    // they change, though not UDP or local sockets.
+    // per file over it, nor a script; the network namespace, where there
+    // is one, still leaves the proxy the only IP endpoint to reach whatever
+    // they change, and Landlock still limits TCP, though neither keeps mpv
+    // from Unix sockets in the file system.
     // The whitelists are appended, so the user's other FFmpeg options stay,
     // and win over whitelists the user's configuration sets.
     return {QStringLiteral("--http-proxy=http://127.0.0.1:%1").arg(port),
@@ -514,15 +564,282 @@ QProcessEnvironment mpvEnvironment(quint16 port, QProcessEnvironment base) {
     return base;
 }
 
-#ifdef READSTR_TESTS
 namespace {
+#ifdef READSTR_TESTS
 std::optional<bool> &confinementForTests() {
     static std::optional<bool> available;
     return available;
 }
+
+std::optional<bool> &isolationForTests() {
+    static std::optional<bool> available;
+    return available;
+}
+#endif
+
+// restrictTcpTo, writeFile, enterOwnNetwork, dropCapabilities and
+// sendListener run in a child between fork and exec, so they make system
+// calls alone, and report what failed by its errno rather than by anything
+// that allocates.
+
+#ifdef READSTR_LANDLOCK_NET
+// Confines this process, and whatever it runs, to TCP connections to `port`
+// at any address. Returns 0, or the errno of what failed.
+int restrictTcpTo(quint16 port) {
+    landlock_ruleset_attr ruleset{};
+    ruleset.handled_access_net = LANDLOCK_ACCESS_NET_CONNECT_TCP;
+    const int fd = int(syscall(SYS_landlock_create_ruleset, &ruleset, sizeof ruleset, 0));
+    if (fd < 0)
+        return errno;
+    landlock_net_port_attr rule{};
+    rule.allowed_access = LANDLOCK_ACCESS_NET_CONNECT_TCP;
+    rule.port = port;
+    // Landlock needs no_new_privs, which also keeps a setuid program mpv
+    // might run from shedding the confinement.
+    int error = 0;
+    if (syscall(SYS_landlock_add_rule, fd, LANDLOCK_RULE_NET_PORT, &rule, 0) != 0
+        || prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) != 0 || syscall(SYS_landlock_restrict_self, fd, 0) != 0)
+        error = errno;
+    close(fd);
+    return error;
+}
+#endif
+
+// What a child needs to give itself a network of its own, formatted before
+// the fork, since the child may not.
+struct OwnNetwork {
+    char uidMap[32] = {};
+    char gidMap[32] = {};
+    int uidMapLength = 0;
+    int gidMapLength = 0;
+    quint16 port = 0;
+#ifdef READSTR_TESTS
+    IsolationFault fault = IsolationFault::None;
+#endif
+};
+
+OwnNetwork ownNetwork(quint16 port) {
+    OwnNetwork setup;
+    setup.port = port;
+    const unsigned uid = geteuid(), gid = getegid();
+    setup.uidMapLength = std::snprintf(setup.uidMap, sizeof setup.uidMap, "%u %u 1\n", uid, uid);
+    setup.gidMapLength = std::snprintf(setup.gidMap, sizeof setup.gidMap, "%u %u 1\n", gid, gid);
+    return setup;
 }
 
+bool writeFile(const char *path, const char *data, int length) {
+    const int fd = open(path, O_WRONLY | O_CLOEXEC);
+    if (fd < 0)
+        return false;
+    const ssize_t written = write(fd, data, size_t(length));
+    const int error = written < 0 ? errno : EIO;
+    close(fd);
+    if (written == length)
+        return true;
+    errno = error;
+    return false;
+}
+
+// Moves this process into new user and network namespaces, brings up the
+// loopback interface there, the only one, and listens on 127.0.0.1 at the
+// proxy's port, leaving the listener in `listener`. Returns 0, or the errno
+// of what failed.
+int enterOwnNetwork(const OwnNetwork &setup, int *listener) {
+#ifdef READSTR_TESTS
+    if (setup.fault == IsolationFault::Namespaces)
+        return EPERM;
+#endif
+    // The user namespace gives this process the right to set up the network
+    // one, and no right outside them.
+    if (unshare(CLONE_NEWUSER | CLONE_NEWNET) != 0)
+        return errno;
+    // The process keeps its own uid and gid in there, so the files it makes,
+    // and the sockets it talks to (Wayland's, PipeWire's), see who they
+    // always did. An unprivileged process may map its own ids alone, and its
+    // gid only once setgroups is denied.
+    if (!writeFile("/proc/self/setgroups", "deny", 4)
+        || !writeFile("/proc/self/uid_map", setup.uidMap, setup.uidMapLength)
+        || !writeFile("/proc/self/gid_map", setup.gidMap, setup.gidMapLength))
+        return errno;
+    const int control = socket(AF_INET, SOCK_DGRAM | SOCK_CLOEXEC, 0);
+    if (control < 0)
+        return errno;
+    ifreq loopback{};
+    std::memcpy(loopback.ifr_name, "lo", 3);
+    int error = 0;
+    if (ioctl(control, SIOCGIFFLAGS, &loopback) != 0)
+        error = errno;
+    loopback.ifr_flags |= IFF_UP;
+    if (!error && ioctl(control, SIOCSIFFLAGS, &loopback) != 0)
+        error = errno;
+    close(control);
+    if (error)
+        return error;
+    const int fd = socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC, 0);
+    if (fd < 0)
+        return errno;
+    sockaddr_in address{};
+    address.sin_family = AF_INET;
+    address.sin_port = htons(setup.port);
+    address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    if (bind(fd, reinterpret_cast<const sockaddr *>(&address), sizeof address) != 0 || listen(fd, SOMAXCONN) != 0) {
+        error = errno;
+        close(fd);
+        return error;
+    }
+    *listener = fd;
+    return 0;
+}
+
+// Leaves this process, and what it runs, no capability at all. In its own
+// user namespace it has every one, over the namespaces it made alone, and
+// a uid other than 0 loses them on exec; but readstr run as root keeps uid
+// 0 there, which would keep them through exec, and with them the right to
+// override the permissions of files root owns, outside too. So the bounding
+// set, which exec takes the new ones from, is emptied (up to the last
+// capability this kernel knows, past which it answers EINVAL), the ambient
+// set cleared, uid 0 locked out of getting any on exec, and what is held now
+// given up, last, since the rest needs CAP_SETPCAP. Returns 0, or the errno
+// of what failed.
+int dropCapabilities() {
+    for (int capability = 0; capability <= 63; ++capability)
+        if (prctl(PR_CAPBSET_DROP, capability, 0, 0, 0) != 0) {
+            if (errno == EINVAL && capability > 0)
+                break;
+            return errno;
+        }
+    if (prctl(PR_CAP_AMBIENT, PR_CAP_AMBIENT_CLEAR_ALL, 0, 0, 0) != 0
+        || prctl(PR_SET_SECUREBITS, SECBIT_NOROOT | SECBIT_NOROOT_LOCKED | SECBIT_KEEP_CAPS_LOCKED, 0, 0, 0) != 0)
+        return errno;
+    __user_cap_header_struct header{_LINUX_CAPABILITY_VERSION_3, 0};
+    __user_cap_data_struct none[_LINUX_CAPABILITY_U32S_3] = {};
+    return syscall(SYS_capset, &header, none) == 0 ? 0 : errno;
+}
+
+#ifdef READSTR_LANDLOCK_NET
+// Sends `listener` over `channel`. Returns 0, or the errno of what failed.
+int sendListener(int channel, int listener) {
+    char byte = 0;
+    iovec data{&byte, 1};
+    alignas(cmsghdr) char control[CMSG_SPACE(sizeof listener)] = {};
+    msghdr message{};
+    message.msg_iov = &data;
+    message.msg_iovlen = 1;
+    message.msg_control = control;
+    message.msg_controllen = sizeof control;
+    cmsghdr *header = CMSG_FIRSTHDR(&message);
+    header->cmsg_level = SOL_SOCKET;
+    header->cmsg_type = SCM_RIGHTS;
+    header->cmsg_len = CMSG_LEN(sizeof listener);
+    std::memcpy(CMSG_DATA(header), &listener, sizeof listener);
+    // A send that returns short sets no errno of its own.
+    errno = 0;
+    if (sendmsg(channel, &message, MSG_NOSIGNAL) == 1)
+        return 0;
+    return errno ? errno : EIO;
+}
+
+// The listener sendListener() sent over `channel`, or -1 with the reason in
+// `error`. The child sent it before it ran the program, so it is there by
+// the time the start is known, and nothing waits for it.
+int receiveListener(int channel, QString *error) {
+    char byte = 0;
+    iovec data{&byte, 1};
+    int listener = -1;
+    alignas(cmsghdr) char control[CMSG_SPACE(sizeof listener)] = {};
+    msghdr message{};
+    message.msg_iov = &data;
+    message.msg_iovlen = 1;
+    message.msg_control = control;
+    message.msg_controllen = sizeof control;
+    const ssize_t received = recvmsg(channel, &message, MSG_DONTWAIT | MSG_CMSG_CLOEXEC);
+    if (received < 0 && errno != EAGAIN && errno != EWOULDBLOCK) {
+        *error = qt_error_string(errno);
+        return -1;
+    }
+    const cmsghdr *header = received == 1 ? CMSG_FIRSTHDR(&message) : nullptr;
+    if (header && header->cmsg_level == SOL_SOCKET && header->cmsg_type == SCM_RIGHTS
+        && header->cmsg_len == CMSG_LEN(sizeof listener))
+        std::memcpy(&listener, CMSG_DATA(header), sizeof listener);
+    if (listener >= 0 && !(message.msg_flags & MSG_CTRUNC))
+        return listener;
+    if (listener >= 0)
+        close(listener);
+    *error = QStringLiteral("mpv's listener never came");
+    return -1;
+}
+#endif
+
+// Tries the whole of enterOwnNetwork() and dropCapabilities() in a child of
+// its own, which then exits, so that a system that forbids it is known
+// before mpv starts. Returns 0, or the errno of what failed.
+int probeOwnNetwork() {
+    const OwnNetwork setup = ownNetwork(0);
+    const pid_t pid = fork();
+    if (pid == 0) {
+        int listener = -1;
+        const int error = enterOwnNetwork(setup, &listener);
+        _exit(error ? error : dropCapabilities());
+    }
+    if (pid < 0)
+        return errno;
+    int status = 0;
+    while (waitpid(pid, &status, 0) < 0)
+        if (errno != EINTR)
+            return errno;
+    if (WIFEXITED(status))
+        return WEXITSTATUS(status);
+    // A seccomp filter may kill for unshare() rather than refuse it.
+    return WIFSIGNALED(status) && WTERMSIG(status) == SIGSYS ? EPERM : EINTR;
+}
+
+// Whether `error`, from probeOwnNetwork(), is the system refusing the
+// namespaces, as it will again, rather than failing for want of memory,
+// descriptors or processes, which may pass. EPERM and EACCES are a sysctl,
+// an AppArmor profile, a seccomp filter or a chroot; EINVAL and ENOSYS a
+// kernel without user or network namespaces; ENOSPC (EUSERS before Linux
+// 4.9) a limit of user or network namespaces, which a sysctl at 0 uses to
+// forbid them, or nesting too deep; ENOENT and EROFS a /proc missing or
+// read-only, where the ids cannot be mapped.
+bool refusesNamespaces(int error) {
+    switch (error) {
+    case EPERM:
+    case EACCES:
+    case EINVAL:
+    case ENOSYS:
+    case ENOSPC:
+    case EUSERS:
+    case ENOENT:
+    case EROFS:
+        return true;
+    default:
+        return false;
+    }
+}
+
+// mpv gets no descriptor but its standard streams, since one readstr left
+// open on exec, a socket in this machine's network among them, would take
+// it past the namespace and Landlock alike: Landlock checks connect() and
+// bind(), not sends on a socket connected already. Qt closes them after the
+// child process modifier has run, so the listener is sent first.
+void closeInheritedDescriptors(QProcess &process) {
+    QProcess::UnixProcessParameters parameters = process.unixProcessParameters();
+    parameters.flags |= QProcess::UnixProcessFlag::CloseFileDescriptors;
+    process.setUnixProcessParameters(parameters);
+}
+
+#ifdef READSTR_TESTS
+IsolationFault &isolationFaultForTests() {
+    static IsolationFault fault = IsolationFault::None;
+    return fault;
+}
+#endif
+}
+
+#ifdef READSTR_TESTS
 void setConfinementForTests(std::optional<bool> available) { confinementForTests() = available; }
+void setIsolationForTests(std::optional<bool> available) { isolationForTests() = available; }
+void setIsolationFaultForTests(IsolationFault fault) { isolationFaultForTests() = fault; }
 #endif
 
 int landlockAbi() {
@@ -544,32 +861,126 @@ bool canConfine() {
 
 bool confineTcpTo(QProcess &process, quint16 port) {
 #ifdef READSTR_LANDLOCK_NET
-    // Runs in the child between fork and exec, so it makes system calls
-    // alone.
     QProcess *const child = &process;
     process.setChildProcessModifier([child, port] {
-        landlock_ruleset_attr ruleset{};
-        ruleset.handled_access_net = LANDLOCK_ACCESS_NET_CONNECT_TCP;
-        const int fd = int(syscall(SYS_landlock_create_ruleset, &ruleset, sizeof ruleset, 0));
-        if (fd < 0)
-            child->failChildProcessModifier("could not confine mpv's connections with Landlock", errno);
-        landlock_net_port_attr rule{};
-        rule.allowed_access = LANDLOCK_ACCESS_NET_CONNECT_TCP;
-        rule.port = port;
-        // Landlock needs no_new_privs, which also keeps a setuid program
-        // mpv might run from shedding the confinement.
-        if (syscall(SYS_landlock_add_rule, fd, LANDLOCK_RULE_NET_PORT, &rule, 0) != 0
-            || prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) != 0 || syscall(SYS_landlock_restrict_self, fd, 0) != 0) {
-            const int error = errno;
-            close(fd);
+        if (const int error = restrictTcpTo(port))
             child->failChildProcessModifier("could not confine mpv's connections with Landlock", error);
-        }
-        close(fd);
     });
+    closeInheritedDescriptors(process);
     return true;
 #else
     Q_UNUSED(process);
     Q_UNUSED(port);
+    return false;
+#endif
+}
+
+bool canIsolate(int *error) {
+    if (error)
+        *error = 0;
+#ifdef READSTR_TESTS
+    if (isolationForTests())
+        return *isolationForTests();
+#endif
+    enum Known { Unknown, Available, Refused };
+    static std::atomic<int> known = Unknown;
+    if (known != Unknown)
+        return known == Available;
+    const int failure = probeOwnNetwork();
+    if (failure && !refusesNamespaces(failure)) {
+        if (error)
+            *error = failure;
+        return false;
+    }
+    // ENOSPC may only mean the namespace limit is full for now, other
+    // sandboxes holding many, so it falls back this once and is asked again
+    // next time rather than kept for the rest of a long-running window.
+    if (failure != ENOSPC)
+        known = failure ? Refused : Available;
+    return !failure;
+}
+
+bool isolate(QProcess &process, VideoProxy &proxy, QString *error,
+             std::function<void(const QString &reason)> handOffFailed) {
+#ifdef READSTR_LANDLOCK_NET
+    // The child sends the listener it makes over this pair, whose ends both
+    // close once the start is over, whichever way it went. Close on exec, so
+    // the program the child runs has neither.
+    struct Channel {
+        int ends[2] = {-1, -1};
+        void close() {
+            for (int &end : ends)
+                if (end >= 0)
+                    ::close(std::exchange(end, -1));
+        }
+        ~Channel() { close(); }
+    };
+    const auto channel = std::make_shared<Channel>();
+    if (socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0, channel->ends) != 0) {
+        if (error)
+            *error = qt_error_string(errno);
+        return false;
+    }
+    OwnNetwork setup = ownNetwork(proxy.port());
+#ifdef READSTR_TESTS
+    setup.fault = isolationFaultForTests();
+#endif
+    const int sender = channel->ends[1];
+    QProcess *const child = &process;
+    process.setChildProcessModifier([child, setup, sender] {
+        int listener = -1;
+#ifdef READSTR_TESTS
+        if (setup.fault == IsolationFault::NoListener || setup.fault == IsolationFault::NotAListener) {
+            if (setup.fault == IsolationFault::NotAListener) {
+                if (const int notListening = socket(AF_INET, SOCK_STREAM, 0); notListening >= 0) {
+                    sendListener(sender, notListening);
+                    close(notListening);
+                }
+            }
+            if (const int error = restrictTcpTo(setup.port))
+                child->failChildProcessModifier("could not confine mpv's connections with Landlock", error);
+            return;
+        }
+#endif
+        if (const int error = enterOwnNetwork(setup, &listener))
+            child->failChildProcessModifier("could not give mpv a network of its own", error);
+        const int sent = sendListener(sender, listener);
+        close(listener);
+        if (sent)
+            child->failChildProcessModifier("could not give mpv a network of its own", sent);
+        if (const int error = dropCapabilities())
+            child->failChildProcessModifier("could not drop mpv's capabilities", error);
+        // Kept inside the namespace too, where it costs nothing, should a
+        // way out of it ever be found.
+        if (const int error = restrictTcpTo(setup.port))
+            child->failChildProcessModifier("could not confine mpv's connections with Landlock", error);
+    });
+    closeInheritedDescriptors(process);
+    QObject::connect(&process, &QProcess::started, &proxy, [channel, child, &proxy, handOffFailed] {
+        QString reason;
+        const int listener = receiveListener(channel->ends[0], &reason);
+        channel->close();
+        const bool adopted = listener >= 0 && proxy.adopt(listener, &reason);
+        if (listener >= 0)
+            close(listener);
+        // mpv's every connection would wait on a listener nobody answers,
+        // so it is not left playing nothing.
+        if (!adopted) {
+            child->kill();
+            if (handOffFailed)
+                handOffFailed(reason);
+        }
+    });
+    QObject::connect(&process, &QProcess::errorOccurred, &proxy, [channel](QProcess::ProcessError error) {
+        if (error == QProcess::FailedToStart)
+            channel->close();
+    });
+    return true;
+#else
+    Q_UNUSED(process);
+    Q_UNUSED(proxy);
+    Q_UNUSED(error);
+    Q_UNUSED(handOffFailed);
     return false;
 #endif
 }
