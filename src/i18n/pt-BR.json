@@ -49,7 +49,7 @@
   "The file chooser closed without a file.": "O seletor de arquivos fechou sem um arquivo.",
   "Feed, site, or npub": "Feed, site ou npub",
   "Playing %1 in mpv": "Reproduzindo %1 no mpv",
-  "Playing %1 in mpv. This system cannot give mpv a network of its own (it needs unprivileged user namespaces), so Landlock alone keeps it to the proxy's port, at any address": "Reproduzindo %1 no mpv. Este sistema não consegue dar ao mpv uma rede própria (é preciso ter namespaces de usuário sem privilégios), então só o Landlock o mantém na porta do proxy, em qualquer endereço",
+  "Playing %1 in mpv. This system cannot give mpv a network of its own (it needs unprivileged user namespaces), so Landlock alone keeps its TCP connections to the proxy's port, at any address": "Reproduzindo %1 no mpv. Este sistema não consegue dar ao mpv uma rede própria (é preciso ter namespaces de usuário sem privilégios), então só o Landlock mantém as conexões TCP dele na porta do proxy, em qualquer endereço",
   "Cannot play the video: mpv did not start": "Não é possível reproduzir o vídeo: o mpv não iniciou",
   "Cannot play the video: this system cannot keep mpv off the local network (it needs Linux 6.7 or later with Landlock)": "Não é possível reproduzir o vídeo: este sistema não consegue manter o mpv fora da rede local (é preciso ter o Linux 6.7 ou mais recente com Landlock)",
   "Nostr": "Nostr",

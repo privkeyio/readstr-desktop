@@ -29166,7 +29166,7 @@ private slots:
         QVERIFY(!backend.statusError());
         QVERIFY2(backend.status().contains("Slow") && backend.status().endsWith(
                      ". This system cannot give mpv a network of its own (it needs unprivileged user namespaces), "
-                     "so Landlock alone keeps it to the proxy's port, at any address"),
+                     "so Landlock alone keeps its TCP connections to the proxy's port, at any address"),
                  qPrintable(backend.status()));
         VideoPlayer::setIsolationForTests(true);
 
@@ -29690,8 +29690,8 @@ while IFS= read -r line; do printf '%s\n' "${line%$'\r'}"; done <&3 > "$READSTR_
         // stand in for.
         const bool confinable = VideoPlayer::landlockAbi() >= 4;
         static const QString fallback = "readstr play: note: this system cannot give mpv a network of its own (it "
-                                        "needs unprivileged user namespaces), so Landlock alone keeps it to the "
-                                        "proxy's port, at any address\n";
+                                        "needs unprivileged user namespaces), so Landlock alone keeps its TCP "
+                                        "connections to the proxy's port, at any address\n";
         if (confinable) {
             QCOMPARE(run({"play", "--", "https://video.example.com/a.m3u8"}, o, e), 0);
             // A note only where mpv cannot have a network of its own.

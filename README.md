@@ -371,16 +371,17 @@ connection to what it names gets out. Landlock alone left all of these
 open too. mpv is also confined with Landlock 4 or later (Linux 6.7)
 to TCP connections to the proxy's port. Where unprivileged user namespaces
 are not allowed (a sysctl, an AppArmor profile, or a container's seccomp
-filter), Landlock alone confines it, on any address, since Landlock rules
-name ports only: a listener on that port elsewhere on the local network
-stays reachable, though the port is random, and `readstr play` notes this
-on stderr. Without Landlock, or a readstr built against older kernel
-headers, `readstr play` refuses to run mpv and Play says why in the status
-bar. These options come after your `mpv.conf` and outrank it, but mpv
-applies auto profiles (`[protocol.*]`, `[extension.*]`, and conditional
-ones) per file over them, and an mpv script can change them while the video
-plays; the namespaces and Landlock hold as described whatever they
-change.
+filter), Landlock alone confines it, and only its TCP connections: they
+are kept to the proxy's port, on any address, since Landlock rules name
+ports only, so a listener on that port elsewhere on the local network stays
+reachable, though the port is random, and mpv can still send UDP anywhere.
+`readstr play` notes this on stderr. Without Landlock, or a readstr built
+against older kernel headers, `readstr play` refuses to run mpv and Play
+says why in the status bar. These options come after your `mpv.conf` and
+outrank it, but mpv applies auto profiles (`[protocol.*]`, `[extension.*]`,
+and conditional ones) per file over them, and an mpv script can change them
+while the video plays; the namespaces and Landlock hold as described
+whatever they change.
 
 Readstr asks relay.damus.io, relay.primal.net, nos.lol, and relay.snort.social
 (plus an nprofile's own relay hints when you subscribe), only over `wss://`.

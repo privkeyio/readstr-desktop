@@ -1201,7 +1201,7 @@ int play(const QString &command, const QStringList &arguments, QTextStream &, QT
     } else {
         err << "readstr " << command
             << ": note: this system cannot give mpv a network of its own (it needs unprivileged user namespaces), "
-               "so Landlock alone keeps it to the proxy's port, at any address\n";
+               "so Landlock alone keeps its TCP connections to the proxy's port, at any address\n";
         if (!VideoPlayer::confineTcpTo(player, proxy.port()))
             return fail(command, cannotConfine, err);
     }

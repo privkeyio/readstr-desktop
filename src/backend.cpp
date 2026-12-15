@@ -1313,7 +1313,7 @@ void Backend::playVideo() {
     const bool landlockAlone = !VideoPlayer::canIsolate(&probeError) && !probeError;
     switch (m_launch(QCoreApplication::applicationFilePath(), arguments)) {
     case Launch::Started:
-        setStatus(landlockAlone ? tr("Playing %1 in mpv. This system cannot give mpv a network of its own (it needs unprivileged user namespaces), so Landlock alone keeps it to the proxy's port, at any address").arg(m_article.title)
+        setStatus(landlockAlone ? tr("Playing %1 in mpv. This system cannot give mpv a network of its own (it needs unprivileged user namespaces), so Landlock alone keeps its TCP connections to the proxy's port, at any address").arg(m_article.title)
                                 : tr("Playing %1 in mpv").arg(m_article.title));
         break;
     case Launch::Missing:
