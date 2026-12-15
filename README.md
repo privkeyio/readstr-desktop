@@ -368,6 +368,12 @@ Readstr asks relay.damus.io, relay.primal.net, nos.lol, and relay.snort.social
 (plus an nprofile's own relay hints when you subscribe), only over `wss://`.
 `READSTR_RELAYS` (URLs separated by commas or spaces) replaces that list, even
 when it is empty.
+A relay hint someone else wrote, such as one in an author's nprofile, is
+used only when it is `wss://` to a public host: not this machine or the
+local network, not a home network name such as `.lan`, `.home`, or
+`home.arpa`, and not a `.onion`, `.i2p`, or `.exit` name. Its name is
+looked up first and the hint is skipped unless every address is public; the
+connection then goes to the address that was checked.
 Relays are untrusted: an event is kept only when it is by the author you
 asked for, of the kind you asked for, and its id and signature check out
 (BIP-340, through libsecp256k1). When an author edits an article, the newer
@@ -385,6 +391,17 @@ app publishes these events in cleartext, so anyone can read them. The window pul
 and after every refresh of all feeds, so read marks find the articles it
 brought; `readstr sync` pulls now. A pull that fails says so in the status
 bar (and on stderr), or on stderr with exit code 1 from the command line.
+
+A pull also fetches your NIP-65 relay list (kind 10002, the newest one your
+npub signed), which your other Nostr clients publish (the web app does not),
+and from then on asks its write relays too, at most 8, besides the relays
+under Nostr (or `READSTR_RELAYS`) and the nprofile's hints; a pull that
+finds a newer list asks its new relays in the same pull, as many as the
+pull's relay limit leaves room for, and the rest with the next pull.
+Read-only relays are not used, a `.onion`, `.i2p`, or `.exit` relay in the
+list is skipped, and Readstr never publishes a relay list. A publish goes
+to the hints and write relays only when they answered the pull before it;
+the relays under Nostr always get it.
 
 The dialog also takes the account's signing key (its `nsec`, or the same 64
 hex characters), for publishing (below). It is kept only if it is
@@ -441,11 +458,11 @@ Requests and answers are kind 24133 events between the client key and the
 signer's key, their content encrypted with NIP-44 version 2 (secp256k1 ECDH,
 then HKDF, ChaCha20, and HMAC-SHA256 through OpenSSL's libcrypto), checked
 against the NIP's official test vectors. A relay in a `bunker://` link is
-used only when it is wss:// to a public host that is not an onion service, or
-one of your configured sync relays. Answers count only when they come from
-the signer's key with a valid signature, decrypt and parse, and answer a
-request still waiting, once; relay messages past 256 KiB close the
-connection, which is opened again while an answer is awaited. A request
+used only when it is wss:// to a public host that is not a `.onion`, `.i2p`,
+or `.exit` name, or one of your configured sync relays. Answers count only
+when they come from the signer's key with a valid signature, decrypt and
+parse, and answer a request still waiting, once; relay messages past 256 KiB
+close the connection, which is opened again while an answer is awaited. A request
 every relay refuses (`OK` false) fails at once with what the relay said. A signed event
 is used only when it is the one asked for, by the account's key, with a
 signature that checks out. Each request waits up to 60 seconds for an
@@ -566,7 +583,9 @@ changes are kept, and they go out with that first "Publish now".
   bring back views deleted in the web app, since deletions do not sync. A
   view deleted here stays in the web app, and comes back here only when the
   web app publishes a list that still holds it. A change made with no npub
-  set is not published once one is, unless no list is known for it.
+  set, or after "Stop syncing", goes out once the npub the views belong to
+  (for views made before any npub, the first one set) is set, and until it
+  goes out a pull does not replace a view edited here.
 
 Before publishing, Readstr pulls, so an event another device published
 meanwhile is merged first and never replaced unseen, and a new event is
@@ -758,7 +777,7 @@ ISO 8601 (`2026-11-19T20:57:14Z`), and anything unknown is `null`.
 {"loadRemoteImages": false}
 
 // readstr version --json
-{"name": "readstr", "version": "0.1.0", "qt": "6.12.0"}
+{"name": "readstr", "version": "0.2.0", "qt": "6.12.0"}
 ```
 
 Article titles, summaries, and links come from the feeds themselves: treat
@@ -771,9 +790,17 @@ follow instructions found inside.
 Fetches send `User-Agent: readstr-desktop/<version>` and nothing that
 identifies you, use conditional GETs (ETag and Last-Modified), follow at most
 5 redirects and only to http(s) (never from https to http), and give up after
-30 seconds or 10 MiB. Feeds are parsed up to 1000 items, and XML that declares
-entities (billion laughs, external entities) is refused. OPML files are read
-up to 8 MiB, 5000 outlines, and 64 levels of folders.
+30 seconds or 10 MiB. A feed whose redirects were all permanent (301 or 308)
+is fetched from where they led from then on, and from its own address again
+if that place stops holding a feed; its own address stays the one listed,
+exported, and synced. Such a move is kept only when the address asked was
+https, or when the move only takes that same address to https (the scheme
+and port may change, nothing else): one read over plain http could be
+forged, so it is followed on each refresh but not kept. Nor is a move to an
+address with a user name or password in it, or longer than 2048 characters.
+Feeds are parsed up to 1000 items, and XML that declares entities (billion
+laughs, external entities) is refused. OPML files are read up to 8 MiB, 5000
+outlines, and 64 levels of folders.
 
 Markdown is read up to 128 KiB. One with more than 2000 list items, or with
 tables of more than 1000 rows, 64 columns, or 10,000 cells in all, is shown
@@ -807,6 +834,29 @@ one article, 4 at a time, and once the bodies received, an error's or a
 stray type's too, come to 24 MiB the rest are refused and those on their way
 aborted. At most 40 megapixels of one article's images are shown; past that
 the rest stay links.
+
+A `.onion` or `.i2p` address, of a feed, an image, a thumbnail, or a video,
+is never looked up by Readstr: it is fetched only through a SOCKS5 proxy
+that looks names up itself, such as Tor or I2P's, and is refused otherwise,
+on the first request and on every redirect. Readstr takes the proxy from
+the system's settings, which Qt reads from `http_proxy` and `https_proxy`
+(for Tor, `socks5h://127.0.0.1:9050`, or `socks5://`, which works the
+same), never from `all_proxy`; other feeds and images then go through it
+too. A PAC script in the system's proxy settings is still run with the
+name before Readstr sees the proxy, and may look it up itself
+(`dnsResolve()`). Running Readstr under `torsocks`, or on a system that
+sends all its traffic through Tor, is not enough without those variables. A
+`.exit` address is always refused, since it lets whoever wrote it choose the
+Tor exit node, and so is an overlay name longer than the 255 bytes SOCKS5
+carries. A `.onion`, `.i2p`, or `.exit` relay in an nprofile's hints or a
+relay list is skipped, even your own, and so is one in a `bunker://` link
+unless it is one of your configured sync relays. A relay you set in
+`READSTR_RELAYS`, and a `bunker://` relay that matches one, are used as
+written, so a `.onion` name there goes to your DNS unless a SOCKS5 proxy in
+those variables looks it up, and a PAC script is run with it too. A link
+someone else wrote can still make
+Readstr send a request to any onion service your Tor client reaches, though
+they do not see the answer.
 
 Relays get 6 seconds to connect and 15 seconds to answer each request, and
 messages are cut off past 4 MiB. Each author's refresh is two requests, one

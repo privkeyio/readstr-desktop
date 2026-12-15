@@ -11,7 +11,7 @@ LIBS += -lsecp256k1 -lcrypto -lqrencode
 CONFIG += link_pkgconfig
 PKGCONFIG += re2
 
-VERSION = 0.1.0
+VERSION = 0.2.0
 DEFINES += READSTR_VERSION=\\\"$$VERSION\\\"
 
 INCLUDEPATH += $$PWD
