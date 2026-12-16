@@ -805,6 +805,11 @@ struct Hiding {
     // $PIPEWIRE_REMOTE names no socket mpv may use, so it is taken out of
     // mpv's environment, lest libpipewire look for that one alone.
     bool dropPipeWireRemote = false;
+    // Where mpv is to find the Wayland and PipeWire sockets kept, when the
+    // names in its environment lead there through a symbolic link hidden
+    // with the rest; empty where they lead there still.
+    QString wayland;
+    QString pipeWireRemote;
 };
 
 // /run, holding little but the mount points and directories of what is put
@@ -1053,12 +1058,29 @@ QString planHiding(Hiding &hiding, const QProcessEnvironment &environment) {
             problem = keep(path, isKind(path, Hiding::Kind::Link) ? Hiding::Kind::Link : Hiding::Kind::Directory);
     };
 
-    const QString wayland = socketPath(environment.value(QStringLiteral("WAYLAND_DISPLAY")));
+    // The path the socket kept for `name`, at `path`, is put back at, when
+    // mpv would look for it elsewhere, as through a symbolic link in the
+    // runtime directory, which is hidden with the rest.
+    const auto movedTo = [&](const QString &name, const QString &path) {
+        if (path.isEmpty())
+            return QString();
+        const QFileInfo info(path);
+        const QString at = QFileInfo(info.path()).canonicalFilePath() + QLatin1Char('/') + info.fileName();
+        const QString runtimeName = environment.value(QStringLiteral("XDG_RUNTIME_DIR"));
+        const QString looked =
+            QDir::cleanPath(name.startsWith(QLatin1Char('/')) ? name : runtimeName + QLatin1Char('/') + name);
+        return kept.contains(at) && at != looked ? at : QString();
+    };
+
+    const QString waylandName = environment.value(QStringLiteral("WAYLAND_DISPLAY"));
+    const QString wayland = socketPath(waylandName);
     const bool hasWayland = isKind(wayland, Hiding::Kind::Socket);
     keepSocket(wayland);
+    hiding.wayland = movedTo(waylandName, wayland);
     // Never PipeWire's manager socket, which can change the graph.
     QStringList pipeWire = {socketPath(QStringLiteral("pipewire-0"))};
-    if (const QString remote = environment.value(QStringLiteral("PIPEWIRE_REMOTE")); !remote.isEmpty()) {
+    const QString remote = environment.value(QStringLiteral("PIPEWIRE_REMOTE"));
+    if (!remote.isEmpty()) {
         if (remote.endsWith(QLatin1String("-manager")) || !isKind(socketPath(remote), Hiding::Kind::Socket))
             hiding.dropPipeWireRemote = true;
         else
@@ -1069,6 +1091,8 @@ QString planHiding(Hiding &hiding, const QProcessEnvironment &environment) {
             hiding.pipeWire = true;
             keepSocket(path);
         }
+    if (!remote.isEmpty() && !hiding.dropPipeWireRemote)
+        hiding.pipeWireRemote = movedTo(remote, socketPath(remote));
     // pipewire-pulse's, or PulseAudio's, for mpv's ao=pulse, only where
     // there is no PipeWire to talk to directly, since it would let mpv load
     // PulseAudio modules.
@@ -1697,10 +1721,17 @@ bool isolate(QProcess &process, VideoProxy &proxy, QString *error,
         // through pipewire-alsa, reaching the PipeWire socket kept.
         if (setup->hiding.pipeWire)
             process.setArguments(QStringList{QStringLiteral("--ao=pipewire,")} + process.arguments());
-        if (setup->hiding.dropPipeWireRemote) {
+        if (setup->hiding.dropPipeWireRemote)
             environment.remove(QStringLiteral("PIPEWIRE_REMOTE"));
+        // A name that led to a kept socket through a hidden symbolic link
+        // leads to it by its own path.
+        if (!setup->hiding.wayland.isEmpty())
+            environment.insert(QStringLiteral("WAYLAND_DISPLAY"), setup->hiding.wayland);
+        if (!setup->hiding.pipeWireRemote.isEmpty())
+            environment.insert(QStringLiteral("PIPEWIRE_REMOTE"), setup->hiding.pipeWireRemote);
+        if (setup->hiding.dropPipeWireRemote || !setup->hiding.wayland.isEmpty()
+            || !setup->hiding.pipeWireRemote.isEmpty())
             process.setProcessEnvironment(environment);
-        }
     }
     const int sender = channel->ends[1];
     QProcess *const child = &process;

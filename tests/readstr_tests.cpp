@@ -30019,19 +30019,28 @@ while IFS= read -r line; do printf '%s\n' "${line%$'\r'}"; done <&3 > "$READSTR_
         // $XDG_RUNTIME_DIR, or absolute, which a leading "/" stands for,
         // with the runtime directory's path put before it; where the
         // runtime directory is ("run" for /run/user/<uid>, "tmp" for one in
-        // /tmp, "elsewhere"); and whether PipeWire's sockets are there.
+        // /tmp, "elsewhere"); whether PipeWire's sockets are there; and
+        // whether "seat" in the runtime directory is a symbolic link to
+        // "session", which is hidden with the rest, so that mpv is given
+        // the sockets' own paths.
         QTest::addColumn<QString>("waylandDisplay");
         QTest::addColumn<QString>("pipewireRemote");
         QTest::addColumn<QString>("runtimePlace");
         QTest::addColumn<bool>("pipeWire");
-        QTest::newRow("wayland") << "wayland-1" << "pipewire-1" << "run" << true;
-        QTest::newRow("wayland by path") << "/wayland-1" << "/pipewire-1" << "run" << true;
-        QTest::newRow("wayland below the runtime directory") << "seat/wayland-1" << "pipewire-1" << "run" << true;
+        QTest::addColumn<bool>("seatLink");
+        QTest::newRow("wayland") << "wayland-1" << "pipewire-1" << "run" << true << false;
+        QTest::newRow("wayland by path") << "/wayland-1" << "/pipewire-1" << "run" << true << false;
+        QTest::newRow("wayland below the runtime directory")
+            << "seat/wayland-1" << "pipewire-1" << "run" << true << false;
+        QTest::newRow("wayland and pipewire through a link")
+            << "seat/wayland-1" << "seat/pipewire-1" << "run" << true << true;
+        QTest::newRow("wayland and pipewire through a link, runtime in tmp")
+            << "seat/wayland-1" << "seat/pipewire-1" << "tmp" << true << true;
         // PipeWire's usual socket, named twice, is put back once.
-        QTest::newRow("x11 without wayland") << QString() << "pipewire-0" << "run" << true;
-        QTest::newRow("pulseaudio without pipewire") << "wayland-1" << QString() << "run" << false;
-        QTest::newRow("runtime elsewhere") << "wayland-1" << "pipewire-1" << "elsewhere" << true;
-        QTest::newRow("runtime in tmp") << "wayland-1" << "pipewire-1" << "tmp" << true;
+        QTest::newRow("x11 without wayland") << QString() << "pipewire-0" << "run" << true << false;
+        QTest::newRow("pulseaudio without pipewire") << "wayland-1" << QString() << "run" << false << false;
+        QTest::newRow("runtime elsewhere") << "wayland-1" << "pipewire-1" << "elsewhere" << true << false;
+        QTest::newRow("runtime in tmp") << "wayland-1" << "pipewire-1" << "tmp" << true << false;
     }
 
     void isolatedMpvSeesOnlyTheSocketsVideoNeeds()
@@ -30040,6 +30049,7 @@ while IFS= read -r line; do printf '%s\n' "${line%$'\r'}"; done <&3 > "$READSTR_
         QFETCH(QString, pipewireRemote);
         QFETCH(QString, runtimePlace);
         QFETCH(bool, pipeWire);
+        QFETCH(bool, seatLink);
         if (VideoPlayer::landlockAbi() < 4)
             QSKIP("this kernel has no Landlock 4 to run mpv confined with");
         const QString cwd = QDir::currentPath();
@@ -30069,10 +30079,20 @@ while IFS= read -r line; do printf '%s\n' "${line%$'\r'}"; done <&3 > "$READSTR_
                                     QString("gl"), QString("h")})
             QVERIFY(QDir(root).mkpath(path));
         QVERIFY(QFile::link(root + "/gl", root + "/run/opengl-driver"));
+        // Each socket where it is, past the link.
+        const auto inPlace = [seatLink](QString name) {
+            if (name.startsWith('/'))
+                name.remove(0, 1);
+            return seatLink && name.startsWith("seat/") ? "session" + name.mid(4) : name;
+        };
+        if (seatLink)
+            QVERIFY(QDir(root).mkpath(runtime + "/session")
+                    && QFile::link("session", root + '/' + runtime + "/seat"));
         const bool wayland = !waylandDisplay.isEmpty();
-        const QString waylandSocket =
-            runtime + '/' + (wayland ? waylandDisplay.mid(waylandDisplay.startsWith('/') ? 1 : 0) : "wayland-1");
+        const QString waylandSocket = runtime + '/' + (wayland ? inPlace(waylandDisplay) : "wayland-1");
         QVERIFY(QDir(root).mkpath(QFileInfo(waylandSocket).path()));
+        const QString pipeWireSocket =
+            runtime + '/' + (pipewireRemote.endsWith("pipewire-1") ? inPlace(pipewireRemote) : "pipewire-1");
         // What each is to be from inside: "open", "missing", or "present"
         // for a file there that is no socket (or a socket covered by one).
         QList<QPair<QString, QString>> sockets = {
@@ -30093,7 +30113,7 @@ while IFS= read -r line; do printf '%s\n' "${line%$'\r'}"; done <&3 > "$READSTR_
         };
         if (pipeWire)
             sockets += {{runtime + "/pipewire-0", "open"},
-                        {runtime + "/pipewire-1", pipewireRemote.endsWith("pipewire-1") ? "open" : "missing"}};
+                        {pipeWireSocket, pipewireRemote.endsWith("pipewire-1") ? "open" : "missing"}};
         std::vector<std::unique_ptr<QLocalServer>> listeners;
         QStringList paths;
         QStringList expected;
@@ -30123,6 +30143,11 @@ while IFS= read -r line; do printf '%s\n' "${line%$'\r'}"; done <&3 > "$READSTR_
         expected << "denied";
         paths << "bus" << "/proc/self/cwd/bus";
         expected << "missing" << "missing";
+        // The link is gone with the runtime directory.
+        if (seatLink) {
+            paths << root + '/' + runtime + "/seat/wayland-1";
+            expected << "missing";
+        }
         VideoPlayer::setSystemDirsForTests(VideoPlayer::SystemDirs{root + "/run", root + "/tmp"});
         QVERIFY(QDir::setCurrent(root + '/' + runtime));
 
@@ -30177,6 +30202,22 @@ while IFS= read -r line; do printf '%s\n' "${line%$'\r'}"; done <&3 > "$READSTR_
         }
         // udev's database is there to read, not to write.
         QCOMPARE(report.value("write"), QString::number(EROFS));
+        // mpv's $WAYLAND_DISPLAY and $PIPEWIRE_REMOTE lead to the sockets
+        // kept, by their own paths where the names went through the link.
+        const auto named = [&](const QString &name, const QString &socket) {
+            return seatLink ? QFileInfo(root + '/' + socket).absoluteDir().canonicalPath() + '/'
+                                  + QFileInfo(socket).fileName()
+                            : name.startsWith('/') ? root + '/' + runtime + name
+                                                   : name;
+        };
+        if (wayland) {
+            QCOMPARE(report.value("wayland"), named(waylandDisplay, waylandSocket));
+            QCOMPARE(report.value("waylandReach"), QString("open"));
+        }
+        if (pipeWire && !pipewireRemote.isEmpty()) {
+            QCOMPARE(report.value("pipewire"), named(pipewireRemote, pipeWireSocket));
+            QCOMPARE(report.value("pipewireReach"), QString("open"));
+        }
     }
 
     void isolatedMpvKeepsNoBusUnderAnotherName_data()
@@ -40164,6 +40205,14 @@ void confinedChild(const char *portText, const char *otherAddress, const char *s
             rest = end == std::string::npos ? std::string() : rest.substr(end + 1);
         }
     }
+    // Where $WAYLAND_DISPLAY and $PIPEWIRE_REMOTE lead, as their clients
+    // resolve them, and whether a socket answers there.
+    for (const auto &[name, key] : {std::pair{"WAYLAND_DISPLAY", "wayland"}, std::pair{"PIPEWIRE_REMOTE", "pipewire"}})
+        if (const char *value = std::getenv(name)) {
+            const char *runtime = std::getenv("XDG_RUNTIME_DIR");
+            const std::string path = value[0] == '/' ? value : std::string(runtime ? runtime : "") + "/" + value;
+            paths += std::string(key) + " " + value + "\n" + key + "Reach " + reachUnix(path.c_str()) + "\n";
+        }
     std::string written = "none";
     if (const char *path = std::getenv("READSTR_TEST_CHILD_WRITE")) {
         const int fd = ::open(path, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0600);
