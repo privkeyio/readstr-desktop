@@ -120,7 +120,10 @@ inline constexpr char formatWhitelist[] =
 QStringList mpvArguments(quint16 port, const QUrl &url);
 // mpv's environment: `base` with no_proxy gone, which FFmpeg would follow
 // to skip the proxy, and the proxy as http_proxy and https_proxy for any
-// helper mpv runs.
+// helper mpv runs. DBUS_SESSION_BUS_ADDRESS and DBUS_SYSTEM_BUS_ADDRESS go
+// too, since a bus can start any program outside mpv's confinement (the
+// session bus's systemd --user, for one) and hold readstr's secrets (the
+// Secret Service).
 QProcessEnvironment mpvEnvironment(quint16 port, QProcessEnvironment base);
 // The Landlock ABI this kernel offers, or 0 without Landlock or when this
 // build's headers predate its network rules. From 4 it can confine a
@@ -141,28 +144,54 @@ void setConfinementForTests(std::optional<bool> available);
 // through the proxy (an httpproxy:// or tcp:// URL a manifest names, say)
 // cannot reach a host on the local network. Any address, since Landlock
 // rules name ports only: a listener on that port elsewhere stays
-// reachable. When the confinement fails in the child, so does the start,
-// rather than run mpv unconfined. Returns false, setting nothing, when this
-// build cannot confine at all.
+// reachable. A seccomp filter besides lets socket() and socketpair() make
+// Unix, IP and netlink sockets alone, so none of another family (AF_VSOCK,
+// which reaches the host of a virtual machine and belongs to no network
+// namespace and no Landlock rule, AF_PACKET, AF_BLUETOOTH...) is to be
+// had, and has io_uring_setup() and clone3() fail as on a kernel without
+// them, and unshare() and clone() refuse a new user namespace. When the
+// confinement fails in the child, so does the start, rather than run mpv
+// unconfined. Returns false, setting nothing, when this build cannot
+// confine at all.
 bool confineTcpTo(QProcess &process, quint16 port);
-// Whether this system lets an unprivileged process have user and network
-// namespaces of its own, which isolate() needs, asked of a child made for
-// the purpose that tries the whole setup, since a sysctl, an AppArmor
-// profile or a container's seccomp filter can each forbid it. A refusal or
-// a success is kept for later calls, except a full namespace limit, which
-// may free up and so is asked again. A failure that may pass (no memory, no
-// descriptors) is not, and leaves its errno in `error` (0 otherwise), so
-// the caller can refuse to start rather than settle for less.
-bool canIsolate(int *error = nullptr);
+// How much of isolate() this system allows: none of it (Landlock, through
+// confineTcpTo, is all there is), the user and network namespaces but not
+// the mounts that hide Unix sockets, or the whole.
+enum class Isolation { None, Network, Full };
+// What isolate() this system allows, asked of a child made for the purpose
+// that tries the whole setup for what a process with readstr's own
+// environment would hide, since a sysctl, an AppArmor profile or a
+// container's seccomp filter can each forbid the namespaces, and an LSM, or
+// a kernel without open_tree() and move_mount(), the mounts. An answer is
+// kept for later calls, except a full namespace limit, which may free up
+// and so is asked again. A failure that may pass (no memory, no
+// descriptors), or one of the mounts that is no refusal, is not, and
+// leaves its errno in `error` (0 otherwise), with None, so the caller can
+// refuse to start rather than settle for less.
+Isolation isolation(int *error = nullptr);
 #ifdef READSTR_TESTS
-// Has canIsolate() answer `available`, or the system again with nullopt.
-void setIsolationForTests(std::optional<bool> available);
+// Has isolation() answer `level`, or the system again with nullopt.
+void setIsolationForTests(std::optional<Isolation> level);
 // What isolate() is to get wrong on purpose, so its failures run on any
 // system with Landlock: the namespaces refused in the child, as a system
-// that forbids them refuses them, or, without entering them, no listener
-// handed over, or a TCP socket that is not listening.
-enum class IsolationFault { None, Namespaces, NoListener, NotAListener };
+// that forbids them refuses them, the mounts refused there (isolation()
+// too then answers Network, where the namespaces are allowed), or, without
+// entering the namespaces, no listener handed over, or a TCP socket that is
+// not listening.
+enum class IsolationFault { None, Namespaces, Mounts, NoListener, NotAListener };
 void setIsolationFaultForTests(IsolationFault fault);
+#endif
+// The roots isolate() and isolation() take for /run and /tmp, which tests
+// change to hide directories of their own; /run/udev, /run/user/<uid> and
+// /tmp/.X11-unix move with them.
+struct SystemDirs {
+    QString run;
+    QString tmp;
+};
+#ifdef READSTR_TESTS
+// Has isolate() and isolation() take `dirs`, or /run and /tmp again with
+// nullopt.
+void setSystemDirsForTests(std::optional<SystemDirs> dirs);
 #endif
 // What confineTcpTo does, and before it moves `process` into user and
 // network namespaces of its own, with no capabilities even as root there,
@@ -170,15 +199,43 @@ void setIsolationFaultForTests(IsolationFault fault);
 // listener that `proxy` adopts once the process starts. Every other IP
 // address, the rest of 127.0.0.0/8 and the local network among them, is
 // unreachable, over TCP and UDP alike, and so are abstract Unix sockets,
-// which belong to the network namespace. Unix sockets in the file system do
-// not, so the process still reaches Wayland, PipeWire, the D-Bus buses, and
-// the resolver daemons behind nss-resolve and nss-mdns, through which a host
-// name can still be looked up, as it could with Landlock alone. When the
-// namespaces or the confinement fail in the child, so does the start, and
-// when the listener does not reach the proxy, the process is killed and
-// `handOffFailed` called with the reason. Returns false when this build
-// cannot confine at all, setting nothing, or when the channel for the
-// listener cannot be made, with the reason in `error`.
+// which belong to the network namespace.
+//
+// Unix sockets in the file system do not, so with `level` Full the process
+// gets a mount namespace of its own too, where empty tmpfs mounts hide the
+// directories that hold them: all of /run, with the system bus, systemd,
+// the resolver daemons and whatever else a system keeps there (Docker's
+// socket among them); $XDG_RUNTIME_DIR, where it is not in /run or /tmp;
+// and /tmp, with X11's, tmux's, screen's and other programs' sockets. A
+// D-Bus socket $DBUS_SESSION_BUS_ADDRESS or $DBUS_SYSTEM_BUS_ADDRESS names
+// elsewhere is covered by /dev/null. Only what video needs comes back:
+// in the runtime directory Wayland's socket ($WAYLAND_DISPLAY) and
+// PipeWire's (pipewire-0 and $PIPEWIRE_REMOTE), or PulseAudio's
+// (pulse/native) where there is no PipeWire socket, mpv being told
+// otherwise to use PipeWire with --ao=pipewire, put before the arguments
+// `process` has (so they are to be set first); /run/udev,
+// read-only, for finding the GPU, and NixOS's /run/opengl-driver and
+// /run/current-system; and X11's socket for $DISPLAY, with $XAUTHORITY if
+// hidden, where there is no Wayland socket but a $DISPLAY and mpv shows
+// video through X11 alone. Each is kept as the very file that was planned
+// (a socket for a socket, never through a symbolic link), and never as the
+// D-Bus sockets themselves under another name. With `level` Network
+// nothing is hidden, and every Unix socket in the file system stays
+// reachable, the D-Bus buses among them.
+//
+// None of it stops what the sockets kept allow: a compositor that grants
+// every client the protocols for input or screen capture grants mpv them
+// too through the Wayland (or X11) socket, PipeWire's lets it record and
+// play, and the home directory, where mpv can write, holds configuration,
+// autostart entries and shell start-up files that programs outside its
+// confinement run.
+//
+// When the namespaces, the hiding or the confinement fail in the child, so
+// does the start, and when the listener does not reach the proxy, the
+// process is killed and `handOffFailed` called with the reason. Returns
+// false when this build cannot confine at all, or `level` is None, setting
+// nothing, or when the channel for the listener cannot be made or what is
+// to be hidden does not fit, with the reason in `error`.
 bool isolate(QProcess &process, VideoProxy &proxy, QString *error = nullptr,
-             std::function<void(const QString &reason)> handOffFailed = {});
+             std::function<void(const QString &reason)> handOffFailed = {}, Isolation level = Isolation::Full);
 }

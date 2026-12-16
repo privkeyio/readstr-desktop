@@ -1,5 +1,8 @@
 #include "videoproxy.h"
 
+#include <QDir>
+#include <QFile>
+#include <QFileInfo>
 #include <QHostInfo>
 #include <QNetworkProxy>
 #include <QPointer>
@@ -8,22 +11,32 @@
 
 #include "fetcher.h"
 
+#include <algorithm>
 #include <atomic>
 #include <cctype>
 #include <cerrno>
+#include <climits>
+#include <cstddef>
 #include <csignal>
 #include <cstdio>
 #include <cstring>
+#include <iterator>
+#include <optional>
 #include <utility>
 #include <fcntl.h>
+#include <linux/audit.h>
 #include <linux/capability.h>
+#include <linux/filter.h>
+#include <linux/seccomp.h>
 #include <linux/securebits.h>
 #include <net/if.h>
 #include <netinet/in.h>
 #include <sched.h>
 #include <sys/ioctl.h>
+#include <sys/mount.h>
 #include <sys/prctl.h>
 #include <sys/socket.h>
+#include <sys/stat.h>
 #include <sys/syscall.h>
 #include <sys/wait.h>
 #include <unistd.h>
@@ -37,6 +50,51 @@
 #if defined(SYS_landlock_create_ruleset) && defined(SYS_landlock_add_rule) && defined(SYS_landlock_restrict_self) \
     && defined(LANDLOCK_CREATE_RULESET_VERSION) && defined(LANDLOCK_ACCESS_NET_CONNECT_TCP)
 #define READSTR_LANDLOCK_NET 1
+#endif
+
+// The architecture whose system calls the seccomp filter knows (see
+// filterSystemCalls()), that of this build. Elsewhere the filter cannot be
+// had, and mpv does not start. System calls from Linux 5.1 on have one
+// number on every architecture, which older headers may not know.
+#if defined(__x86_64__)
+#define READSTR_AUDIT_ARCH AUDIT_ARCH_X86_64
+#elif defined(__aarch64__) && defined(__AARCH64EL__)
+#define READSTR_AUDIT_ARCH AUDIT_ARCH_AARCH64
+#endif
+#ifndef __NR_io_uring_setup
+#define __NR_io_uring_setup 425
+#endif
+#ifndef __NR_clone3
+#define __NR_clone3 435
+#endif
+
+// The mount API hideUnixSockets() uses (Linux 5.2, and 5.12 for
+// mount_setattr()), with the constants older C library headers lack taken
+// from the kernel's. Without the system calls' numbers the hiding answers
+// ENOSYS, and mpv keeps the network namespace without it.
+#if defined(SYS_open_tree) && defined(SYS_move_mount) && defined(SYS_mount_setattr)
+#define READSTR_MOUNT_API 1
+#endif
+#ifndef OPEN_TREE_CLONE
+#define OPEN_TREE_CLONE 1
+#endif
+#ifndef OPEN_TREE_CLOEXEC
+#define OPEN_TREE_CLOEXEC O_CLOEXEC
+#endif
+#ifndef MOVE_MOUNT_F_EMPTY_PATH
+#define MOVE_MOUNT_F_EMPTY_PATH 0x00000004
+#endif
+#ifndef MOUNT_ATTR_RDONLY
+#define MOUNT_ATTR_RDONLY 0x00000001
+#endif
+#ifndef MOUNT_ATTR_NOSUID
+#define MOUNT_ATTR_NOSUID 0x00000002
+#endif
+#ifndef MOUNT_ATTR_NODEV
+#define MOUNT_ATTR_NODEV 0x00000004
+#endif
+#ifndef AT_RECURSIVE
+#define AT_RECURSIVE 0x8000
 #endif
 
 namespace {
@@ -536,10 +594,10 @@ QStringList mpvArguments(quint16 port, const QUrl &url) {
     const QString whitelist = QString::fromLatin1(protocolWhitelist);
     // The command line outranks mpv.conf, but not the auto profiles
     // ([protocol.*], [extension.*] and conditional ones), which mpv applies
-    // per file over it, nor a script; the network namespace, where there
-    // is one, still leaves the proxy the only IP endpoint to reach whatever
-    // they change, and Landlock still limits TCP, though neither keeps mpv
-    // from Unix sockets in the file system.
+    // per file over it, nor a script; the namespaces, where there are any,
+    // still leave the proxy the only IP endpoint to reach whatever they
+    // change, and the Unix sockets in the file system mpv does not need
+    // hidden, and Landlock still limits TCP.
     // The whitelists are appended, so the user's other FFmpeg options stay,
     // and win over whitelists the user's configuration sets.
     return {QStringLiteral("--http-proxy=http://127.0.0.1:%1").arg(port),
@@ -556,8 +614,9 @@ QStringList mpvArguments(quint16 port, const QUrl &url) {
 }
 
 QProcessEnvironment mpvEnvironment(quint16 port, QProcessEnvironment base) {
-    base.remove(QStringLiteral("no_proxy"));
-    base.remove(QStringLiteral("NO_PROXY"));
+    for (const char *name :
+         {"no_proxy", "NO_PROXY", "DBUS_SESSION_BUS_ADDRESS", "DBUS_SYSTEM_BUS_ADDRESS", "SSH_AUTH_SOCK"})
+        base.remove(QString::fromLatin1(name));
     const QString proxy = QStringLiteral("http://127.0.0.1:%1").arg(port);
     for (const char *name : {"http_proxy", "https_proxy", "HTTP_PROXY", "HTTPS_PROXY"})
         base.insert(QString::fromLatin1(name), proxy);
@@ -571,16 +630,27 @@ std::optional<bool> &confinementForTests() {
     return available;
 }
 
-std::optional<bool> &isolationForTests() {
-    static std::optional<bool> available;
-    return available;
+std::optional<Isolation> &isolationForTests() {
+    static std::optional<Isolation> level;
+    return level;
+}
+
+IsolationFault &isolationFaultForTests() {
+    static IsolationFault fault = IsolationFault::None;
+    return fault;
+}
+
+std::optional<SystemDirs> &systemDirsForTests() {
+    static std::optional<SystemDirs> dirs;
+    return dirs;
 }
 #endif
 
-// restrictTcpTo, writeFile, enterOwnNetwork, dropCapabilities and
+// restrictTcpTo, filterSystemCalls, confineChild, writeFile,
+// enterOwnNetwork, hideUnixSockets and what it calls, dropCapabilities and
 // sendListener run in a child between fork and exec, so they make system
-// calls alone, and report what failed by its errno rather than by anything
-// that allocates.
+// calls alone, on what was made ready before the fork, and report what
+// failed by its errno rather than by anything that allocates.
 
 #ifdef READSTR_LANDLOCK_NET
 // Confines this process, and whatever it runs, to TCP connections to `port`
@@ -605,6 +675,421 @@ int restrictTcpTo(quint16 port) {
 }
 #endif
 
+#ifdef READSTR_AUDIT_ARCH
+// socket() and socketpair() make sockets of the families mpv uses alone,
+// Unix, IPv4, IPv6 and netlink (which libudev and the network libraries
+// ask): another (AF_VSOCK, which reaches the host of a virtual machine and
+// its other guests past any network namespace and Landlock rule,
+// AF_PACKET, AF_BLUETOOTH, AF_ALG...) fails with EAFNOSUPPORT, as on a
+// kernel without it. io_uring_setup fails with ENOSYS, as on a kernel
+// without io_uring, whose IORING_OP_SOCKET would make a socket where no
+// filter sees it; so does clone3, whose flags sit in memory the filter
+// cannot read, and the C library falls back to clone, as it does on an
+// older kernel. unshare() and clone() fail with EPERM when asked for a new
+// user namespace, the way to capabilities over namespaces of one's own,
+// which the network namespace is not to give out anew. A system call of
+// another architecture than this build's (i386's int 0x80 on x86_64, an
+// arm32 program run on aarch64) or of x32 kills the process, since its
+// numbers are not these, and mpv makes none. Only the low 32 bits of the
+// first argument are compared, since the kernel takes the family, and
+// unshare()'s flags, as an int, and clone()'s namespace flags all sit
+// there; both architectures are little-endian.
+constexpr sock_filter systemCallFilter[] = {
+    BPF_STMT(BPF_LD | BPF_W | BPF_ABS, offsetof(seccomp_data, arch)),
+    BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, READSTR_AUDIT_ARCH, 1, 0),
+    BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_KILL_PROCESS),
+    BPF_STMT(BPF_LD | BPF_W | BPF_ABS, offsetof(seccomp_data, nr)),
+#ifdef __x86_64__
+    BPF_JUMP(BPF_JMP | BPF_JSET | BPF_K, __X32_SYSCALL_BIT, 0, 1),
+    BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_KILL_PROCESS),
+#endif
+    // Each jump counts the instructions it skips.
+    BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, __NR_io_uring_setup, 6, 0),
+    BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, __NR_clone3, 5, 0),
+    BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, __NR_socket, 5, 0),
+    BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, __NR_socketpair, 4, 0),
+    BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, __NR_unshare, 10, 0),
+    BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, __NR_clone, 9, 0),
+    BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ALLOW),
+    BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ERRNO | ENOSYS),
+    // socket() and socketpair().
+    BPF_STMT(BPF_LD | BPF_W | BPF_ABS, offsetof(seccomp_data, args[0])),
+    BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, AF_UNIX, 4, 0),
+    BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, AF_INET, 3, 0),
+    BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, AF_INET6, 2, 0),
+    BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, AF_NETLINK, 1, 0),
+    BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ERRNO | EAFNOSUPPORT),
+    BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ALLOW),
+    // unshare() and clone().
+    BPF_STMT(BPF_LD | BPF_W | BPF_ABS, offsetof(seccomp_data, args[0])),
+    BPF_JUMP(BPF_JMP | BPF_JSET | BPF_K, CLONE_NEWUSER, 0, 1),
+    BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ERRNO | EPERM),
+    BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ALLOW),
+};
+#endif
+
+// Installs systemCallFilter on this process and whatever it runs. Every
+// kernel with Landlock 4 has seccomp filters, so where one cannot be
+// installed (a container or an LSM refusing it, or a build for an
+// architecture the filter does not know) the start fails, as it does
+// without Landlock, rather than leave the holes open unnoticed. Returns 0,
+// or the errno of what failed.
+int filterSystemCalls() {
+#ifdef READSTR_AUDIT_ARCH
+    sock_fprog program{};
+    program.len = static_cast<unsigned short>(sizeof systemCallFilter / sizeof systemCallFilter[0]);
+    program.filter = const_cast<sock_filter *>(systemCallFilter);
+    // Set already by restrictTcpTo, which runs first; asked again so the
+    // filter needs no other order.
+    if (prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) != 0 || prctl(PR_SET_SECCOMP, SECCOMP_MODE_FILTER, &program, 0, 0) != 0)
+        return errno;
+    return 0;
+#else
+    return ENOSYS;
+#endif
+}
+
+#ifdef READSTR_LANDLOCK_NET
+// Confines `child`, the process this runs in, with Landlock and the seccomp
+// filter, failing its start when either cannot be had.
+void confineChild(QProcess *child, quint16 port) {
+    if (const int error = restrictTcpTo(port))
+        child->failChildProcessModifier("could not confine mpv's connections with Landlock", error);
+    if (const int error = filterSystemCalls())
+        child->failChildProcessModifier("could not filter mpv's system calls with seccomp", error);
+}
+#endif
+
+// The Unix sockets in the file system a child hides from itself, and the
+// few things it keeps, as paths laid out before the fork, since the child
+// may not format or allocate them.
+struct Hiding {
+    static constexpr int maxHidden = 8;
+    static constexpr int maxKept = 12;
+    static constexpr int maxCovered = 8;
+    struct Hidden {
+        char path[PATH_MAX] = {};
+        // The tmpfs's mount options, one of the constants below.
+        const char *options = nullptr;
+    };
+    enum class Kind { Socket, File, Directory, Link };
+    struct Kept {
+        char path[PATH_MAX] = {};
+        // The length of the hidden directory it is in, which the path
+        // starts with, followed by a slash.
+        int rootLength = 0;
+        Kind kind = Kind::Socket;
+        // Which file it is, so that another put there since is not kept
+        // in its stead (a Link has none).
+        dev_t device = 0;
+        ino_t inode = 0;
+        // What a Link points to.
+        char target[PATH_MAX] = {};
+    };
+    // A D-Bus or SSH agent socket outside the hidden directories.
+    struct Covered {
+        char path[PATH_MAX] = {};
+        dev_t device = 0;
+        ino_t inode = 0;
+    };
+    // Directories, each to be covered by an empty tmpfs.
+    Hidden hidden[maxHidden];
+    int hiddenCount = 0;
+    // What is in them, each to be mounted, or for a Link made, back where
+    // it was.
+    Kept kept[maxKept];
+    int keptCount = 0;
+    // Sockets each to be covered by /dev/null.
+    Covered covered[maxCovered];
+    int coveredCount = 0;
+    // A PipeWire socket is there for mpv, so PulseAudio's is not kept.
+    bool pipeWire = false;
+    // $PIPEWIRE_REMOTE names no socket mpv may use, so it is taken out of
+    // mpv's environment, lest libpipewire look for that one alone.
+    bool dropPipeWireRemote = false;
+};
+
+// /run, holding little but the mount points and directories of what is put
+// back.
+constexpr char runOptions[] = "mode=0755,size=1m,nr_inodes=1024";
+// /tmp, which programs mpv runs may fill as they would the real one: a
+// quarter of the memory, half the kernel's default for a tmpfs, and the
+// memory of whoever writes there, so of mpv's own cgroup; gone with mpv.
+constexpr char tmpOptions[] = "mode=1777,size=25%";
+// A runtime directory elsewhere.
+constexpr char privateOptions[] = "mode=0700,size=1m,nr_inodes=1024";
+
+struct FileId {
+    dev_t device = 0;
+    ino_t inode = 0;
+    bool operator==(const FileId &other) const { return device == other.device && inode == other.inode; }
+};
+
+// What is at `path` itself, a symbolic link not followed, if there is
+// anything.
+std::optional<struct stat> statusOf(const QString &path, bool follow = false) {
+    struct stat status{};
+    const QByteArray name = QFile::encodeName(path);
+    if ((follow ? ::stat(name.constData(), &status) : ::lstat(name.constData(), &status)) != 0)
+        return std::nullopt;
+    return status;
+}
+
+// `path` without symbolic links, if it is a directory other than the root.
+QString hidableDirectory(const QString &path) {
+    const auto status = statusOf(path, true);
+    if (!path.startsWith(QLatin1Char('/')) || !status || !S_ISDIR(status->st_mode))
+        return {};
+    const QString canonical = QFileInfo(path).canonicalFilePath();
+    return canonical == QLatin1String("/") ? QString() : canonical;
+}
+
+bool copyPath(char (&to)[PATH_MAX], const QString &path) {
+    const QByteArray bytes = QFile::encodeName(path);
+    if (bytes.size() >= PATH_MAX)
+        return false;
+    std::memcpy(to, bytes.constData(), size_t(bytes.size()));
+    to[bytes.size()] = '\0';
+    return true;
+}
+
+// The socket paths of the unix:path= entries in the D-Bus address `address`.
+QStringList busPaths(const QString &address) {
+    QStringList paths;
+    for (const QString &entry : address.split(QLatin1Char(';'), Qt::SkipEmptyParts)) {
+        if (!entry.startsWith(QLatin1String("unix:")))
+            continue;
+        for (const QString &key : entry.mid(5).split(QLatin1Char(','), Qt::SkipEmptyParts))
+            if (key.startsWith(QLatin1String("path=")))
+                paths << QFile::decodeName(QByteArray::fromPercentEncoding(key.mid(5).toUtf8()));
+    }
+    return paths;
+}
+
+// The number of the local X11 display `display` names (":0", ":1.0",
+// "unix:0"), or -1 for one over TCP or none.
+int x11Display(const QString &display) {
+    const qsizetype colon = display.lastIndexOf(QLatin1Char(':'));
+    if (colon < 0)
+        return -1;
+    const QString host = display.left(colon);
+    if (!host.isEmpty() && host != QLatin1String("unix"))
+        return -1;
+    bool ok = false;
+    const int number = display.mid(colon + 1).section(QLatin1Char('.'), 0, 0).toInt(&ok);
+    return ok && number >= 0 ? number : -1;
+}
+
+// What a process with `environment` is to hide (see VideoPlayer::isolate),
+// of what there is now: the child skips what has gone since, and what comes
+// after it looked stays hidden, as it is in a hidden directory. The D-Bus
+// addresses are read from readstr's own environment too, since mpv's has
+// them no more. Returns why, when it does not fit.
+QString planHiding(Hiding &hiding, const QProcessEnvironment &environment) {
+    SystemDirs dirs{QStringLiteral("/run"), QStringLiteral("/tmp")};
+#ifdef READSTR_TESTS
+    if (systemDirsForTests())
+        dirs = *systemDirsForTests();
+#endif
+    // /var/run is a symbolic link to /run on the systems this runs on, and
+    // so hidden with it; were it a bind mount of /run instead, what is in it
+    // would stay reachable there.
+    const QString runRoot = hidableDirectory(dirs.run);
+    const QString tmpRoot = hidableDirectory(dirs.tmp);
+    const QString ownRuntime = dirs.run + QStringLiteral("/user/%1").arg(geteuid());
+    QString xdgRuntime = environment.value(QStringLiteral("XDG_RUNTIME_DIR"));
+    if (xdgRuntime.isEmpty())
+        xdgRuntime = ownRuntime;
+    const QString runtime = hidableDirectory(xdgRuntime);
+
+    // /run and /tmp first, so that a runtime directory that is one of them
+    // gets its size.
+    QList<QPair<QString, const char *>> hidden;
+    for (const auto &[directory, options] :
+         {qMakePair(runRoot, runOptions), qMakePair(tmpRoot, tmpOptions), qMakePair(runtime, privateOptions),
+          qMakePair(hidableDirectory(ownRuntime), privateOptions)}) {
+        if (directory.isEmpty()
+            || std::any_of(hidden.cbegin(), hidden.cend(), [&](const auto &other) { return other.first == directory; }))
+            continue;
+        hidden.append({directory, options});
+    }
+    // One in another is hidden with it, and what is kept there is put back
+    // in the outer one's tmpfs, with the directories between.
+    const QList<QPair<QString, const char *>> all = hidden;
+    hidden.removeIf([&all](const QPair<QString, const char *> &inner) {
+        return std::any_of(all.cbegin(), all.cend(), [&inner](const QPair<QString, const char *> &outer) {
+            return inner.first.startsWith(outer.first + QLatin1Char('/'));
+        });
+    });
+    const auto hiddenRoot = [&hidden](const QString &path) {
+        for (const auto &directory : hidden)
+            if (path.startsWith(directory.first + QLatin1Char('/')))
+                return directory.first;
+        return QString();
+    };
+    static const QString tooMany =
+        QStringLiteral("there are more directories or files to hide from it or keep than it can take");
+    static const QString tooLong = QStringLiteral("a directory or file to hide from it or keep has too long a path");
+    if (hidden.size() > Hiding::maxHidden)
+        return tooMany;
+    for (const auto &[directory, options] : std::as_const(hidden)) {
+        Hiding::Hidden &entry = hiding.hidden[hiding.hiddenCount++];
+        if (!copyPath(entry.path, directory))
+            return tooLong;
+        entry.options = options;
+    }
+
+    // The D-Bus sockets and the SSH agent's, which nothing kept may be under
+    // another name, and which, outside the hidden directories, /dev/null
+    // covers.
+    QStringList buses;
+    if (!runtime.isEmpty())
+        buses << runtime + QStringLiteral("/bus");
+    buses << dirs.run + QStringLiteral("/dbus/system_bus_socket");
+    const QProcessEnvironment own = QProcessEnvironment::systemEnvironment();
+    for (const QProcessEnvironment *from : {&environment, &own}) {
+        for (const char *name : {"DBUS_SESSION_BUS_ADDRESS", "DBUS_SYSTEM_BUS_ADDRESS"})
+            buses << busPaths(from->value(QString::fromLatin1(name)));
+        if (const QString agent = from->value(QStringLiteral("SSH_AUTH_SOCK")); !agent.isEmpty())
+            buses << agent;
+    }
+    QList<FileId> busIds;
+    QStringList covered;
+    for (const QString &bus : std::as_const(buses)) {
+        const auto status = statusOf(bus, true);
+        if (!bus.startsWith(QLatin1Char('/')) || !status || !S_ISSOCK(status->st_mode))
+            continue;
+        const FileId id{status->st_dev, status->st_ino};
+        if (!busIds.contains(id))
+            busIds << id;
+        const QString at = QFileInfo(bus).canonicalFilePath();
+        if (at.isEmpty() || !hiddenRoot(at).isEmpty() || covered.contains(at))
+            continue;
+        if (hiding.coveredCount == Hiding::maxCovered)
+            return tooMany;
+        Hiding::Covered &entry = hiding.covered[hiding.coveredCount++];
+        if (!copyPath(entry.path, at))
+            return tooLong;
+        entry.device = id.device;
+        entry.inode = id.inode;
+        covered << at;
+    }
+
+    // Where the program looks for the socket `name`, relative to the
+    // runtime directory, unless absolute; nothing for a name that would
+    // lead out of it.
+    const auto socketPath = [&runtime](const QString &name) {
+        if (name.startsWith(QLatin1Char('/')))
+            return QDir::cleanPath(name);
+        if (runtime.isEmpty() || name.isEmpty() || name.contains(QLatin1Char('/')) || name == QLatin1String(".")
+            || name == QLatin1String(".."))
+            return QString();
+        return runtime + QLatin1Char('/') + name;
+    };
+    // Whether `path` is, itself, of the kind asked, and, for a socket, none
+    // of the D-Bus buses.
+    const auto isKind = [&busIds](const QString &path, Hiding::Kind kind) {
+        const auto status = path.isEmpty() ? std::nullopt : statusOf(path);
+        if (!status)
+            return false;
+        switch (kind) {
+        case Hiding::Kind::Socket:
+            return S_ISSOCK(status->st_mode) && !busIds.contains(FileId{status->st_dev, status->st_ino});
+        case Hiding::Kind::File:
+            return S_ISREG(status->st_mode);
+        case Hiding::Kind::Directory:
+            return S_ISDIR(status->st_mode);
+        case Hiding::Kind::Link:
+            return S_ISLNK(status->st_mode);
+        }
+        return false;
+    };
+    QStringList kept;
+    // Puts `path`, if it is of `kind` and in a hidden directory, back where
+    // it is, through no symbolic link but its own; one outside them stays
+    // where it is. Returns why, when it does not fit.
+    const auto keep = [&](const QString &path, Hiding::Kind kind) -> QString {
+        if (!isKind(path, kind))
+            return {};
+        const QFileInfo info(path);
+        const QString parent = QFileInfo(info.path()).canonicalFilePath();
+        const QString at = parent + QLatin1Char('/') + info.fileName();
+        const QString root = hiddenRoot(at);
+        if (parent.isEmpty() || root.isEmpty() || kept.contains(at))
+            return {};
+        if (hiding.keptCount == Hiding::maxKept)
+            return tooMany;
+        Hiding::Kept &entry = hiding.kept[hiding.keptCount];
+        if (!copyPath(entry.path, at))
+            return tooLong;
+        if (kind == Hiding::Kind::Link) {
+            char link[PATH_MAX];
+            const ssize_t length = ::readlink(QFile::encodeName(path).constData(), link, sizeof link);
+            if (length <= 0 || length >= ssize_t(sizeof link))
+                return length < 0 ? QString() : tooLong;
+            std::memcpy(entry.target, link, size_t(length));
+            entry.target[length] = '\0';
+        } else {
+            const auto status = statusOf(path);
+            entry.device = status->st_dev;
+            entry.inode = status->st_ino;
+        }
+        entry.kind = kind;
+        entry.rootLength = int(QFile::encodeName(root).size());
+        ++hiding.keptCount;
+        kept << at;
+        return {};
+    };
+    QString problem;
+    const auto keepSocket = [&](const QString &path) {
+        if (problem.isEmpty())
+            problem = keep(path, Hiding::Kind::Socket);
+    };
+    // A directory, read-only, or a symbolic link, as it is.
+    const auto keepSystem = [&](const QString &path) {
+        if (problem.isEmpty())
+            problem = keep(path, isKind(path, Hiding::Kind::Link) ? Hiding::Kind::Link : Hiding::Kind::Directory);
+    };
+
+    const QString wayland = socketPath(environment.value(QStringLiteral("WAYLAND_DISPLAY")));
+    const bool hasWayland = isKind(wayland, Hiding::Kind::Socket);
+    keepSocket(wayland);
+    // Never PipeWire's manager socket, which can change the graph.
+    QStringList pipeWire = {socketPath(QStringLiteral("pipewire-0"))};
+    if (const QString remote = environment.value(QStringLiteral("PIPEWIRE_REMOTE")); !remote.isEmpty()) {
+        if (remote.endsWith(QLatin1String("-manager")) || !isKind(socketPath(remote), Hiding::Kind::Socket))
+            hiding.dropPipeWireRemote = true;
+        else
+            pipeWire << socketPath(remote);
+    }
+    for (const QString &path : std::as_const(pipeWire))
+        if (isKind(path, Hiding::Kind::Socket)) {
+            hiding.pipeWire = true;
+            keepSocket(path);
+        }
+    // pipewire-pulse's, or PulseAudio's, for mpv's ao=pulse, only where
+    // there is no PipeWire to talk to directly, since it would let mpv load
+    // PulseAudio modules.
+    if (!hiding.pipeWire && !runtime.isEmpty())
+        keepSocket(runtime + QStringLiteral("/pulse/native"));
+    // With no Wayland socket but a $DISPLAY, mpv shows video through X11
+    // alone, so its socket stays, with the cookie it proves itself with.
+    // The abstract socket X11 also listens on belongs to the network
+    // namespace and is out of reach either way.
+    if (const int display = x11Display(environment.value(QStringLiteral("DISPLAY"))); !hasWayland && display >= 0) {
+        keepSocket(dirs.tmp + QStringLiteral("/.X11-unix/X%1").arg(display));
+        if (const QString cookie = environment.value(QStringLiteral("XAUTHORITY")); cookie.startsWith(QLatin1Char('/'))
+            && problem.isEmpty())
+            problem = keep(QDir::cleanPath(cookie), Hiding::Kind::File);
+    }
+    // udev's database, which libdrm and VA-API look GPUs up in, and NixOS's
+    // graphics drivers and system profile, where the libraries and mpv
+    // itself are found.
+    for (const char *name : {"/udev", "/opengl-driver", "/current-system"})
+        keepSystem(dirs.run + QLatin1String(name));
+    return problem;
+}
+
 // What a child needs to give itself a network of its own, formatted before
 // the fork, since the child may not.
 struct OwnNetwork {
@@ -613,17 +1098,24 @@ struct OwnNetwork {
     int uidMapLength = 0;
     int gidMapLength = 0;
     quint16 port = 0;
+    // Whether the Unix sockets are hidden too, as `hiding` says.
+    bool hide = true;
+    Hiding hiding;
 #ifdef READSTR_TESTS
     IsolationFault fault = IsolationFault::None;
 #endif
 };
 
-OwnNetwork ownNetwork(quint16 port) {
-    OwnNetwork setup;
-    setup.port = port;
+// On the heap, since its paths are too big to copy around on a stack.
+std::shared_ptr<OwnNetwork> ownNetwork(quint16 port) {
+    const auto setup = std::make_shared<OwnNetwork>();
+    setup->port = port;
     const unsigned uid = geteuid(), gid = getegid();
-    setup.uidMapLength = std::snprintf(setup.uidMap, sizeof setup.uidMap, "%u %u 1\n", uid, uid);
-    setup.gidMapLength = std::snprintf(setup.gidMap, sizeof setup.gidMap, "%u %u 1\n", gid, gid);
+    setup->uidMapLength = std::snprintf(setup->uidMap, sizeof setup->uidMap, "%u %u 1\n", uid, uid);
+    setup->gidMapLength = std::snprintf(setup->gidMap, sizeof setup->gidMap, "%u %u 1\n", gid, gid);
+#ifdef READSTR_TESTS
+    setup->fault = isolationFaultForTests();
+#endif
     return setup;
 }
 
@@ -640,18 +1132,18 @@ bool writeFile(const char *path, const char *data, int length) {
     return false;
 }
 
-// Moves this process into new user and network namespaces, brings up the
-// loopback interface there, the only one, and listens on 127.0.0.1 at the
-// proxy's port, leaving the listener in `listener`. Returns 0, or the errno
-// of what failed.
+// Moves this process into new user, network and mount namespaces, brings
+// up the loopback interface there, the only one, and listens on 127.0.0.1
+// at the proxy's port, leaving the listener in `listener`. Returns 0, or the
+// errno of what failed.
 int enterOwnNetwork(const OwnNetwork &setup, int *listener) {
 #ifdef READSTR_TESTS
     if (setup.fault == IsolationFault::Namespaces)
         return EPERM;
 #endif
     // The user namespace gives this process the right to set up the network
-    // one, and no right outside them.
-    if (unshare(CLONE_NEWUSER | CLONE_NEWNET) != 0)
+    // and mount ones (see hideUnixSockets()), and no right outside them.
+    if (unshare(CLONE_NEWUSER | CLONE_NEWNET | CLONE_NEWNS) != 0)
         return errno;
     // The process keeps its own uid and gid in there, so the files it makes,
     // and the sockets it talks to (Wayland's, PipeWire's), see who they
@@ -689,6 +1181,159 @@ int enterOwnNetwork(const OwnNetwork &setup, int *listener) {
     }
     *listener = fd;
     return 0;
+}
+
+#ifdef READSTR_MOUNT_API
+// struct mount_attr, which older headers lack.
+struct MountAttributes {
+    quint64 set = 0;
+    quint64 clear = 0;
+    quint64 propagation = 0;
+    quint64 userNamespace = 0;
+};
+
+// A detached copy of what `kept` names, in `tree`, or -1 there when it is
+// gone or is not the file planned, which then stays hidden; a directory
+// read-only. Returns 0, or the errno of what failed.
+int takeKept(const Hiding::Kept &kept, int *tree) {
+    *tree = -1;
+    unsigned flags = OPEN_TREE_CLONE | OPEN_TREE_CLOEXEC | AT_SYMLINK_NOFOLLOW;
+    if (kept.kind == Hiding::Kind::Directory)
+        flags |= AT_RECURSIVE;
+    const int fd = int(syscall(SYS_open_tree, AT_FDCWD, kept.path, flags));
+    if (fd < 0)
+        return errno == ENOENT ? 0 : errno;
+    struct stat status{};
+    if (fstat(fd, &status) != 0) {
+        const int error = errno;
+        close(fd);
+        return error;
+    }
+    if (status.st_dev != kept.device || status.st_ino != kept.inode) {
+        close(fd);
+        return 0;
+    }
+    if (kept.kind == Hiding::Kind::Directory) {
+        MountAttributes attributes;
+        attributes.set = MOUNT_ATTR_RDONLY | MOUNT_ATTR_NOSUID | MOUNT_ATTR_NODEV;
+        if (syscall(SYS_mount_setattr, fd, "", AT_EMPTY_PATH | AT_RECURSIVE, &attributes, sizeof attributes) != 0) {
+            const int error = errno;
+            close(fd);
+            return error;
+        }
+    }
+    *tree = fd;
+    return 0;
+}
+
+// Mounts `tree`, a detached copy of what `kept` names, back there, on an
+// empty file or directory made for it in the tmpfs now over its directory,
+// with the directories between (pulse/, user/<uid>/), or, for a Link, makes
+// the link again. Returns 0, or the errno of what failed.
+int putBack(int tree, const Hiding::Kept &kept) {
+    char path[PATH_MAX];
+    std::memcpy(path, kept.path, sizeof path);
+    for (char *slash = path + kept.rootLength + 1; (slash = std::strchr(slash, '/')); ++slash) {
+        *slash = '\0';
+        const int error = mkdir(path, 0700) == 0 ? 0 : errno;
+        *slash = '/';
+        if (error && error != EEXIST)
+            return error;
+    }
+    if (kept.kind == Hiding::Kind::Link)
+        return symlink(kept.target, path) == 0 ? 0 : errno;
+    if (kept.kind == Hiding::Kind::Directory) {
+        if (mkdir(path, 0755) != 0)
+            return errno;
+    } else {
+        const int file = open(path, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0600);
+        if (file < 0)
+            return errno;
+        close(file);
+    }
+    return syscall(SYS_move_mount, tree, "", AT_FDCWD, path, MOVE_MOUNT_F_EMPTY_PATH) == 0 ? 0 : errno;
+}
+
+// Covers the D-Bus socket `covered` with `empty`, a detached copy of
+// /dev/null, which is no socket to connect to, if it is still the one
+// planned. Returns 0, or the errno of what failed.
+int cover(int empty, const Hiding::Covered &covered) {
+    struct stat status{};
+    if (::stat(covered.path, &status) != 0)
+        return errno == ENOENT ? 0 : errno;
+    if (status.st_dev != covered.device || status.st_ino != covered.inode)
+        return 0;
+    return syscall(SYS_move_mount, empty, "", AT_FDCWD, covered.path, MOVE_MOUNT_F_EMPTY_PATH) == 0 ? 0 : errno;
+}
+
+// Enters the working directory again by its path, which the mounts may have
+// hidden while it is still held as it was, so that no relative path, nor
+// /proc/self/cwd, reaches below them; or the root, if that fails. Returns 0,
+// or the errno of what failed.
+int reenterWorkingDirectory() {
+    char path[PATH_MAX];
+    // The system call, which says "(unreachable)" rather than a path where
+    // the C library's getcwd() would allocate.
+    const long length = syscall(SYS_getcwd, path, sizeof path);
+    if (length > 0 && path[0] == '/' && chdir(path) == 0)
+        return 0;
+    return chdir("/") == 0 ? 0 : errno;
+}
+#endif
+
+// Hides, in the mount namespace enterOwnNetwork() made, the Unix sockets in
+// the file system this process is not to reach, under an empty tmpfs over
+// each directory in `hiding`, of no use for devices, setuid programs or
+// anything to run, mounts back what it keeps, taken before the tmpfs
+// covered it, and covers the D-Bus sockets elsewhere. None of it reaches the
+// namespace readstr is in, as the mounts here propagate nowhere. Nothing
+// hidden can be uncovered once the capabilities are gone: unmounting needs
+// them, a user namespace made later locks these mounts together (and the
+// seccomp filter refuses one), and Landlock keeps the process from
+// readstr's root through /proc/<pid>/root. What is gone since the plan was
+// made is skipped. Returns 0, or the errno of what failed: ENOSYS where this
+// build has no open_tree(), move_mount() and mount_setattr().
+int hideUnixSockets(const OwnNetwork &setup) {
+#ifdef READSTR_TESTS
+    if (setup.fault == IsolationFault::Mounts)
+        return EPERM;
+#endif
+#ifdef READSTR_MOUNT_API
+    const Hiding &hiding = setup.hiding;
+    if (mount(nullptr, "/", nullptr, MS_REC | MS_PRIVATE, nullptr) != 0)
+        return errno;
+    int kept[Hiding::maxKept];
+    int empty[Hiding::maxCovered];
+    std::fill(std::begin(kept), std::end(kept), -1);
+    std::fill(std::begin(empty), std::end(empty), -1);
+    int error = 0;
+    for (int i = 0; !error && i < hiding.keptCount; ++i)
+        if (hiding.kept[i].kind != Hiding::Kind::Link)
+            error = takeKept(hiding.kept[i], &kept[i]);
+    for (int i = 0; !error && i < hiding.coveredCount; ++i)
+        if ((empty[i] = int(syscall(SYS_open_tree, AT_FDCWD, "/dev/null", OPEN_TREE_CLONE | OPEN_TREE_CLOEXEC))) < 0)
+            error = errno;
+    for (int i = 0; !error && i < hiding.hiddenCount; ++i)
+        if (mount("tmpfs", hiding.hidden[i].path, "tmpfs", MS_NOSUID | MS_NODEV | MS_NOEXEC, hiding.hidden[i].options)
+                != 0
+            && errno != ENOENT)
+            error = errno;
+    for (int i = 0; !error && i < hiding.keptCount; ++i)
+        if (kept[i] >= 0 || hiding.kept[i].kind == Hiding::Kind::Link)
+            error = putBack(kept[i], hiding.kept[i]);
+    for (int i = 0; !error && i < hiding.coveredCount; ++i)
+        error = cover(empty[i], hiding.covered[i]);
+    for (const int fd : kept)
+        if (fd >= 0)
+            close(fd);
+    for (const int fd : empty)
+        if (fd >= 0)
+            close(fd);
+    return error ? error : reenterWorkingDirectory();
+#else
+    Q_UNUSED(setup);
+    return ENOSYS;
+#endif
 }
 
 // Leaves this process, and what it runs, no capability at all. In its own
@@ -770,36 +1415,90 @@ int receiveListener(int channel, QString *error) {
 }
 #endif
 
-// Tries the whole of enterOwnNetwork() and dropCapabilities() in a child of
-// its own, which then exits, so that a system that forbids it is known
-// before mpv starts. Returns 0, or the errno of what failed.
-int probeOwnNetwork() {
-    const OwnNetwork setup = ownNetwork(0);
+// What came of each step probeOwnNetwork() tried: the namespaces, with the
+// capabilities dropped, and the mounts. An errno, or 0.
+struct Probe {
+    int namespaces = 0;
+    int mounts = 0;
+};
+
+// Tries enterOwnNetwork(), hideUnixSockets(), for what a process with
+// readstr's own environment would hide, and dropCapabilities() in a child
+// of its own, which reports each over a pipe and exits, so that a system
+// that forbids any is known before mpv starts.
+Probe probeOwnNetwork() {
+    const auto setup = ownNetwork(0);
+    Probe probe;
+    // What does not fit is not the system's doing, and isolate() says what
+    // it is; the mounts are then left untried.
+    setup->hide = planHiding(setup->hiding, QProcessEnvironment::systemEnvironment()).isEmpty();
+    int report[2];
+    if (pipe2(report, O_CLOEXEC) != 0) {
+        probe.namespaces = errno;
+        return probe;
+    }
     const pid_t pid = fork();
     if (pid == 0) {
+        close(report[0]);
+        // Each step's errno as soon as it is known, so that one killed in
+        // between is known by how far it got. The capabilities are dropped
+        // even when the mounts fail, since without them the namespaces may
+        // still be had.
         int listener = -1;
-        const int error = enterOwnNetwork(setup, &listener);
-        _exit(error ? error : dropCapabilities());
+        int result = enterOwnNetwork(*setup, &listener);
+        if (write(report[1], &result, sizeof result) == sizeof result && !result) {
+            result = setup->hide ? hideUnixSockets(*setup) : 0;
+            if (write(report[1], &result, sizeof result) == sizeof result) {
+                result = dropCapabilities();
+                if (write(report[1], &result, sizeof result) != sizeof result)
+                    _exit(1);
+            }
+        }
+        _exit(0);
     }
-    if (pid < 0)
-        return errno;
+    close(report[1]);
+    if (pid < 0) {
+        probe.namespaces = errno;
+        close(report[0]);
+        return probe;
+    }
     int status = 0;
     while (waitpid(pid, &status, 0) < 0)
-        if (errno != EINTR)
-            return errno;
-    if (WIFEXITED(status))
-        return WEXITSTATUS(status);
-    // A seccomp filter may kill for unshare() rather than refuse it.
-    return WIFSIGNALED(status) && WTERMSIG(status) == SIGSYS ? EPERM : EINTR;
+        if (errno != EINTR) {
+            probe.namespaces = errno;
+            close(report[0]);
+            return probe;
+        }
+    int result[3] = {};
+    int received = 0;
+    for (; received < 3; ++received) {
+        ssize_t got;
+        while ((got = read(report[0], &result[received], sizeof result[received])) < 0 && errno == EINTR) {
+        }
+        if (got != ssize_t(sizeof result[received]))
+            break;
+    }
+    close(report[0]);
+    // A seccomp filter may kill for unshare() or mount() rather than refuse
+    // it.
+    const int died = WIFSIGNALED(status) && WTERMSIG(status) == SIGSYS ? EPERM : EINTR;
+    if (received == 0 || result[0]) {
+        probe.namespaces = received ? result[0] : died;
+        return probe;
+    }
+    if (setup->hide)
+        probe.mounts = received > 1 ? result[1] : died;
+    probe.namespaces = received > 2 ? result[2] : received > 1 ? died : 0;
+    return probe;
 }
 
-// Whether `error`, from probeOwnNetwork(), is the system refusing the
-// namespaces, as it will again, rather than failing for want of memory,
+// Whether `error`, from probeOwnNetwork()'s namespaces, is the system
+// refusing them, as it will again, rather than failing for want of memory,
 // descriptors or processes, which may pass. EPERM and EACCES are a sysctl,
-// an AppArmor profile, a seccomp filter or a chroot; EINVAL and ENOSYS a
-// kernel without user or network namespaces; ENOSPC (EUSERS before Linux
-// 4.9) a limit of user or network namespaces, which a sysctl at 0 uses to
-// forbid them, or nesting too deep; ENOENT and EROFS a /proc missing or
+// an AppArmor profile, a seccomp filter, or a chroot; EINVAL and ENOSYS a
+// kernel without user, network or mount namespaces; ENOSPC (EUSERS before
+// Linux 4.9) a limit of namespaces, which a sysctl at 0 uses to forbid
+// them, or nesting too deep; ENOENT and EROFS a /proc missing or
 // read-only, where the ids cannot be mapped.
 bool refusesNamespaces(int error) {
     switch (error) {
@@ -817,6 +1516,27 @@ bool refusesNamespaces(int error) {
     }
 }
 
+// Whether `error`, from probeOwnNetwork()'s mounts, is the system refusing
+// them, as it will again: EPERM and EACCES an LSM, EINVAL a root that is
+// not a mount point or a kernel that will not copy or change a mount,
+// ENOSYS and EOPNOTSUPP a kernel, or a build, without open_tree(),
+// move_mount() or mount_setattr(). A path to hide that is missing is
+// skipped, not failed. Any other failure (ENOSPC for a limit of mounts,
+// ENOTDIR, ELOOP, ENAMETOOLONG...) refuses to start rather than give up the
+// hiding.
+bool refusesMounts(int error) {
+    switch (error) {
+    case EPERM:
+    case EACCES:
+    case EINVAL:
+    case ENOSYS:
+    case EOPNOTSUPP:
+        return true;
+    default:
+        return false;
+    }
+}
+
 // mpv gets no descriptor but its standard streams, since one readstr left
 // open on exec, a socket in this machine's network among them, would take
 // it past the namespace and Landlock alike: Landlock checks connect() and
@@ -827,19 +1547,13 @@ void closeInheritedDescriptors(QProcess &process) {
     parameters.flags |= QProcess::UnixProcessFlag::CloseFileDescriptors;
     process.setUnixProcessParameters(parameters);
 }
-
-#ifdef READSTR_TESTS
-IsolationFault &isolationFaultForTests() {
-    static IsolationFault fault = IsolationFault::None;
-    return fault;
-}
-#endif
 }
 
 #ifdef READSTR_TESTS
 void setConfinementForTests(std::optional<bool> available) { confinementForTests() = available; }
-void setIsolationForTests(std::optional<bool> available) { isolationForTests() = available; }
+void setIsolationForTests(std::optional<Isolation> level) { isolationForTests() = level; }
 void setIsolationFaultForTests(IsolationFault fault) { isolationFaultForTests() = fault; }
+void setSystemDirsForTests(std::optional<SystemDirs> dirs) { systemDirsForTests() = std::move(dirs); }
 #endif
 
 int landlockAbi() {
@@ -862,10 +1576,7 @@ bool canConfine() {
 bool confineTcpTo(QProcess &process, quint16 port) {
 #ifdef READSTR_LANDLOCK_NET
     QProcess *const child = &process;
-    process.setChildProcessModifier([child, port] {
-        if (const int error = restrictTcpTo(port))
-            child->failChildProcessModifier("could not confine mpv's connections with Landlock", error);
-    });
+    process.setChildProcessModifier([child, port] { confineChild(child, port); });
     closeInheritedDescriptors(process);
     return true;
 #else
@@ -875,34 +1586,52 @@ bool confineTcpTo(QProcess &process, quint16 port) {
 #endif
 }
 
-bool canIsolate(int *error) {
+Isolation isolation(int *error) {
     if (error)
         *error = 0;
+    bool keep = true;
 #ifdef READSTR_TESTS
     if (isolationForTests())
         return *isolationForTests();
+    // A fault made on purpose, or directories standing in for the system's,
+    // are neither taken from nor kept for others.
+    keep = isolationFaultForTests() == IsolationFault::None && !systemDirsForTests();
 #endif
-    enum Known { Unknown, Available, Refused };
-    static std::atomic<int> known = Unknown;
-    if (known != Unknown)
-        return known == Available;
-    const int failure = probeOwnNetwork();
-    if (failure && !refusesNamespaces(failure)) {
+    static std::atomic<int> known = -1;
+    if (keep && known >= 0)
+        return Isolation(known.load());
+    const Probe probe = probeOwnNetwork();
+    const auto failed = [error](int failure) {
         if (error)
             *error = failure;
-        return false;
+        return Isolation::None;
+    };
+    Isolation level = Isolation::Full;
+    if (probe.namespaces) {
+        if (!refusesNamespaces(probe.namespaces))
+            return failed(probe.namespaces);
+        level = Isolation::None;
+        // ENOSPC may only mean the namespace limit is full for now, other
+        // sandboxes holding many, so it falls back this once and is asked
+        // again next time rather than kept for the rest of a long-running
+        // window.
+        if (probe.namespaces == ENOSPC)
+            keep = false;
+    } else if (probe.mounts) {
+        if (!refusesMounts(probe.mounts))
+            return failed(probe.mounts);
+        level = Isolation::Network;
     }
-    // ENOSPC may only mean the namespace limit is full for now, other
-    // sandboxes holding many, so it falls back this once and is asked again
-    // next time rather than kept for the rest of a long-running window.
-    if (failure != ENOSPC)
-        known = failure ? Refused : Available;
-    return !failure;
+    if (keep)
+        known = int(level);
+    return level;
 }
 
 bool isolate(QProcess &process, VideoProxy &proxy, QString *error,
-             std::function<void(const QString &reason)> handOffFailed) {
+             std::function<void(const QString &reason)> handOffFailed, Isolation level) {
 #ifdef READSTR_LANDLOCK_NET
+    if (level == Isolation::None)
+        return false;
     // The child sends the listener it makes over this pair, whose ends both
     // close once the start is over, whichever way it went. Close on exec, so
     // the program the child runs has neither.
@@ -921,39 +1650,58 @@ bool isolate(QProcess &process, VideoProxy &proxy, QString *error,
             *error = qt_error_string(errno);
         return false;
     }
-    OwnNetwork setup = ownNetwork(proxy.port());
-#ifdef READSTR_TESTS
-    setup.fault = isolationFaultForTests();
-#endif
+    const auto setup = ownNetwork(proxy.port());
+    setup->hide = level == Isolation::Full;
+    if (setup->hide) {
+        // An empty environment is readstr's own, which the process inherits.
+        QProcessEnvironment environment = process.processEnvironment();
+        if (environment.isEmpty())
+            environment = QProcessEnvironment::systemEnvironment();
+        const QString problem = planHiding(setup->hiding, environment);
+        if (!problem.isEmpty()) {
+            if (error)
+                *error = problem;
+            return false;
+        }
+        // The command line outranks mpv.conf, so mpv does not go looking for
+        // the PulseAudio socket left hidden.
+        if (setup->hiding.pipeWire)
+            process.setArguments(QStringList{QStringLiteral("--ao=pipewire")} + process.arguments());
+        if (setup->hiding.dropPipeWireRemote) {
+            environment.remove(QStringLiteral("PIPEWIRE_REMOTE"));
+            process.setProcessEnvironment(environment);
+        }
+    }
     const int sender = channel->ends[1];
     QProcess *const child = &process;
     process.setChildProcessModifier([child, setup, sender] {
         int listener = -1;
 #ifdef READSTR_TESTS
-        if (setup.fault == IsolationFault::NoListener || setup.fault == IsolationFault::NotAListener) {
-            if (setup.fault == IsolationFault::NotAListener) {
+        if (setup->fault == IsolationFault::NoListener || setup->fault == IsolationFault::NotAListener) {
+            if (setup->fault == IsolationFault::NotAListener) {
                 if (const int notListening = socket(AF_INET, SOCK_STREAM, 0); notListening >= 0) {
                     sendListener(sender, notListening);
                     close(notListening);
                 }
             }
-            if (const int error = restrictTcpTo(setup.port))
-                child->failChildProcessModifier("could not confine mpv's connections with Landlock", error);
+            confineChild(child, setup->port);
             return;
         }
 #endif
-        if (const int error = enterOwnNetwork(setup, &listener))
+        if (const int error = enterOwnNetwork(*setup, &listener))
             child->failChildProcessModifier("could not give mpv a network of its own", error);
+        if (setup->hide)
+            if (const int error = hideUnixSockets(*setup))
+                child->failChildProcessModifier("could not hide the Unix sockets mpv is not to reach", error);
         const int sent = sendListener(sender, listener);
         close(listener);
         if (sent)
             child->failChildProcessModifier("could not give mpv a network of its own", sent);
         if (const int error = dropCapabilities())
             child->failChildProcessModifier("could not drop mpv's capabilities", error);
-        // Kept inside the namespace too, where it costs nothing, should a
-        // way out of it ever be found.
-        if (const int error = restrictTcpTo(setup.port))
-            child->failChildProcessModifier("could not confine mpv's connections with Landlock", error);
+        // Landlock kept inside the namespace too, where it costs nothing,
+        // should a way out of it ever be found.
+        confineChild(child, setup->port);
     });
     closeInheritedDescriptors(process);
     QObject::connect(&process, &QProcess::started, &proxy, [channel, child, &proxy, handOffFailed] {
@@ -981,6 +1729,7 @@ bool isolate(QProcess &process, VideoProxy &proxy, QString *error,
     Q_UNUSED(proxy);
     Q_UNUSED(error);
     Q_UNUSED(handOffFailed);
+    Q_UNUSED(level);
     return false;
 #endif
 }
