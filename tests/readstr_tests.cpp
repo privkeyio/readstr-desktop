@@ -29671,7 +29671,8 @@ private slots:
         QTemporaryDir dir;
         const EnvironmentGuard guard({"PATH", "no_proxy", "NO_PROXY", "DBUS_SESSION_BUS_ADDRESS",
                                       "DBUS_SYSTEM_BUS_ADDRESS", "READSTR_TEST_OUT", "READSTR_TEST_OTHER", "BASH_ENV",
-                                      "ENV", "XDG_RUNTIME_DIR", "WAYLAND_DISPLAY", "PIPEWIRE_REMOTE"});
+                                      "ENV", "XDG_RUNTIME_DIR", "WAYLAND_DISPLAY", "PIPEWIRE_REMOTE",
+                                      "PIPEWIRE_RUNTIME_DIR"});
         // A startup file bash would read first could end the stand-in early
         // and leave nothing behind for the checks to find.
         qunsetenv("BASH_ENV");
@@ -29728,6 +29729,7 @@ while IFS= read -r line; do printf '%s\n' "${line%$'\r'}"; done <&3 > "$READSTR_
         qputenv("XDG_RUNTIME_DIR", runtime.toUtf8());
         qunsetenv("WAYLAND_DISPLAY");
         qunsetenv("PIPEWIRE_REMOTE");
+        qunsetenv("PIPEWIRE_RUNTIME_DIR");
         QString o, e;
         // The run itself needs the kernel's Landlock, which no test can
         // stand in for.
@@ -30350,7 +30352,8 @@ while IFS= read -r line; do printf '%s\n' "${line%$'\r'}"; done <&3 > "$READSTR_
         // link to "session/wayland-1"; $PIPEWIRE_RUNTIME_DIR, unset where
         // empty: "run/pw", "run/pwl", a symbolic link to it, or "pw",
         // outside the hidden directories; $PIPEWIRE_REMOTE, unset where
-        // empty; and whether $DISPLAY is set, with X11's socket there.
+        // empty, or "alias", a hard link to the manager in "pw"; and whether
+        // $DISPLAY is set, with X11's socket there.
         QTest::addColumn<QString>("waylandDisplay");
         QTest::addColumn<bool>("waylandLink");
         QTest::addColumn<QString>("pipeWirePlace");
@@ -30366,6 +30369,8 @@ while IFS= read -r line; do printf '%s\n' "${line%$'\r'}"; done <&3 > "$READSTR_
         QTest::newRow("PipeWire's runtime directory through a symbolic link")
             << QString() << false << "run/pwl" << QString() << false;
         QTest::newRow("PipeWire's runtime directory outside") << QString() << false << "pw" << QString() << false;
+        QTest::newRow("remote naming the manager in PipeWire's runtime directory outside")
+            << QString() << false << "pw" << "alias" << false;
     }
 
     void isolatedMpvLooksForWaylandAndPipeWireWhereTheyDo()
@@ -30401,14 +30406,16 @@ while IFS= read -r line; do printf '%s\n' "${line%$'\r'}"; done <&3 > "$READSTR_
         const bool inPw = pipeWirePlace.startsWith("run/");
         // What each is to be from inside, PipeWire's sockets where
         // libpipewire looks, in its runtime directory where there is one,
-        // and the manager there covered where it is outside.
+        // and the managers there covered where it is outside, "real" through
+        // the symbolic link "x-manager" to it.
+        const QString covered = QString("error %1").arg(ECONNREFUSED);
         const QList<QPair<QString, QString>> sockets = {
             {runtime + "/pipewire-0", pipeWirePlace.isEmpty() ? "open" : "missing"},
             {pw + "/pipewire-0", inPw ? "open" : "missing"},
             {pw + "/pipewire-1", inPw && !pipewireRemote.isEmpty() ? "open" : "missing"},
             {outside + "/pipewire-0", "open"},
-            {outside + "/pipewire-0-manager",
-             pipeWirePlace == "pw" ? QString("error %1").arg(ECONNREFUSED) : QString("open")},
+            {outside + "/pipewire-0-manager", pipeWirePlace == "pw" ? covered : QString("open")},
+            {outside + "/real", pipeWirePlace == "pw" ? covered : QString("open")},
             {runtime + "/wayland-0", waylandDisplay.isEmpty() && !x11 ? "open" : "missing"},
             {runtime + "/session/wayland-1", waylandLink ? "open" : "missing"},
             {root + "/tmp/.X11-unix/X0", x11 ? "open" : "missing"},
@@ -30420,16 +30427,32 @@ while IFS= read -r line; do printf '%s\n' "${line%$'\r'}"; done <&3 > "$READSTR_
             QVERIFY2(listeners.back()->listen(path), qPrintable(path));
             paths << path;
         }
+        QVERIFY(QFile::link("real", outside + "/x-manager"));
+        // The remote naming the manager outside by another name is covered
+        // too, and dropped.
+        const bool alias = pipewireRemote == "alias";
+        if (alias)
+            QVERIFY(::link(QFile::encodeName(outside + "/pipewire-0-manager").constData(),
+                           QFile::encodeName(outside + "/alias").constData())
+                    == 0);
+        QList<QPair<QString, QString>> more = {{outside + "/x-manager", pipeWirePlace == "pw" ? covered : QString("open")}};
+        if (alias)
+            more << qMakePair(outside + "/alias", covered);
         // The links are gone with the directories they are in.
-        paths << runtime + "/wl" << root + "/run/pwl/pipewire-0";
+        more << qMakePair(runtime + "/wl", QString("missing"))
+             << qMakePair(root + "/run/pwl/pipewire-0", QString("missing"));
+        for (const auto &[path, reach] : std::as_const(more))
+            paths << path;
         VideoPlayer::setSystemDirsForTests(VideoPlayer::SystemDirs{root + "/run", root + "/tmp"});
         QString handOff;
         QString pipeWireRuntimeSeen;
+        bool remoteLeft = false;
         const QMap<QString, QString> report = runConfinedChild(
             [&](QProcess &child, VideoProxy &proxy) {
                 const bool isolated = VideoPlayer::isolate(child, proxy, nullptr,
                                                            [&handOff](const QString &reason) { handOff = reason; });
                 pipeWireRuntimeSeen = child.processEnvironment().value("PIPEWIRE_RUNTIME_DIR");
+                remoteLeft = child.processEnvironment().contains("PIPEWIRE_REMOTE");
                 return isolated;
             },
             [&](QProcessEnvironment &environment) {
@@ -30452,7 +30475,7 @@ while IFS= read -r line; do printf '%s\n' "${line%$'\r'}"; done <&3 > "$READSTR_
         QVERIFY2(report.value("proxy").startsWith("HTTP/1.1 403 "),
                  qPrintable(report.value("proxy") + report.value("error") + handOff));
         for (qsizetype i = 0; i < paths.size(); ++i) {
-            const QString expected = i < sockets.size() ? sockets[i].second : QString("missing");
+            const QString expected = i < sockets.size() ? sockets[i].second : more[i - sockets.size()].second;
             QVERIFY2(report.value(QString("path%1").arg(i)) == expected,
                      qPrintable(paths[i] + ": " + report.value(QString("path%1").arg(i))));
         }
@@ -30468,7 +30491,8 @@ while IFS= read -r line; do printf '%s\n' "${line%$'\r'}"; done <&3 > "$READSTR_
                  : waylandZeroAt == waylandZero ? QString("wayland-0")
                                                 : waylandZeroAt);
         QCOMPARE(report.value("waylandReach"), x11 ? QString() : QString("open"));
-        if (!pipewireRemote.isEmpty()) {
+        QCOMPARE(remoteLeft, !pipewireRemote.isEmpty() && !alias);
+        if (!pipewireRemote.isEmpty() && !alias) {
             // By its own path where PipeWire's runtime directory is not.
             const QString remoteAt = QFileInfo(pw + '/' + pipewireRemote).canonicalFilePath();
             QCOMPARE(report.value("pipewire"), remoteAt == pw + '/' + pipewireRemote ? pipewireRemote : remoteAt);

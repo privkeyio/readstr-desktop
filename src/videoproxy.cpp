@@ -1003,32 +1003,48 @@ QString planHiding(Hiding &hiding, const QProcessEnvironment &environment) {
     const QString pipeWireRuntimeName = environment.value(QStringLiteral("PIPEWIRE_RUNTIME_DIR"));
     const QString pipeWireRuntime = pipeWireRuntimeName.isEmpty() ? runtime : hidableDirectory(pipeWireRuntimeName);
     const auto pipeWirePath = [&](const QString &name) { return socketIn(pipeWireRuntime, name); };
+    // Covers the socket at `at`, by its own path, where it is outside the
+    // hidden directories. Returns why, when it does not fit.
+    const auto coverOutside = [&](const QString &at) -> QString {
+        if (at.isEmpty() || !hiddenRoot(at).isEmpty() || covered.contains(at))
+            return {};
+        if (hiding.coveredCount == Hiding::maxCovered)
+            return tooMany;
+        if (!copyPath(hiding.covered[hiding.coveredCount++].path, at))
+            return tooLong;
+        covered << at;
+        return {};
+    };
     // PipeWire's manager sockets, which can change the graph, in its runtime
     // directory and in the user's, are kept under no name, a hard link's
-    // included, and, outside the hidden directories, covered.
+    // included, and, outside the hidden directories, covered, as is where a
+    // symbolic link named as one leads.
     QStringList managerDirectories;
     for (const QString &directory : {pipeWireRuntime, runtime})
         if (!directory.isEmpty() && !managerDirectories.contains(directory))
             managerDirectories << directory;
+    QList<FileId> managerIds;
     for (const QString &directory : std::as_const(managerDirectories)) {
         const QStringList names = QDir(directory).entryList({QStringLiteral("*-manager")},
                                                             QDir::AllEntries | QDir::System | QDir::Hidden
                                                                 | QDir::NoDotAndDotDot);
         for (const QString &name : names) {
-            const QString manager = directory + QLatin1Char('/') + name;
-            const auto status = statusOf(manager);
+            QString manager = directory + QLatin1Char('/') + name;
+            auto status = statusOf(manager);
+            if (status && S_ISLNK(status->st_mode)) {
+                manager = QFileInfo(manager).canonicalFilePath();
+                status = manager.isEmpty() ? std::nullopt : statusOf(manager);
+            }
             if (!status || !S_ISSOCK(status->st_mode))
                 continue;
-            if (const FileId id{status->st_dev, status->st_ino}; !busIds.contains(id))
+            const FileId id{status->st_dev, status->st_ino};
+            if (!busIds.contains(id))
                 busIds << id;
+            if (!managerIds.contains(id))
+                managerIds << id;
             refused << manager;
-            if (!hiddenRoot(manager).isEmpty() || covered.contains(manager))
-                continue;
-            if (hiding.coveredCount == Hiding::maxCovered)
-                return tooMany;
-            if (!copyPath(hiding.covered[hiding.coveredCount++].path, manager))
-                return tooLong;
-            covered << manager;
+            if (const QString problem = coverOutside(manager); !problem.isEmpty())
+                return problem;
         }
     }
     // PulseAudio's socket, which lets mpv load modules, is kept for itself
@@ -1164,10 +1180,18 @@ QString planHiding(Hiding &hiding, const QProcessEnvironment &environment) {
     const QString remote = environment.value(QStringLiteral("PIPEWIRE_REMOTE"));
     if (!remote.isEmpty()) {
         const QString path = pipeWirePath(remote);
+        const QString at = path.isEmpty() ? QString() : QFileInfo(path).canonicalFilePath();
+        const auto status = at.isEmpty() ? std::nullopt : statusOf(at);
+        const bool socket = status && S_ISSOCK(status->st_mode);
         if (remote.endsWith(QLatin1String("-manager")) || !isKind(path, Hiding::Kind::Socket) || isPulse(path))
             hiding.dropPipeWireRemote = true;
         else
             pipeWire << path;
+        // A manager it names, under whatever name, is covered there too.
+        if (socket
+            && (remote.endsWith(QLatin1String("-manager")) || managerIds.contains(FileId{status->st_dev, status->st_ino})))
+            if (const QString problem = coverOutside(at); !problem.isEmpty())
+                return problem;
     }
     bool hasPipeWireZero = false;
     for (const QString &path : std::as_const(pipeWire))
@@ -1763,8 +1787,10 @@ Isolation isolation(int *error) {
             keep = false;
     } else if (!probe.planned) {
         // What there is to hide does not fit, so the mounts could hide none
-        // of it, much as where they are refused.
+        // of it, much as where they are refused; what there is may change,
+        // so it is asked again next time.
         level = Isolation::Network;
+        keep = false;
     }
     if (keep)
         known = int(level);

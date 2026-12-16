@@ -389,7 +389,9 @@ PulseAudio's (`pulse/native`) in yours where there is no PipeWire socket,
 and never as Wayland's or PipeWire's. PipeWire's manager sockets (`*-manager`
 in either directory), which can change the audio graph, come back under no
 name, and one outside the hidden directories is covered by `/dev/null` like
-the buses. With PipeWire's socket there, mpv is told `--ao=pipewire,`, since
+the buses, as are their other names there that readstr can find: the socket
+a symbolic link named `*-manager` leads to, and the one a
+`$PIPEWIRE_REMOTE` naming a manager leads to. With PipeWire's socket there, mpv is told `--ao=pipewire,`, since
 PulseAudio's socket stays hidden (the trailing comma lets an mpv without
 PipeWire output fall back to ALSA, which pipewire-alsa routes to the
 PipeWire socket kept). `/run/udev` comes back read-only, for
