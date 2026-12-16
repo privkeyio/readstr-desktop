@@ -364,24 +364,83 @@ the rest of 127.0.0.0/8 and the local network among them, is unreachable
 over TCP and UDP alike, and so are abstract Unix sockets, which belong to
 the network namespace. mpv keeps your uid and gid there, with no
 capabilities. Unix sockets in the file system are not part of the network
-namespace and connect as before: Wayland, PipeWire, the D-Bus buses, and
-the resolver daemons behind nss-resolve and nss-mdns, through which a host
-name in a manifest can still be looked up from this machine, though no
-connection to what it names gets out. Landlock alone left all of these
-open too. mpv is also confined with Landlock 4 or later (Linux 6.7)
-to TCP connections to the proxy's port. Where unprivileged user namespaces
-are not allowed (a sysctl, an AppArmor profile, or a container's seccomp
-filter), Landlock alone confines it, and only its TCP connections: they
-are kept to the proxy's port, on any address, since Landlock rules name
-ports only, so a listener on that port elsewhere on the local network stays
-reachable, though the port is random, and mpv can still send UDP anywhere.
-`readstr play` notes this on stderr. Without Landlock, or a readstr built
-against older kernel headers, `readstr play` refuses to run mpv and Play
-says why in the status bar. These options come after your `mpv.conf` and
-outrank it, but mpv applies auto profiles (`[protocol.*]`, `[extension.*]`,
-and conditional ones) per file over them, and an mpv script can change them
-while the video plays; the namespaces and Landlock hold as described
-whatever they change.
+namespace, so mpv also gets a mount namespace of its own, where empty tmpfs
+mounts hide all of `/run` (the system bus, systemd, the resolver daemons
+behind nss-resolve and nss-mdns, Docker's socket, which the docker group
+would otherwise hand mpv, and whatever else a system keeps there), your
+runtime directory (`$XDG_RUNTIME_DIR`, with the session bus, systemd's user
+manager, the keyring and the SSH and GnuPG agents) wherever it is, and
+`/tmp` (X11's sockets, and tmux's, screen's, the Emacs server's and older
+SSH agents'). The tmpfs over `/tmp` is mpv's own, up to a quarter of your
+memory, and goes with it; nothing there runs, nor do setuid programs or
+devices. A D-Bus socket that `$DBUS_SESSION_BUS_ADDRESS` or
+`$DBUS_SYSTEM_BUS_ADDRESS` names elsewhere, and an SSH agent's that
+`$SSH_AUTH_SOCK` names elsewhere, is covered by `/dev/null` if it exists
+when mpv's mounts are planned, just before it starts; a path with nothing
+there then cannot be covered, so a socket made there later, outside the
+hidden directories, is reachable by its path. mpv does not get those
+variables in its environment, nor a `$PIPEWIRE_REMOTE` that names no socket
+it may use. Only what video needs comes back: Wayland's socket
+(`$WAYLAND_DISPLAY`, or `wayland-0` where that and `$DISPLAY` are unset or
+empty, which mpv is then told) in the runtime directory, and PipeWire's (`pipewire-0` and
+`$PIPEWIRE_REMOTE`) in PipeWire's own runtime directory
+(`$PIPEWIRE_RUNTIME_DIR`, or yours where that is unset or empty), or
+PulseAudio's (`pulse/native`) in yours where there is no PipeWire socket,
+and never as Wayland's or PipeWire's. PipeWire's manager sockets (`*-manager`
+in either directory), which can change the audio graph, come back under no
+name, and one outside the hidden directories is covered by `/dev/null` like
+the buses, as are their other names there that readstr can find: the socket
+a symbolic link named `*-manager` leads to, and the one a
+`$PIPEWIRE_REMOTE` naming a manager leads to. With PipeWire's socket there, mpv is told `--ao=pipewire,`, since
+PulseAudio's socket stays hidden (the trailing comma lets an mpv without
+PipeWire output fall back to ALSA, which pipewire-alsa routes to the
+PipeWire socket kept). `/run/udev` comes back read-only, for
+finding the GPU, and on NixOS `/run/opengl-driver` and
+`/run/current-system`. X11's socket for your `$DISPLAY`, and the
+`$XAUTHORITY` file if it was hidden, come back only when there is no
+Wayland socket, where mpv needs X11 to show the video. Each is put back as
+the very file that was there when mpv started, never through a symbolic
+link but a `$WAYLAND_DISPLAY` that is one to a `wayland-` socket, whose own
+path mpv is then told, and none that is a D-Bus or PipeWire manager socket
+under another name. mpv is also
+confined with Landlock 4 or later (Linux 6.7) to TCP connections to the
+proxy's port, and a seccomp filter lets it make Unix, IP and netlink
+sockets alone, so `AF_VSOCK` sockets, which reach the host of a virtual
+machine whatever the namespaces and Landlock say, and other families
+(packet, Bluetooth...) fail as on a kernel without them; it also refuses
+io_uring and a new user namespace.
+
+This keeps mpv from the local network and from the services on the
+sockets it no longer sees, but not from everything: the sockets kept
+still do what they do. On a compositor that grants every client the
+protocols for input or screen capture, mpv gets them too through the
+Wayland (or X11) socket; PipeWire's lets it record and play audio; and
+your home directory stays as writable to mpv as to you, with your
+configuration, autostart entries and shell start-up files, which programs
+outside its confinement run. Code that took over mpv could still reach
+your keys, your nsec among them, by those routes.
+
+Where unprivileged user namespaces are allowed but their mounts are not (an
+LSM refusing them, or a kernel without the new mount API), or there is more
+to hide or keep than readstr can take, mpv keeps the
+network namespace without the hiding, so every Unix socket in the file
+system, the D-Bus buses among them, stays within its reach; `readstr play`
+notes this on stderr, and the window in its status bar. Where the
+namespaces are not allowed (a sysctl, an AppArmor profile, or a container's
+seccomp filter), Landlock alone confines it, and only its TCP connections:
+they are kept to the proxy's port, on any address, since Landlock rules
+name ports only, so a listener on that port elsewhere on the local network
+stays reachable, though the port is random, mpv can still send UDP
+anywhere, and every Unix socket in the file system connects as before,
+though the seccomp filter still holds. `readstr play` notes this too.
+Without Landlock, or a readstr built against older kernel headers,
+`readstr play` refuses to run mpv and Play says why in the status bar;
+where the seccomp filter cannot be installed, mpv does not start. These
+options come after your `mpv.conf` and outrank it, but mpv applies auto
+profiles (`[protocol.*]`, `[extension.*]`, and conditional ones) per file
+over them, and an mpv script can change them while the video plays; the
+namespaces, Landlock and the seccomp filter hold as described whatever
+they change.
 
 Readstr asks relay.damus.io, relay.primal.net, nos.lol, and relay.snort.social
 (plus an nprofile's own relay hints when you subscribe), only over `wss://`.

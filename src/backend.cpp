@@ -1306,15 +1306,26 @@ void Backend::playVideo() {
     // VideoProxy). It stays with mpv, so the video plays on after the window
     // closes. "--" ends the options, so no URL can pass for one.
     const QStringList arguments = {QStringLiteral("play"), QStringLiteral("--"), url.toString(QUrl::FullyEncoded)};
-    // Where mpv cannot have a network namespace, `readstr play` notes it on
-    // its unseen stderr, so the window says it too. A failure that may pass
-    // is left to the helper, which refuses to start on it.
+    // Where mpv cannot have a network namespace, or mounts of its own,
+    // `readstr play` notes it on its unseen stderr, so the window says it
+    // too. On a failure that may pass, which the helper would refuse to
+    // start on out of sight, nothing is launched, and the window says why.
     int probeError = 0;
-    const bool landlockAlone = !VideoPlayer::canIsolate(&probeError) && !probeError;
+    const VideoPlayer::Isolation level = VideoPlayer::isolation(&probeError);
+    if (probeError) {
+        setStatus(tr("Cannot play the video: could not tell how far mpv can be confined: %1")
+                      .arg(qt_error_string(probeError)),
+                  true);
+        return;
+    }
     switch (m_launch(QCoreApplication::applicationFilePath(), arguments)) {
     case Launch::Started:
-        setStatus(landlockAlone ? tr("Playing %1 in mpv. This system cannot give mpv a network of its own (it needs unprivileged user namespaces), so Landlock alone keeps its TCP connections to the proxy's port, at any address").arg(m_article.title)
-                                : tr("Playing %1 in mpv").arg(m_article.title));
+        if (level == VideoPlayer::Isolation::None)
+            setStatus(tr("Playing %1 in mpv. This system cannot give mpv a network of its own (it needs unprivileged user namespaces), so Landlock alone keeps its TCP connections to the proxy's port, at any address, and the D-Bus buses and the other Unix sockets in the file system stay within its reach").arg(m_article.title));
+        else if (level == VideoPlayer::Isolation::Network)
+            setStatus(tr("Playing %1 in mpv. This system cannot give mpv mounts of its own, so the D-Bus buses and the other Unix sockets in the file system stay within its reach").arg(m_article.title));
+        else
+            setStatus(tr("Playing %1 in mpv").arg(m_article.title));
         break;
     case Launch::Missing:
         setStatus(tr("Cannot play the video: mpv is not installed"), true);
