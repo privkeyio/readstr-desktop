@@ -807,9 +807,13 @@ struct Hiding {
     bool dropPipeWireRemote = false;
     // Where mpv is to find the Wayland and PipeWire sockets kept, when the
     // names in its environment lead there through a symbolic link hidden
-    // with the rest; empty where they lead there still.
+    // with the rest, or are one; empty where they lead there still. Wayland's
+    // is set too where mpv would have no $WAYLAND_DISPLAY.
     QString wayland;
     QString pipeWireRemote;
+    // Where mpv is to find PipeWire's runtime directory, when the name it
+    // would look there by is a symbolic link hidden with the rest, or none.
+    QString pipeWireRuntime;
 };
 
 // /run, holding little but the mount points and directories of what is put
@@ -958,6 +962,9 @@ QString planHiding(Hiding &hiding, const QProcessEnvironment &environment) {
     }
     QList<FileId> busIds;
     QStringList covered;
+    // Where those sockets are, and PipeWire's manager's, so that no
+    // symbolic link to one is followed to keep it.
+    QStringList refused;
     for (const QString &bus : std::as_const(buses)) {
         const auto status = statusOf(bus, true);
         if (!bus.startsWith(QLatin1Char('/')) || !status || !S_ISSOCK(status->st_mode))
@@ -966,6 +973,7 @@ QString planHiding(Hiding &hiding, const QProcessEnvironment &environment) {
         if (!busIds.contains(id))
             busIds << id;
         const QString at = QFileInfo(bus).canonicalFilePath();
+        refused << at;
         if (at.isEmpty() || !hiddenRoot(at).isEmpty() || covered.contains(at))
             continue;
         if (hiding.coveredCount == Hiding::maxCovered)
@@ -976,21 +984,65 @@ QString planHiding(Hiding &hiding, const QProcessEnvironment &environment) {
     }
 
     // Where the program looks for the socket `name`, relative to the
-    // runtime directory, as libwayland and libpipewire do, unless absolute;
-    // nothing for a name with an empty, "." or ".." part, which could lead
-    // out of it.
-    const auto socketPath = [&runtime](const QString &name) {
+    // runtime directory `directory`, as libwayland and libpipewire do,
+    // unless absolute; nothing for a name with an empty, "." or ".." part,
+    // which could lead out of it.
+    const auto socketIn = [](const QString &directory, const QString &name) {
         if (name.startsWith(QLatin1Char('/')))
             return QDir::cleanPath(name);
-        if (runtime.isEmpty())
+        if (directory.isEmpty())
             return QString();
         for (const QString &part : name.split(QLatin1Char('/')))
             if (part.isEmpty() || part == QLatin1String(".") || part == QLatin1String(".."))
                 return QString();
-        return runtime + QLatin1Char('/') + name;
+        return directory + QLatin1Char('/') + name;
+    };
+    const auto socketPath = [&](const QString &name) { return socketIn(runtime, name); };
+    const QString xdgRuntimeName = environment.value(QStringLiteral("XDG_RUNTIME_DIR"));
+    // libpipewire looks in $PIPEWIRE_RUNTIME_DIR, unless unset or empty.
+    const QString pipeWireRuntimeName = environment.value(QStringLiteral("PIPEWIRE_RUNTIME_DIR"));
+    const QString pipeWireRuntime = pipeWireRuntimeName.isEmpty() ? runtime : hidableDirectory(pipeWireRuntimeName);
+    const auto pipeWirePath = [&](const QString &name) { return socketIn(pipeWireRuntime, name); };
+    // PipeWire's manager sockets, which can change the graph, in its runtime
+    // directory and in the user's, are kept under no name, a hard link's
+    // included, and, outside the hidden directories, covered.
+    QStringList managerDirectories;
+    for (const QString &directory : {pipeWireRuntime, runtime})
+        if (!directory.isEmpty() && !managerDirectories.contains(directory))
+            managerDirectories << directory;
+    for (const QString &directory : std::as_const(managerDirectories)) {
+        const QStringList names = QDir(directory).entryList({QStringLiteral("*-manager")},
+                                                            QDir::AllEntries | QDir::System | QDir::Hidden
+                                                                | QDir::NoDotAndDotDot);
+        for (const QString &name : names) {
+            const QString manager = directory + QLatin1Char('/') + name;
+            const auto status = statusOf(manager);
+            if (!status || !S_ISSOCK(status->st_mode))
+                continue;
+            if (const FileId id{status->st_dev, status->st_ino}; !busIds.contains(id))
+                busIds << id;
+            refused << manager;
+            if (!hiddenRoot(manager).isEmpty() || covered.contains(manager))
+                continue;
+            if (hiding.coveredCount == Hiding::maxCovered)
+                return tooMany;
+            if (!copyPath(hiding.covered[hiding.coveredCount++].path, manager))
+                return tooLong;
+            covered << manager;
+        }
+    }
+    // PulseAudio's socket, which lets mpv load modules, is kept for itself
+    // alone, never as Wayland's or PipeWire's.
+    std::optional<FileId> pulseId;
+    const QString pulse = runtime.isEmpty() ? QString() : runtime + QStringLiteral("/pulse/native");
+    if (const auto status = pulse.isEmpty() ? std::nullopt : statusOf(pulse, true); status && S_ISSOCK(status->st_mode))
+        pulseId = FileId{status->st_dev, status->st_ino};
+    const auto isPulse = [&pulseId](const QString &path) {
+        const auto status = path.isEmpty() ? std::nullopt : statusOf(path);
+        return pulseId && status && FileId{status->st_dev, status->st_ino} == *pulseId;
     };
     // Whether `status`, of a file itself, is of the kind asked, and, for a
-    // socket, none of the D-Bus buses.
+    // socket, none of the D-Bus buses nor PipeWire's managers.
     const auto hasKind = [&busIds](const std::optional<struct stat> &status, Hiding::Kind kind) {
         if (!status)
             return false;
@@ -1010,6 +1062,12 @@ QString planHiding(Hiding &hiding, const QProcessEnvironment &environment) {
         return !path.isEmpty() && hasKind(statusOf(path), kind);
     };
     QStringList kept;
+    // The system directories kept last (see below), where they are put back.
+    const char *const systemNames[] = {"/udev", "/opengl-driver", "/current-system"};
+    QStringList systemAt;
+    if (!runRoot.isEmpty())
+        for (const char *name : systemNames)
+            systemAt << runRoot + QLatin1String(name);
     // Puts `path`, if it is of `kind` and in a hidden directory, back where
     // it is, through no symbolic link but its own; one outside them stays
     // where it is. Returns why, when it does not fit.
@@ -1024,6 +1082,11 @@ QString planHiding(Hiding &hiding, const QProcessEnvironment &environment) {
         const QString at = parent + QLatin1Char('/') + info.fileName();
         const QString root = hiddenRoot(at);
         if (parent.isEmpty() || root.isEmpty() || kept.contains(at))
+            return {};
+        // A socket in a system directory kept comes back with it.
+        if (kind == Hiding::Kind::Socket
+            && std::any_of(systemAt.cbegin(), systemAt.cend(),
+                           [&at](const QString &entry) { return at.startsWith(entry + QLatin1Char('/')); }))
             return {};
         if (hiding.keptCount == Hiding::maxKept)
             return tooMany;
@@ -1059,45 +1122,74 @@ QString planHiding(Hiding &hiding, const QProcessEnvironment &environment) {
     };
 
     // The path the socket kept for `name`, at `path`, is put back at, when
-    // mpv would look for it elsewhere, as through a symbolic link in the
-    // runtime directory, which is hidden with the rest.
-    const auto movedTo = [&](const QString &name, const QString &path) {
+    // mpv would look for it elsewhere than in `runtimeName`, as through a
+    // symbolic link in the runtime directory, which is hidden with the rest.
+    const auto movedTo = [&](const QString &name, const QString &path, const QString &runtimeName) {
         if (path.isEmpty())
             return QString();
         const QFileInfo info(path);
         const QString at = QFileInfo(info.path()).canonicalFilePath() + QLatin1Char('/') + info.fileName();
-        const QString runtimeName = environment.value(QStringLiteral("XDG_RUNTIME_DIR"));
         const QString looked =
             QDir::cleanPath(name.startsWith(QLatin1Char('/')) ? name : runtimeName + QLatin1Char('/') + name);
         return kept.contains(at) && at != looked ? at : QString();
     };
 
-    const QString waylandName = environment.value(QStringLiteral("WAYLAND_DISPLAY"));
-    const QString wayland = socketPath(waylandName);
-    const bool hasWayland = isKind(wayland, Hiding::Kind::Socket);
-    keepSocket(wayland);
-    hiding.wayland = movedTo(waylandName, wayland);
-    // Never PipeWire's manager socket, which can change the graph.
-    QStringList pipeWire = {socketPath(QStringLiteral("pipewire-0"))};
+    // libwayland's default where $WAYLAND_DISPLAY is unset or empty, which
+    // mpv is then told, since it looks for Wayland only where it is set; but
+    // not where $DISPLAY names an X11 display, which mpv would use then, and
+    // a wayland-0 left there may be another session's, or a dead one's.
+    QString waylandName = environment.value(QStringLiteral("WAYLAND_DISPLAY"));
+    const bool waylandDefault = waylandName.isEmpty() && environment.value(QStringLiteral("DISPLAY")).isEmpty();
+    if (waylandDefault)
+        waylandName = QStringLiteral("wayland-0");
+    QString wayland = socketPath(waylandName);
+    // A name that is itself a symbolic link leads mpv to where it points,
+    // by that path, which must be a Wayland socket, and none refused.
+    const bool linked = isKind(wayland, Hiding::Kind::Link);
+    if (linked) {
+        wayland = QFileInfo(wayland).canonicalFilePath();
+        const QString file = QFileInfo(wayland).fileName();
+        if (refused.contains(wayland) || !file.startsWith(QLatin1String("wayland-"))
+            || file.endsWith(QLatin1String(".lock")) || file.endsWith(QLatin1String("-manager")))
+            wayland.clear();
+    }
+    const bool hasWayland = isKind(wayland, Hiding::Kind::Socket) && !isPulse(wayland);
+    if (hasWayland)
+        keepSocket(wayland);
+    hiding.wayland = linked && hasWayland ? wayland : movedTo(waylandName, wayland, xdgRuntimeName);
+    if (waylandDefault && hasWayland && hiding.wayland.isEmpty())
+        hiding.wayland = waylandName;
+    const QString pipeWireZero = pipeWirePath(QStringLiteral("pipewire-0"));
+    QStringList pipeWire = {pipeWireZero};
     const QString remote = environment.value(QStringLiteral("PIPEWIRE_REMOTE"));
     if (!remote.isEmpty()) {
-        if (remote.endsWith(QLatin1String("-manager")) || !isKind(socketPath(remote), Hiding::Kind::Socket))
+        const QString path = pipeWirePath(remote);
+        if (remote.endsWith(QLatin1String("-manager")) || !isKind(path, Hiding::Kind::Socket) || isPulse(path))
             hiding.dropPipeWireRemote = true;
         else
-            pipeWire << socketPath(remote);
+            pipeWire << path;
     }
+    bool hasPipeWireZero = false;
     for (const QString &path : std::as_const(pipeWire))
-        if (isKind(path, Hiding::Kind::Socket)) {
+        if (isKind(path, Hiding::Kind::Socket) && !isPulse(path)) {
             hiding.pipeWire = true;
+            hasPipeWireZero = hasPipeWireZero || path == pipeWireZero;
             keepSocket(path);
         }
+    const QString pipeWireLooked = pipeWireRuntimeName.isEmpty() ? xdgRuntimeName : pipeWireRuntimeName;
     if (!remote.isEmpty() && !hiding.dropPipeWireRemote)
-        hiding.pipeWireRemote = movedTo(remote, socketPath(remote));
+        hiding.pipeWireRemote = movedTo(remote, pipeWirePath(remote), pipeWireLooked);
+    // libpipewire looks for pipewire-0 by the name of its directory, which
+    // may be a symbolic link hidden with the rest, or, with neither
+    // variable set, nowhere.
+    if (!pipeWireRuntime.isEmpty() && QDir::cleanPath(pipeWireLooked) != pipeWireRuntime
+        && (pipeWireRuntimeName.isEmpty() ? hasPipeWireZero : hiding.pipeWire))
+        hiding.pipeWireRuntime = pipeWireRuntime;
     // pipewire-pulse's, or PulseAudio's, for mpv's ao=pulse, only where
     // there is no PipeWire to talk to directly, since it would let mpv load
     // PulseAudio modules.
-    if (!hiding.pipeWire && !runtime.isEmpty())
-        keepSocket(runtime + QStringLiteral("/pulse/native"));
+    if (!hiding.pipeWire)
+        keepSocket(pulse);
     // With no Wayland socket but a $DISPLAY, mpv shows video through X11
     // alone, so its socket stays, with the cookie it proves itself with.
     // The abstract socket X11 also listens on belongs to the network
@@ -1111,7 +1203,7 @@ QString planHiding(Hiding &hiding, const QProcessEnvironment &environment) {
     // udev's database, which libdrm and VA-API look GPUs up in, and NixOS's
     // graphics drivers and system profile, where the libraries and mpv
     // itself are found.
-    for (const char *name : {"/udev", "/opengl-driver", "/current-system"})
+    for (const char *name : systemNames)
         keepSystem(dirs.run + QLatin1String(name));
     return problem;
 }
@@ -1721,16 +1813,29 @@ bool isolate(QProcess &process, VideoProxy &proxy, QString *error,
         // through pipewire-alsa, reaching the PipeWire socket kept.
         if (setup->hiding.pipeWire)
             process.setArguments(QStringList{QStringLiteral("--ao=pipewire,")} + process.arguments());
-        if (setup->hiding.dropPipeWireRemote)
+        bool changed = false;
+        if (setup->hiding.dropPipeWireRemote) {
             environment.remove(QStringLiteral("PIPEWIRE_REMOTE"));
+            changed = true;
+        }
+        // libwayland and libpipewire take an empty name for one, not for
+        // none, as the plan does.
+        for (const QString &name : {QStringLiteral("WAYLAND_DISPLAY"), QStringLiteral("PIPEWIRE_RUNTIME_DIR")})
+            if (environment.contains(name) && environment.value(name).isEmpty()) {
+                environment.remove(name);
+                changed = true;
+            }
         // A name that led to a kept socket through a hidden symbolic link
         // leads to it by its own path.
-        if (!setup->hiding.wayland.isEmpty())
-            environment.insert(QStringLiteral("WAYLAND_DISPLAY"), setup->hiding.wayland);
-        if (!setup->hiding.pipeWireRemote.isEmpty())
-            environment.insert(QStringLiteral("PIPEWIRE_REMOTE"), setup->hiding.pipeWireRemote);
-        if (setup->hiding.dropPipeWireRemote || !setup->hiding.wayland.isEmpty()
-            || !setup->hiding.pipeWireRemote.isEmpty())
+        for (const auto &[name, value] : {std::pair{QStringLiteral("WAYLAND_DISPLAY"), setup->hiding.wayland},
+                                          std::pair{QStringLiteral("PIPEWIRE_REMOTE"), setup->hiding.pipeWireRemote},
+                                          std::pair{QStringLiteral("PIPEWIRE_RUNTIME_DIR"),
+                                                    setup->hiding.pipeWireRuntime}})
+            if (!value.isEmpty()) {
+                environment.insert(name, value);
+                changed = true;
+            }
+        if (changed)
             process.setProcessEnvironment(environment);
     }
     const int sender = channel->ends[1];

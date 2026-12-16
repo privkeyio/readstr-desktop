@@ -375,14 +375,21 @@ SSH agents'). The tmpfs over `/tmp` is mpv's own, up to a quarter of your
 memory, and goes with it; nothing there runs, nor do setuid programs or
 devices. A D-Bus socket that `$DBUS_SESSION_BUS_ADDRESS` or
 `$DBUS_SYSTEM_BUS_ADDRESS` names elsewhere, and an SSH agent's that
-`$SSH_AUTH_SOCK` names elsewhere, is covered by `/dev/null` when it exists
-as mpv starts; one made later outside the hidden directories is reachable
-by its path. mpv does not get those variables in its environment, nor a
-`$PIPEWIRE_REMOTE` that names no socket it may use. Only what video needs
-comes back: Wayland's socket (`$WAYLAND_DISPLAY`) and PipeWire's
-(`pipewire-0` and `$PIPEWIRE_REMOTE`, never the `-manager` one) in the
-runtime directory, or PulseAudio's (`pulse/native`) where there is no
-PipeWire socket; with PipeWire's there, mpv is told `--ao=pipewire,`, since
+`$SSH_AUTH_SOCK` names elsewhere, is covered by `/dev/null` if it exists
+when mpv's mounts are planned, just before it starts; a path with nothing
+there then cannot be covered, so a socket made there later, outside the
+hidden directories, is reachable by its path. mpv does not get those
+variables in its environment, nor a `$PIPEWIRE_REMOTE` that names no socket
+it may use. Only what video needs comes back: Wayland's socket
+(`$WAYLAND_DISPLAY`, or `wayland-0` where that and `$DISPLAY` are unset or
+empty, which mpv is then told) in the runtime directory, and PipeWire's (`pipewire-0` and
+`$PIPEWIRE_REMOTE`) in PipeWire's own runtime directory
+(`$PIPEWIRE_RUNTIME_DIR`, or yours where that is unset or empty), or
+PulseAudio's (`pulse/native`) in yours where there is no PipeWire socket,
+and never as Wayland's or PipeWire's. PipeWire's manager sockets (`*-manager`
+in either directory), which can change the audio graph, come back under no
+name, and one outside the hidden directories is covered by `/dev/null` like
+the buses. With PipeWire's socket there, mpv is told `--ao=pipewire,`, since
 PulseAudio's socket stays hidden (the trailing comma lets an mpv without
 PipeWire output fall back to ALSA, which pipewire-alsa routes to the
 PipeWire socket kept). `/run/udev` comes back read-only, for
@@ -391,7 +398,9 @@ finding the GPU, and on NixOS `/run/opengl-driver` and
 `$XAUTHORITY` file if it was hidden, come back only when there is no
 Wayland socket, where mpv needs X11 to show the video. Each is put back as
 the very file that was there when mpv started, never through a symbolic
-link, and none that is a D-Bus socket under another name. mpv is also
+link but a `$WAYLAND_DISPLAY` that is one to a `wayland-` socket, whose own
+path mpv is then told, and none that is a D-Bus or PipeWire manager socket
+under another name. mpv is also
 confined with Landlock 4 or later (Linux 6.7) to TCP connections to the
 proxy's port, and a seccomp filter lets it make Unix, IP and netlink
 sockets alone, so `AF_VSOCK` sockets, which reach the host of a virtual
