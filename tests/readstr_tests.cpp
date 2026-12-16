@@ -29141,6 +29141,7 @@ private slots:
         const auto restore = qScopeGuard([] {
             VideoPlayer::setConfinementForTests(std::nullopt);
             VideoPlayer::setIsolationForTests(std::nullopt);
+            VideoPlayer::setIsolationFaultForTests(VideoPlayer::IsolationFault::None);
         });
         VideoPlayer::setConfinementForTests(true);
         VideoPlayer::setIsolationForTests(VideoPlayer::Isolation::Full);
@@ -29184,6 +29185,16 @@ private slots:
                      ". This system cannot give mpv mounts of its own, so the D-Bus buses and the other Unix "
                      "sockets in the file system stay within its reach"),
                  qPrintable(backend.status()));
+        // Where it cannot tell, for a failure that may pass, nothing is
+        // launched, and the window says why.
+        VideoPlayer::setIsolationForTests(std::nullopt);
+        VideoPlayer::setIsolationFaultForTests(VideoPlayer::IsolationFault::Transient);
+        backend.playVideo();
+        QCOMPARE(launched.size(), 3);
+        QVERIFY(backend.statusError());
+        QCOMPARE(backend.status(),
+                 "Cannot play the video: could not tell how far mpv can be confined: " + qt_error_string(ENOMEM));
+        VideoPlayer::setIsolationFaultForTests(VideoPlayer::IsolationFault::None);
         VideoPlayer::setIsolationForTests(VideoPlayer::Isolation::Full);
 
         answer = Backend::Launch::Missing;
@@ -29740,7 +29751,7 @@ while IFS= read -r line; do printf '%s\n' "${line%$'\r'}"; done <&3 > "$READSTR_
             // Where PulseAudio's socket is hidden, mpv is told to use
             // PipeWire's, which is kept.
             if (level == VideoPlayer::Isolation::Full)
-                QCOMPARE(arguments.value(0), QString("--ao=pipewire"));
+                QCOMPARE(arguments.value(0), QString("--ao=pipewire,"));
             if (level == VideoPlayer::Isolation::Full)
                 arguments.removeFirst();
             QCOMPARE(arguments.size(), 8);
@@ -30015,6 +30026,7 @@ while IFS= read -r line; do printf '%s\n' "${line%$'\r'}"; done <&3 > "$READSTR_
         QTest::addColumn<bool>("pipeWire");
         QTest::newRow("wayland") << "wayland-1" << "pipewire-1" << "run" << true;
         QTest::newRow("wayland by path") << "/wayland-1" << "/pipewire-1" << "run" << true;
+        QTest::newRow("wayland below the runtime directory") << "seat/wayland-1" << "pipewire-1" << "run" << true;
         // PipeWire's usual socket, named twice, is put back once.
         QTest::newRow("x11 without wayland") << QString() << "pipewire-0" << "run" << true;
         QTest::newRow("pulseaudio without pipewire") << "wayland-1" << QString() << "run" << false;
@@ -30058,11 +30070,14 @@ while IFS= read -r line; do printf '%s\n' "${line%$'\r'}"; done <&3 > "$READSTR_
             QVERIFY(QDir(root).mkpath(path));
         QVERIFY(QFile::link(root + "/gl", root + "/run/opengl-driver"));
         const bool wayland = !waylandDisplay.isEmpty();
+        const QString waylandSocket =
+            runtime + '/' + (wayland ? waylandDisplay.mid(waylandDisplay.startsWith('/') ? 1 : 0) : "wayland-1");
+        QVERIFY(QDir(root).mkpath(QFileInfo(waylandSocket).path()));
         // What each is to be from inside: "open", "missing", or "present"
         // for a file there that is no socket (or a socket covered by one).
         QList<QPair<QString, QString>> sockets = {
             {runtime + "/bus", "missing"},
-            {runtime + "/wayland-1", wayland ? "open" : "missing"},
+            {waylandSocket, wayland ? "open" : "missing"},
             {runtime + "/pulse/native", pipeWire ? "missing" : "open"},
             {runtime + "/agent", "missing"},
             {"run/dbus/system_bus_socket", "missing"},
@@ -30111,11 +30126,20 @@ while IFS= read -r line; do printf '%s\n' "${line%$'\r'}"; done <&3 > "$READSTR_
         VideoPlayer::setSystemDirsForTests(VideoPlayer::SystemDirs{root + "/run", root + "/tmp"});
         QVERIFY(QDir::setCurrent(root + '/' + runtime));
 
+        // The bus outside the hidden directories is made again after the
+        // plan, as a restarted daemon would, and is covered all the same.
+        QLocalServer *const outsideBus = listeners[sockets.indexOf(qMakePair(QString("h/bus"), QString("present")))].get();
+        bool remade = false;
         QString handOff;
         const QMap<QString, QString> report = runConfinedChild(
-            [&handOff](QProcess &child, VideoProxy &proxy) {
-                return VideoPlayer::isolate(child, proxy, nullptr,
-                                            [&handOff](const QString &reason) { handOff = reason; });
+            [&](QProcess &child, VideoProxy &proxy) {
+                const bool isolated = VideoPlayer::isolate(child, proxy, nullptr,
+                                                           [&handOff](const QString &reason) { handOff = reason; });
+                const QString path = outsideBus->fullServerName();
+                const QFileInfo before(path);
+                outsideBus->close();
+                remade = !QFileInfo::exists(path) && outsideBus->listen(path);
+                return isolated && before.exists();
             },
             [&](QProcessEnvironment &environment) {
                 const auto inRuntime = [&](const QString &name) {
@@ -30140,6 +30164,7 @@ while IFS= read -r line; do printf '%s\n' "${line%$'\r'}"; done <&3 > "$READSTR_
         QVERIFY2(report.value("proxy").startsWith("HTTP/1.1 403 "),
                  qPrintable(report.value("proxy") + report.value("error") + handOff));
         QCOMPARE(report.value("exit"), QString("normal"));
+        QVERIFY(remade);
         for (qsizetype i = 0; i < paths.size(); ++i) {
             QString reach = report.value(QString("path%1").arg(i));
             // Whichever refusal it meets, Landlock's or the permissions'.
@@ -30162,6 +30187,8 @@ while IFS= read -r line; do printf '%s\n' "${line%$'\r'}"; done <&3 > "$READSTR_
         QTest::addColumn<QString>("pipewireRemote");
         QTest::newRow("bus") << "bus" << QString();
         QTest::newRow("up and back") << "../%1/bus" << QString();
+        QTest::newRow("down and up") << "x/../bus" << QString();
+        QTest::newRow("here") << "./bus" << QString();
         QTest::newRow("bus by path") << "/../%1/./bus" << QString();
         QTest::newRow("symbolic link") << "wl" << QString();
         QTest::newRow("hard link") << "hl" << QString();
@@ -30257,6 +30284,93 @@ while IFS= read -r line; do printf '%s\n' "${line%$'\r'}"; done <&3 > "$READSTR_
         QVERIFY(!report.contains("proxy"));
         VideoPlayer::setIsolationFaultForTests(VideoPlayer::IsolationFault::None);
         QCOMPARE(VideoPlayer::isolation(), level);
+    }
+
+    void isolationFallsBackToTheNetworkWhereThereIsTooMuchToHide()
+    {
+        if (VideoPlayer::landlockAbi() < 4)
+            QSKIP("this kernel has no Landlock 4 to run mpv confined with");
+        const EnvironmentGuard guard({"DBUS_SESSION_BUS_ADDRESS"});
+        const auto restore = qScopeGuard([] {
+            VideoPlayer::setIsolationForTests(std::nullopt);
+            VideoPlayer::setSystemDirsForTests(std::nullopt);
+        });
+        VideoPlayer::setIsolationForTests(std::nullopt);
+        int probeError = 0;
+        const VideoPlayer::Isolation level = VideoPlayer::isolation(&probeError);
+        QCOMPARE(probeError, 0);
+        if (level == VideoPlayer::Isolation::None)
+            QSKIP("this system does not allow unprivileged user and network namespaces");
+        // A session bus address naming more sockets outside the hidden
+        // directories than /dev/null can cover, in readstr's own
+        // environment, which isolation() plans for.
+        QTemporaryDir dir;
+        const QString root = dir.path();
+        QVERIFY(QDir(root).mkpath("run") && QDir(root).mkpath("tmp") && QDir(root).mkpath("h"));
+        std::vector<std::unique_ptr<QLocalServer>> buses;
+        QStringList address;
+        for (int i = 0; i < 9; ++i) {
+            buses.push_back(std::make_unique<QLocalServer>());
+            QVERIFY(buses.back()->listen(root + QString("/h/b%1").arg(i)));
+            address << "unix:path=" + buses.back()->fullServerName();
+        }
+        qputenv("DBUS_SESSION_BUS_ADDRESS", address.join(';').toUtf8());
+        VideoPlayer::setSystemDirsForTests(VideoPlayer::SystemDirs{root + "/run", root + "/tmp"});
+        // The mounts could hide none of it, as where they are refused, so the
+        // network namespace is what there is, with no error.
+        QCOMPARE(VideoPlayer::isolation(&probeError), VideoPlayer::Isolation::Network);
+        QCOMPARE(probeError, 0);
+        // isolate() asked for the whole still says why it cannot have it.
+        QProcess child;
+        VideoProxy proxy;
+        QVERIFY(proxy.listen());
+        QString error;
+        QVERIFY(!VideoPlayer::isolate(child, proxy, &error));
+        QCOMPARE(error, QString("there are more directories or files to hide from it or keep than it can take"));
+        VideoPlayer::setSystemDirsForTests(std::nullopt);
+        qunsetenv("DBUS_SESSION_BUS_ADDRESS");
+        QCOMPARE(VideoPlayer::isolation(), level);
+    }
+
+    void isolationFailsWhereACoveredSocketBecameSomethingElse()
+    {
+        if (VideoPlayer::landlockAbi() < 4)
+            QSKIP("this kernel has no Landlock 4 to run mpv confined with");
+        const auto restore = qScopeGuard([] {
+            VideoPlayer::setIsolationForTests(std::nullopt);
+            VideoPlayer::setSystemDirsForTests(std::nullopt);
+        });
+        VideoPlayer::setIsolationForTests(std::nullopt);
+        int probeError = 0;
+        const VideoPlayer::Isolation level = VideoPlayer::isolation(&probeError);
+        QCOMPARE(probeError, 0);
+        if (level != VideoPlayer::Isolation::Full)
+            QSKIP("this system does not allow unprivileged user, network and mount namespaces and their mounts");
+        QTemporaryDir dir;
+        const QString root = dir.path();
+        QVERIFY(QDir(root).mkpath("run") && QDir(root).mkpath("tmp") && QDir(root).mkpath("h"));
+        QLocalServer agent;
+        QVERIFY(agent.listen(root + "/h/agent"));
+        VideoPlayer::setSystemDirsForTests(VideoPlayer::SystemDirs{root + "/run", root + "/tmp"});
+        // The SSH agent's socket, outside the hidden directories, is a
+        // symbolic link by the time the child covers it, which /dev/null
+        // would not cover but follow, so the start fails.
+        bool replaced = false;
+        const QMap<QString, QString> report = runConfinedChild(
+            [&](QProcess &child, VideoProxy &proxy) {
+                const bool isolated = VideoPlayer::isolate(child, proxy);
+                agent.close();
+                replaced = QFile::link(root + "/elsewhere", root + "/h/agent");
+                return isolated;
+            },
+            [&](QProcessEnvironment &environment) {
+                environment.insert("SSH_AUTH_SOCK", root + "/h/agent");
+            });
+        QVERIFY(replaced);
+        QVERIFY2(report.value("error").contains("could not hide the Unix sockets mpv is not to reach"),
+                 qPrintable(report.value("error")));
+        QVERIFY2(report.value("error").contains(qt_error_string(ENOTSOCK)), qPrintable(report.value("error")));
+        QVERIFY(!report.contains("proxy"));
     }
 
     void isolationFailingInTheChildFailsTheStart()

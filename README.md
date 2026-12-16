@@ -375,14 +375,17 @@ SSH agents'). The tmpfs over `/tmp` is mpv's own, up to a quarter of your
 memory, and goes with it; nothing there runs, nor do setuid programs or
 devices. A D-Bus socket that `$DBUS_SESSION_BUS_ADDRESS` or
 `$DBUS_SYSTEM_BUS_ADDRESS` names elsewhere, and an SSH agent's that
-`$SSH_AUTH_SOCK` names elsewhere, is covered by `/dev/null`, and mpv does
-not get those variables in its environment, nor a `$PIPEWIRE_REMOTE` that
-names no socket it may use. Only what video needs
+`$SSH_AUTH_SOCK` names elsewhere, is covered by `/dev/null` when it exists
+as mpv starts; one made later outside the hidden directories is reachable
+by its path. mpv does not get those variables in its environment, nor a
+`$PIPEWIRE_REMOTE` that names no socket it may use. Only what video needs
 comes back: Wayland's socket (`$WAYLAND_DISPLAY`) and PipeWire's
 (`pipewire-0` and `$PIPEWIRE_REMOTE`, never the `-manager` one) in the
 runtime directory, or PulseAudio's (`pulse/native`) where there is no
-PipeWire socket; with PipeWire's there, mpv is told `--ao=pipewire`, since
-PulseAudio's socket stays hidden. `/run/udev` comes back read-only, for
+PipeWire socket; with PipeWire's there, mpv is told `--ao=pipewire,`, since
+PulseAudio's socket stays hidden (the trailing comma lets an mpv without
+PipeWire output fall back to ALSA, which pipewire-alsa routes to the
+PipeWire socket kept). `/run/udev` comes back read-only, for
 finding the GPU, and on NixOS `/run/opengl-driver` and
 `/run/current-system`. X11's socket for your `$DISPLAY`, and the
 `$XAUTHORITY` file if it was hidden, come back only when there is no
@@ -407,7 +410,8 @@ outside its confinement run. Code that took over mpv could still reach
 your keys, your nsec among them, by those routes.
 
 Where unprivileged user namespaces are allowed but their mounts are not (an
-LSM refusing them, or a kernel without the new mount API), mpv keeps the
+LSM refusing them, or a kernel without the new mount API), or there is more
+to hide or keep than readstr can take, mpv keeps the
 network namespace without the hiding, so every Unix socket in the file
 system, the D-Bus buses among them, stays within its reach; `readstr play`
 notes this on stderr, and the window in its status bar. Where the

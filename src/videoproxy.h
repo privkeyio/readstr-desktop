@@ -162,9 +162,11 @@ enum class Isolation { None, Network, Full };
 // that tries the whole setup for what a process with readstr's own
 // environment would hide, since a sysctl, an AppArmor profile or a
 // container's seccomp filter can each forbid the namespaces, and an LSM, or
-// a kernel without open_tree() and move_mount(), the mounts. An answer is
-// kept for later calls, except a full namespace limit, which may free up
-// and so is asked again. A failure that may pass (no memory, no
+// a kernel without open_tree() and move_mount(), the mounts. Where there is
+// more to hide or keep than isolate() can take, the mounts are not tried,
+// and the answer is Network, as where they are refused. An answer is kept
+// for later calls, except a full namespace or mount limit, which may free
+// up and so is asked again. A failure that may pass (no memory, no
 // descriptors), or one of the mounts that is no refusal, is not, and
 // leaves its errno in `error` (0 otherwise), with None, so the caller can
 // refuse to start rather than settle for less.
@@ -175,10 +177,11 @@ void setIsolationForTests(std::optional<Isolation> level);
 // What isolate() is to get wrong on purpose, so its failures run on any
 // system with Landlock: the namespaces refused in the child, as a system
 // that forbids them refuses them, the mounts refused there (isolation()
-// too then answers Network, where the namespaces are allowed), or, without
-// entering the namespaces, no listener handed over, or a TCP socket that is
-// not listening.
-enum class IsolationFault { None, Namespaces, Mounts, NoListener, NotAListener };
+// too then answers Network, where the namespaces are allowed), the
+// namespaces failing for want of memory, as may pass (isolation() then
+// answers with the error), or, without entering the namespaces, no listener
+// handed over, or a TCP socket that is not listening.
+enum class IsolationFault { None, Namespaces, Mounts, Transient, NoListener, NotAListener };
 void setIsolationFaultForTests(IsolationFault fault);
 #endif
 // The roots isolate() and isolation() take for /run and /tmp, which tests
@@ -208,11 +211,16 @@ void setSystemDirsForTests(std::optional<SystemDirs> dirs);
 // socket among them); $XDG_RUNTIME_DIR, where it is not in /run or /tmp;
 // and /tmp, with X11's, tmux's, screen's and other programs' sockets. A
 // D-Bus socket $DBUS_SESSION_BUS_ADDRESS or $DBUS_SYSTEM_BUS_ADDRESS names
-// elsewhere is covered by /dev/null. Only what video needs comes back:
-// in the runtime directory Wayland's socket ($WAYLAND_DISPLAY) and
+// elsewhere, or an SSH agent's $SSH_AUTH_SOCK does, is covered by
+// /dev/null, whichever socket is there as the process starts; one made
+// later is not, and anything there that is no socket fails the start. Only
+// what video needs comes back: in the runtime directory, or below it,
+// Wayland's socket ($WAYLAND_DISPLAY) and
 // PipeWire's (pipewire-0 and $PIPEWIRE_REMOTE), or PulseAudio's
 // (pulse/native) where there is no PipeWire socket, mpv being told
-// otherwise to use PipeWire with --ao=pipewire, put before the arguments
+// otherwise to use PipeWire with --ao=pipewire, (whose trailing comma lets
+// it fall back to its other outputs, ALSA's among them, where it has no
+// PipeWire one), put before the arguments
 // `process` has (so they are to be set first); /run/udev,
 // read-only, for finding the GPU, and NixOS's /run/opengl-driver and
 // /run/current-system; and X11's socket for $DISPLAY, with $XAUTHORITY if

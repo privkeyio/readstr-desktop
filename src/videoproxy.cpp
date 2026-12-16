@@ -786,11 +786,9 @@ struct Hiding {
         // What a Link points to.
         char target[PATH_MAX] = {};
     };
-    // A D-Bus or SSH agent socket outside the hidden directories.
+    // Where a D-Bus or SSH agent socket outside the hidden directories is.
     struct Covered {
         char path[PATH_MAX] = {};
-        dev_t device = 0;
-        ino_t inode = 0;
     };
     // Directories, each to be covered by an empty tmpfs.
     Hidden hidden[maxHidden];
@@ -967,29 +965,28 @@ QString planHiding(Hiding &hiding, const QProcessEnvironment &environment) {
             continue;
         if (hiding.coveredCount == Hiding::maxCovered)
             return tooMany;
-        Hiding::Covered &entry = hiding.covered[hiding.coveredCount++];
-        if (!copyPath(entry.path, at))
+        if (!copyPath(hiding.covered[hiding.coveredCount++].path, at))
             return tooLong;
-        entry.device = id.device;
-        entry.inode = id.inode;
         covered << at;
     }
 
     // Where the program looks for the socket `name`, relative to the
-    // runtime directory, unless absolute; nothing for a name that would
-    // lead out of it.
+    // runtime directory, as libwayland and libpipewire do, unless absolute;
+    // nothing for a name with an empty, "." or ".." part, which could lead
+    // out of it.
     const auto socketPath = [&runtime](const QString &name) {
         if (name.startsWith(QLatin1Char('/')))
             return QDir::cleanPath(name);
-        if (runtime.isEmpty() || name.isEmpty() || name.contains(QLatin1Char('/')) || name == QLatin1String(".")
-            || name == QLatin1String(".."))
+        if (runtime.isEmpty())
             return QString();
+        for (const QString &part : name.split(QLatin1Char('/')))
+            if (part.isEmpty() || part == QLatin1String(".") || part == QLatin1String(".."))
+                return QString();
         return runtime + QLatin1Char('/') + name;
     };
-    // Whether `path` is, itself, of the kind asked, and, for a socket, none
-    // of the D-Bus buses.
-    const auto isKind = [&busIds](const QString &path, Hiding::Kind kind) {
-        const auto status = path.isEmpty() ? std::nullopt : statusOf(path);
+    // Whether `status`, of a file itself, is of the kind asked, and, for a
+    // socket, none of the D-Bus buses.
+    const auto hasKind = [&busIds](const std::optional<struct stat> &status, Hiding::Kind kind) {
         if (!status)
             return false;
         switch (kind) {
@@ -1004,12 +1001,18 @@ QString planHiding(Hiding &hiding, const QProcessEnvironment &environment) {
         }
         return false;
     };
+    const auto isKind = [&hasKind](const QString &path, Hiding::Kind kind) {
+        return !path.isEmpty() && hasKind(statusOf(path), kind);
+    };
     QStringList kept;
     // Puts `path`, if it is of `kind` and in a hidden directory, back where
     // it is, through no symbolic link but its own; one outside them stays
     // where it is. Returns why, when it does not fit.
     const auto keep = [&](const QString &path, Hiding::Kind kind) -> QString {
-        if (!isKind(path, kind))
+        // Looked at once, so that what is kept is what was checked, and
+        // what is gone since is skipped.
+        const auto status = path.isEmpty() ? std::nullopt : statusOf(path);
+        if (!hasKind(status, kind))
             return {};
         const QFileInfo info(path);
         const QString parent = QFileInfo(info.path()).canonicalFilePath();
@@ -1030,7 +1033,6 @@ QString planHiding(Hiding &hiding, const QProcessEnvironment &environment) {
             std::memcpy(entry.target, link, size_t(length));
             entry.target[length] = '\0';
         } else {
-            const auto status = statusOf(path);
             entry.device = status->st_dev;
             entry.inode = status->st_ino;
         }
@@ -1132,18 +1134,21 @@ bool writeFile(const char *path, const char *data, int length) {
     return false;
 }
 
-// Moves this process into new user, network and mount namespaces, brings
-// up the loopback interface there, the only one, and listens on 127.0.0.1
-// at the proxy's port, leaving the listener in `listener`. Returns 0, or the
-// errno of what failed.
+// Moves this process into new user and network namespaces, brings up the
+// loopback interface there, the only one, and listens on 127.0.0.1 at the
+// proxy's port, leaving the listener in `listener`. Returns 0, or the errno
+// of what failed.
 int enterOwnNetwork(const OwnNetwork &setup, int *listener) {
 #ifdef READSTR_TESTS
     if (setup.fault == IsolationFault::Namespaces)
         return EPERM;
+    if (setup.fault == IsolationFault::Transient)
+        return ENOMEM;
 #endif
     // The user namespace gives this process the right to set up the network
-    // and mount ones (see hideUnixSockets()), and no right outside them.
-    if (unshare(CLONE_NEWUSER | CLONE_NEWNET | CLONE_NEWNS) != 0)
+    // one, and a mount one (see hideUnixSockets()), and no right outside
+    // them.
+    if (unshare(CLONE_NEWUSER | CLONE_NEWNET) != 0)
         return errno;
     // The process keeps its own uid and gid in there, so the files it makes,
     // and the sockets it talks to (Wayland's, PipeWire's), see who they
@@ -1254,15 +1259,18 @@ int putBack(int tree, const Hiding::Kept &kept) {
     return syscall(SYS_move_mount, tree, "", AT_FDCWD, path, MOVE_MOUNT_F_EMPTY_PATH) == 0 ? 0 : errno;
 }
 
-// Covers the D-Bus socket `covered` with `empty`, a detached copy of
-// /dev/null, which is no socket to connect to, if it is still the one
-// planned. Returns 0, or the errno of what failed.
+// Covers the socket at `covered` with `empty`, a detached copy of
+// /dev/null, which is no socket to connect to: whichever socket is there
+// now, a bus daemon restarted since the plan among them. Nothing there is
+// skipped; anything else there (a symbolic link, a directory, a file) fails
+// with ENOTSOCK rather than leave the path to whatever it leads to. Returns
+// 0, or the errno of what failed.
 int cover(int empty, const Hiding::Covered &covered) {
     struct stat status{};
-    if (::stat(covered.path, &status) != 0)
+    if (::lstat(covered.path, &status) != 0)
         return errno == ENOENT ? 0 : errno;
-    if (status.st_dev != covered.device || status.st_ino != covered.inode)
-        return 0;
+    if (!S_ISSOCK(status.st_mode))
+        return ENOTSOCK;
     return syscall(SYS_move_mount, empty, "", AT_FDCWD, covered.path, MOVE_MOUNT_F_EMPTY_PATH) == 0 ? 0 : errno;
 }
 
@@ -1281,18 +1289,23 @@ int reenterWorkingDirectory() {
 }
 #endif
 
-// Hides, in the mount namespace enterOwnNetwork() made, the Unix sockets in
-// the file system this process is not to reach, under an empty tmpfs over
-// each directory in `hiding`, of no use for devices, setuid programs or
-// anything to run, mounts back what it keeps, taken before the tmpfs
-// covered it, and covers the D-Bus sockets elsewhere. None of it reaches the
-// namespace readstr is in, as the mounts here propagate nowhere. Nothing
-// hidden can be uncovered once the capabilities are gone: unmounting needs
-// them, a user namespace made later locks these mounts together (and the
-// seccomp filter refuses one), and Landlock keeps the process from
-// readstr's root through /proc/<pid>/root. What is gone since the plan was
-// made is skipped. Returns 0, or the errno of what failed: ENOSYS where this
-// build has no open_tree(), move_mount() and mount_setattr().
+// Moves this process, in the user namespace enterOwnNetwork() made, into a
+// mount namespace of its own, and hides there the Unix sockets in the file
+// system it is not to reach, under an empty tmpfs over each directory in
+// `hiding`, of no use for devices, setuid programs or anything to run,
+// mounts back what it keeps, taken before the tmpfs covered it, and covers
+// the D-Bus sockets elsewhere. None of it reaches the namespace readstr is
+// in, as the mounts here propagate nowhere. Nothing hidden can be uncovered
+// once the capabilities are gone: unmounting needs them, a user namespace
+// made later locks these mounts together (and the seccomp filter refuses
+// one), and readstr's root, through /proc/<pid>/root, is out of reach by
+// Landlock's ptrace restriction, which holds in every Landlock domain
+// whatever accesses its ruleset handles: a confined process may not
+// ptrace-access one outside its domain, and so may not open its
+// /proc/<pid>/root, /proc/<pid>/cwd or descriptors either (which
+// isolatedMpvSeesOnlyTheSocketsVideoNeeds checks). What is gone since the
+// plan was made is skipped. Returns 0, or the errno of what failed: ENOSYS
+// where this build has no open_tree(), move_mount() and mount_setattr().
 int hideUnixSockets(const OwnNetwork &setup) {
 #ifdef READSTR_TESTS
     if (setup.fault == IsolationFault::Mounts)
@@ -1300,7 +1313,9 @@ int hideUnixSockets(const OwnNetwork &setup) {
 #endif
 #ifdef READSTR_MOUNT_API
     const Hiding &hiding = setup.hiding;
-    if (mount(nullptr, "/", nullptr, MS_REC | MS_PRIVATE, nullptr) != 0)
+    // Apart from the network namespace, so that a system refusing this one
+    // alone keeps that.
+    if (unshare(CLONE_NEWNS) != 0 || mount(nullptr, "/", nullptr, MS_REC | MS_PRIVATE, nullptr) != 0)
         return errno;
     int kept[Hiding::maxKept];
     int empty[Hiding::maxCovered];
@@ -1416,10 +1431,12 @@ int receiveListener(int channel, QString *error) {
 #endif
 
 // What came of each step probeOwnNetwork() tried: the namespaces, with the
-// capabilities dropped, and the mounts. An errno, or 0.
+// capabilities dropped, and the mounts. An errno, or 0. And whether what
+// there is to hide fit the plan, without which the mounts are not tried.
 struct Probe {
     int namespaces = 0;
     int mounts = 0;
+    bool planned = true;
 };
 
 // Tries enterOwnNetwork(), hideUnixSockets(), for what a process with
@@ -1429,9 +1446,9 @@ struct Probe {
 Probe probeOwnNetwork() {
     const auto setup = ownNetwork(0);
     Probe probe;
-    // What does not fit is not the system's doing, and isolate() says what
-    // it is; the mounts are then left untried.
-    setup->hide = planHiding(setup->hiding, QProcessEnvironment::systemEnvironment()).isEmpty();
+    // What does not fit, the mounts are left untried for, and isolate()
+    // could not hide either.
+    setup->hide = probe.planned = planHiding(setup->hiding, QProcessEnvironment::systemEnvironment()).isEmpty();
     int report[2];
     if (pipe2(report, O_CLOEXEC) != 0) {
         probe.namespaces = errno;
@@ -1496,7 +1513,7 @@ Probe probeOwnNetwork() {
 // refusing them, as it will again, rather than failing for want of memory,
 // descriptors or processes, which may pass. EPERM and EACCES are a sysctl,
 // an AppArmor profile, a seccomp filter, or a chroot; EINVAL and ENOSYS a
-// kernel without user, network or mount namespaces; ENOSPC (EUSERS before
+// kernel without user or network namespaces; ENOSPC (EUSERS before
 // Linux 4.9) a limit of namespaces, which a sysctl at 0 uses to forbid
 // them, or nesting too deep; ENOENT and EROFS a /proc missing or
 // read-only, where the ids cannot be mapped.
@@ -1517,13 +1534,15 @@ bool refusesNamespaces(int error) {
 }
 
 // Whether `error`, from probeOwnNetwork()'s mounts, is the system refusing
-// them, as it will again: EPERM and EACCES an LSM, EINVAL a root that is
-// not a mount point or a kernel that will not copy or change a mount,
-// ENOSYS and EOPNOTSUPP a kernel, or a build, without open_tree(),
-// move_mount() or mount_setattr(). A path to hide that is missing is
-// skipped, not failed. Any other failure (ENOSPC for a limit of mounts,
-// ENOTDIR, ELOOP, ENAMETOOLONG...) refuses to start rather than give up the
-// hiding.
+// them: EPERM and EACCES a sysctl, an LSM or a seccomp filter, EINVAL a
+// kernel without mount namespaces, a root that is not a mount point or a
+// kernel that will not copy or change a mount, ENOSYS and EOPNOTSUPP a
+// kernel, or a build, without open_tree(), move_mount() or mount_setattr(),
+// as they will again; ENOSPC (EUSERS before Linux 4.9) a limit of mount
+// namespaces, which a sysctl at 0 uses to forbid them, or of mounts, as it
+// may for now. A path to hide that is missing is skipped, not failed. Any
+// other failure (ENOTDIR, ELOOP, ENAMETOOLONG...) refuses to start rather
+// than give up the hiding.
 bool refusesMounts(int error) {
     switch (error) {
     case EPERM:
@@ -1531,6 +1550,8 @@ bool refusesMounts(int error) {
     case EINVAL:
     case ENOSYS:
     case EOPNOTSUPP:
+    case ENOSPC:
+    case EUSERS:
         return true;
     default:
         return false;
@@ -1621,6 +1642,13 @@ Isolation isolation(int *error) {
         if (!refusesMounts(probe.mounts))
             return failed(probe.mounts);
         level = Isolation::Network;
+        // A limit, as for the namespaces, is asked again next time.
+        if (probe.mounts == ENOSPC || probe.mounts == EUSERS)
+            keep = false;
+    } else if (!probe.planned) {
+        // What there is to hide does not fit, so the mounts could hide none
+        // of it, much as where they are refused.
+        level = Isolation::Network;
     }
     if (keep)
         known = int(level);
@@ -1664,9 +1692,11 @@ bool isolate(QProcess &process, VideoProxy &proxy, QString *error,
             return false;
         }
         // The command line outranks mpv.conf, so mpv does not go looking for
-        // the PulseAudio socket left hidden.
+        // the PulseAudio socket left hidden. The trailing comma lets an mpv
+        // built without PipeWire's output fall back to its others, ALSA's,
+        // through pipewire-alsa, reaching the PipeWire socket kept.
         if (setup->hiding.pipeWire)
-            process.setArguments(QStringList{QStringLiteral("--ao=pipewire")} + process.arguments());
+            process.setArguments(QStringList{QStringLiteral("--ao=pipewire,")} + process.arguments());
         if (setup->hiding.dropPipeWireRemote) {
             environment.remove(QStringLiteral("PIPEWIRE_REMOTE"));
             process.setProcessEnvironment(environment);
