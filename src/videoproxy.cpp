@@ -701,6 +701,8 @@ struct FileRules {
     struct Rule {
         int offset = 0;
         quint64 access = 0;
+        // Whether nothing at the path fails the start rather than be skipped.
+        bool required = false;
     };
     // What the ruleset handles, so denies where no rule allows it, and the
     // scopes it shuts the process in.
@@ -729,14 +731,17 @@ struct RulesetAttributes {
 // file may be allowed of it where `path` is no directory. `path` has no
 // symbolic link in it, as planned, so one put there since (to the home
 // directory, say) fails with ELOOP rather than be followed. Nothing at
-// `path` is skipped. Returns 0, or the errno of what failed.
-int allowBeneath(int ruleset, const char *path, quint64 access) {
+// `path` is skipped, unless it is `required`. Returns 0, or the errno of
+// what failed.
+int allowBeneath(int ruleset, const char *path, quint64 access, bool required) {
     OpenHow how;
     how.flags = O_PATH | O_CLOEXEC;
     how.resolve = RESOLVE_NO_SYMLINKS | RESOLVE_NO_MAGICLINKS;
     const int fd = int(syscall(SYS_openat2, AT_FDCWD, path, &how, sizeof how));
-    if (fd < 0)
-        return errno == ENOENT ? 0 : errno;
+    if (fd < 0) {
+        const int error = errno;
+        return error == ENOENT && !required ? 0 : error;
+    }
     struct stat status{};
     int error = 0;
     if (fstat(fd, &status) != 0) {
@@ -777,7 +782,8 @@ int restrictTcpTo(quint16 port, const FileRules &files, int *failed) {
     if (syscall(SYS_landlock_add_rule, fd, LANDLOCK_RULE_NET_PORT, &rule, 0) != 0)
         error = errno;
     for (int i = 0; !error && i < files.count; ++i)
-        if ((error = allowBeneath(fd, files.text + files.rules[i].offset, files.rules[i].access & files.handled)))
+        if ((error = allowBeneath(fd, files.text + files.rules[i].offset, files.rules[i].access & files.handled,
+                                  files.rules[i].required)))
             *failed = i;
     // Landlock needs no_new_privs, which also keeps a setuid program mpv
     // might run from shedding the confinement.
@@ -899,14 +905,18 @@ void confineChild(QProcess *child, quint16 port, const FileRules &files) {
 // may not format or allocate them.
 struct Hiding {
     static constexpr int maxHidden = 8;
-    static constexpr int maxKept = 12;
+    // Of which the last ownKept are for mpv's own cache and state
+    // directories (see planFiles()), so that they always fit.
+    static constexpr int maxKept = 14;
+    static constexpr int ownKept = 2;
     static constexpr int maxCovered = 8;
     struct Hidden {
         char path[PATH_MAX] = {};
         // The tmpfs's mount options, one of the constants below.
         const char *options = nullptr;
     };
-    enum class Kind { Socket, File, Directory, Link };
+    // A Writable is a directory put back as it is, not read-only.
+    enum class Kind { Socket, File, Directory, Link, Writable };
     struct Kept {
         char path[PATH_MAX] = {};
         // The length of the hidden directory it is in, which the path
@@ -1212,6 +1222,8 @@ QString planHiding(Hiding &hiding, const QProcessEnvironment &environment) {
             return S_ISDIR(status->st_mode);
         case Hiding::Kind::Link:
             return S_ISLNK(status->st_mode);
+        case Hiding::Kind::Writable:
+            break;
         }
         return false;
     };
@@ -1245,7 +1257,7 @@ QString planHiding(Hiding &hiding, const QProcessEnvironment &environment) {
             && std::any_of(systemAt.cbegin(), systemAt.cend(),
                            [&at](const QString &entry) { return at.startsWith(entry + QLatin1Char('/')); }))
             return {};
-        if (hiding.keptCount == Hiding::maxKept)
+        if (hiding.keptCount == Hiding::maxKept - Hiding::ownKept)
             return tooMany;
         Hiding::Kept &entry = hiding.kept[hiding.keptCount];
         if (!copyPath(entry.path, at))
@@ -1381,7 +1393,7 @@ bool within(const QString &path, const QString &directory) {
 
 // Makes the directory `path`, and those above it, where missing, each for
 // its owner alone, as mkdir -p would. One that cannot be made stays
-// missing, which ownDirectory() then refuses.
+// missing, which planFiles() and ownDirectory() then refuse.
 void makePath(const QString &path) {
     const QByteArray bytes = QFile::encodeName(path);
     for (qsizetype slash = bytes.indexOf('/', 1);; slash = bytes.indexOf('/', slash + 1)) {
@@ -1454,11 +1466,14 @@ QString ownDirectory(const QString &base, const char *below) {
 // directory only what mpv and its libraries read may be read, its
 // configuration, fonts, icons and the like; in /dev only the devices video
 // needs may be read and written; and only those, /dev/shm, mpv's own cache
-// and state directories, and with `privateTmp` the /tmp that is mpv's own
+// and state directories, and with `hiding` the /tmp that is mpv's own
 // tmpfs, may be written. mpv's own directories, in `own`, are made last,
-// once the rest fits. Returns why, when there is no home directory to keep
-// out, mpv's own directories cannot be had, or it does not fit.
-QString planFiles(FileRules &files, OwnDirectories &own, const QProcessEnvironment &environment, bool privateTmp) {
+// once the rest fits, and, with `hiding`, put back where its mounts hide
+// them. readstr's own directories are made first, so that they are kept
+// out from the start. Returns why, when there is no home directory to keep
+// out, readstr's or mpv's own directories cannot be had, or it does not fit.
+QString planFiles(FileRules &files, OwnDirectories &own, const QProcessEnvironment &environment, Hiding *hiding) {
+    const bool privateTmp = hiding != nullptr;
     const int abi = landlockAbi();
     constexpr quint64 read = LANDLOCK_ACCESS_FS_READ_FILE | LANDLOCK_ACCESS_FS_READ_DIR;
     constexpr quint64 run = read | LANDLOCK_ACCESS_FS_EXECUTE;
@@ -1499,16 +1514,22 @@ QString planFiles(FileRules &files, OwnDirectories &own, const QProcessEnvironme
     if (home.isEmpty() && account.isEmpty())
         return QStringLiteral("there is no home directory to keep it out of ($HOME and the account's home are "
                               "missing, the root, or no directory)");
+    // readstr's own, which hold its library and settings, wherever
+    // $READSTR_HOME or XDG puts them, made where missing, since their parent
+    // would be allowed otherwise, and what readstr puts there later with it.
+    QStringList trees = {home, account};
+    for (const QString &directory : {Paths::dataDirectory(), Paths::configDirectory(), Paths::cacheDirectory()}) {
+        if (!directory.isEmpty())
+            makePath(directory);
+        const QString at = directory.isEmpty() ? QString() : hidableDirectory(directory);
+        if (at.isEmpty())
+            return QStringLiteral("could not make readstr's own directory %1 to keep it out of")
+                .arg(directory.isEmpty() ? QStringLiteral("(no usable location)") : directory);
+        trees << at;
+    }
     const SystemDirs dirs = systemDirs();
-    // The home directories; readstr's own, which hold its library and
-    // settings, wherever $READSTR_HOME or XDG puts them; and the runtime
-    // directory, but where mpv has its own /tmp and /run, which hide it
-    // already, and it may be in /tmp.
-    QStringList trees = {home,
-                         account,
-                         hidableDirectory(Paths::dataDirectory()),
-                         hidableDirectory(Paths::configDirectory()),
-                         hidableDirectory(Paths::cacheDirectory())};
+    // And the runtime directory, but where mpv has its own /tmp and /run,
+    // which hide it already, and it may be in /tmp.
     const QString hiddenTmp = hidableDirectory(dirs.tmp);
     const QString hiddenRun = hidableDirectory(dirs.run);
     const auto hides = [](const QString &mount, const QString &path) {
@@ -1602,11 +1623,20 @@ QString planFiles(FileRules &files, OwnDirectories &own, const QProcessEnvironme
         cookie = in(homeBase, ".Xauthority");
     if (const auto status = statusOf(cookie, true); !status || !S_ISREG(status->st_mode))
         cookie.clear();
+    // Each where it leads; but one that leads elsewhere in what is kept out
+    // only to an entry of its own name, as stow links ~/.config/mpv to
+    // ~/dotfiles/mpv, and not to ~/.ssh, say.
     for (const QString &path :
          {in(config, "mpv"), in(config, "fontconfig"), in(config, "pipewire"), in(config, "pulse"), in(config, "alsa"),
           in(config, "drirc"), in(data, "fonts"), in(data, "icons"), in(homeBase, ".fonts"), in(homeBase, ".icons"),
-          in(homeBase, ".drirc"), in(homeBase, ".asoundrc"), in(homeBase, ".XCompose"), cookie})
-        allowAt(path, read);
+          in(homeBase, ".drirc"), in(homeBase, ".asoundrc"), in(homeBase, ".XCompose"), cookie}) {
+        const QString lexical = path.startsWith(QLatin1Char('/')) ? QDir::cleanPath(path) : QString();
+        const QString at = lexical.isEmpty() ? QString() : QFileInfo(lexical).canonicalFilePath();
+        if (at.isEmpty() || holdsKeptOut(at))
+            continue;
+        if (at == lexical || !inKeptOut(at) || QFileInfo(at).fileName() == QFileInfo(lexical).fileName())
+            allow(at, read);
+    }
 
     // The GPU (NVIDIA's devices too), sound, the terminal and the devices
     // anything may use, none of them to run.
@@ -1626,14 +1656,15 @@ QString planFiles(FileRules &files, OwnDirectories &own, const QProcessEnvironme
     if (const QString fd = QFileInfo(QStringLiteral("/dev/fd")).canonicalFilePath();
         !fd.isEmpty() && !within(fd, QStringLiteral("/proc")))
         allowAt(fd, read);
-    if (privateTmp)
-        allowAt(hiddenTmp, write);
+    // Whatever is kept out in it is under mpv's own tmpfs there.
+    if (privateTmp && !hiddenTmp.isEmpty())
+        allow(hiddenTmp, write);
 
     static const QString tooMany =
         QStringLiteral("there are more directories or files to let it reach than it can take");
     static const QString tooLong = QStringLiteral("a directory or file to let it reach has too long a path");
     int used = 0;
-    const auto add = [&](const QString &path, quint64 access) -> QString {
+    const auto add = [&](const QString &path, quint64 access, bool required = false) -> QString {
         const QByteArray bytes = QFile::encodeName(path);
         if (bytes.size() >= PATH_MAX)
             return tooLong;
@@ -1641,7 +1672,7 @@ QString planFiles(FileRules &files, OwnDirectories &own, const QProcessEnvironme
             return tooMany;
         std::memcpy(files.text + used, bytes.constData(), size_t(bytes.size()));
         files.text[used + bytes.size()] = '\0';
-        files.rules[files.count++] = {used, access};
+        files.rules[files.count++] = {used, access, required};
         used += int(bytes.size()) + 1;
         return {};
     };
@@ -1657,9 +1688,30 @@ QString planFiles(FileRules &files, OwnDirectories &own, const QProcessEnvironme
     if (own.cache.isEmpty() || own.state.isEmpty() || holdsKeptOut(own.cache) || holdsKeptOut(own.state))
         return QStringLiteral("could not make its own cache and state directories in readstr's, each a directory "
                               "of this user's with no symbolic link in its way");
-    for (const QString &directory : {own.cache, own.state})
-        if (const QString problem = add(directory, write); !problem.isEmpty())
+    // Required, since mpv is told to write there; and, where the mounts
+    // hide one, put back there as it is, in a place Hiding keeps for it.
+    for (const QString &directory : {own.cache, own.state}) {
+        if (const QString problem = add(directory, write, true); !problem.isEmpty())
             return problem;
+        if (!hiding)
+            continue;
+        const QByteArray bytes = QFile::encodeName(directory);
+        for (int i = 0; i < hiding->hiddenCount; ++i) {
+            const QByteArray root(hiding->hidden[i].path);
+            if (!bytes.startsWith(root + '/'))
+                continue;
+            const auto status = statusOf(directory);
+            if (hiding->keptCount == Hiding::maxKept || !status
+                || !copyPath(hiding->kept[hiding->keptCount].path, directory))
+                return QStringLiteral("could not keep its own cache and state directories within its reach");
+            Hiding::Kept &entry = hiding->kept[hiding->keptCount++];
+            entry.kind = Hiding::Kind::Writable;
+            entry.rootLength = int(root.size());
+            entry.device = status->st_dev;
+            entry.inode = status->st_ino;
+            break;
+        }
+    }
     return {};
 }
 #endif
@@ -1770,12 +1822,14 @@ struct MountAttributes {
 };
 
 // A detached copy of what `kept` names, in `tree`, or -1 there when it is
-// gone or is not the file planned, which then stays hidden; a directory
-// read-only. Returns 0, or the errno of what failed.
+// gone or is not the file planned, which then stays hidden; a file or a
+// directory read-only unless Writable, and with no devices or setuid
+// programs. Returns 0, or the errno of what failed.
 int takeKept(const Hiding::Kept &kept, int *tree) {
     *tree = -1;
+    const bool directory = kept.kind == Hiding::Kind::Directory || kept.kind == Hiding::Kind::Writable;
     unsigned flags = OPEN_TREE_CLONE | OPEN_TREE_CLOEXEC | AT_SYMLINK_NOFOLLOW;
-    if (kept.kind == Hiding::Kind::Directory)
+    if (directory)
         flags |= AT_RECURSIVE;
     const int fd = int(syscall(SYS_open_tree, AT_FDCWD, kept.path, flags));
     if (fd < 0)
@@ -1790,9 +1844,11 @@ int takeKept(const Hiding::Kept &kept, int *tree) {
         close(fd);
         return 0;
     }
-    if (kept.kind == Hiding::Kind::Directory) {
+    if (kept.kind != Hiding::Kind::Socket) {
         MountAttributes attributes;
-        attributes.set = MOUNT_ATTR_RDONLY | MOUNT_ATTR_NOSUID | MOUNT_ATTR_NODEV;
+        attributes.set = MOUNT_ATTR_NOSUID | MOUNT_ATTR_NODEV;
+        if (kept.kind != Hiding::Kind::Writable)
+            attributes.set |= MOUNT_ATTR_RDONLY;
         if (syscall(SYS_mount_setattr, fd, "", AT_EMPTY_PATH | AT_RECURSIVE, &attributes, sizeof attributes) != 0) {
             const int error = errno;
             close(fd);
@@ -1819,7 +1875,7 @@ int putBack(int tree, const Hiding::Kept &kept) {
     }
     if (kept.kind == Hiding::Kind::Link)
         return symlink(kept.target, path) == 0 ? 0 : errno;
-    if (kept.kind == Hiding::Kind::Directory) {
+    if (kept.kind == Hiding::Kind::Directory || kept.kind == Hiding::Kind::Writable) {
         if (mkdir(path, 0755) != 0)
             return errno;
     } else {
@@ -2188,7 +2244,7 @@ bool confineTcpTo(QProcess &process, quint16 port, QString *error) {
     QProcessEnvironment environment = environmentOf(process);
     const auto files = std::make_shared<FileRules>();
     OwnDirectories own;
-    if (const QString problem = planFiles(*files, own, environment, false); !problem.isEmpty()) {
+    if (const QString problem = planFiles(*files, own, environment, nullptr); !problem.isEmpty()) {
         if (error)
             *error = problem;
         return false;
@@ -2294,7 +2350,8 @@ bool isolate(QProcess &process, VideoProxy &proxy, QString *error,
     // that a refusal changes nothing; mpv's own directories are made last.
     const auto files = std::make_shared<FileRules>();
     OwnDirectories own;
-    if (const QString problem = planFiles(*files, own, environment, setup->hide); !problem.isEmpty()) {
+    if (const QString problem = planFiles(*files, own, environment, setup->hide ? &setup->hiding : nullptr);
+        !problem.isEmpty()) {
         if (error)
             *error = problem;
         return false;

@@ -424,7 +424,11 @@ directory it can read only its own configuration and what its libraries
 look for: `mpv`, `fontconfig`, `pipewire`, `pulse`, `alsa` and `drirc` in
 `$XDG_CONFIG_HOME`, `fonts` and `icons` in `$XDG_DATA_HOME` (and
 `~/.fonts`, `~/.icons`), `~/.drirc`, `~/.asoundrc` and `~/.XCompose`. It
-can read your `$XAUTHORITY` file too, wherever it is. Your SSH keys,
+can read your `$XAUTHORITY` file too, wherever it is. Where one of these
+is a symbolic link to somewhere else in your home directory (or in
+readstr's or the runtime directory), it is followed only to an entry of
+the same name, as stow links `~/.config/mpv` to `~/dotfiles/mpv`: a
+`~/.config/mpv` linked to `~/.ssh` is not followed. Your SSH keys,
 keyrings and everything else there are out of its reach. In `/dev` it can
 read and write only the GPU (`/dev/dri`, and NVIDIA's `/dev/nvidia*`),
 sound (`/dev/snd`), your terminal (`/dev/tty`), `/dev/null`, `/dev/zero`,
