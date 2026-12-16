@@ -371,9 +371,9 @@ would otherwise hand mpv, and whatever else a system keeps there), your
 runtime directory (`$XDG_RUNTIME_DIR`, with the session bus, systemd's user
 manager, the keyring and the SSH and GnuPG agents) wherever it is, and
 `/tmp` (X11's sockets, and tmux's, screen's, the Emacs server's and older
-SSH agents'). The tmpfs over `/tmp` is mpv's own, up to a quarter of your
-memory, and goes with it; nothing there runs, nor do setuid programs or
-devices. A D-Bus socket that `$DBUS_SESSION_BUS_ADDRESS` or
+SSH agents'), and `/dev/shm`. The tmpfs over `/tmp`, and the one over
+`/dev/shm`, are mpv's own, each up to a quarter of your memory, and go
+with it; nothing there runs, nor do setuid programs or devices. A D-Bus socket that `$DBUS_SESSION_BUS_ADDRESS` or
 `$DBUS_SYSTEM_BUS_ADDRESS` names elsewhere, and an SSH agent's that
 `$SSH_AUTH_SOCK` names elsewhere, is covered by `/dev/null` if it exists
 when mpv's mounts are planned, just before it starts; a path with nothing
@@ -408,27 +408,78 @@ proxy's port, and a seccomp filter lets it make Unix, IP and netlink
 sockets alone, so `AF_VSOCK` sockets, which reach the host of a virtual
 machine whatever the namespaces and Landlock say, and other families
 (packet, Bluetooth...) fail as on a kernel without them; it also refuses
-io_uring and a new user namespace.
+io_uring, a new user namespace, and the `TIOCSTI` and `TIOCLINUX` ioctls,
+which would type into your terminal.
 
-This keeps mpv from the local network and from the services on the
-sockets it no longer sees, but not from everything: the sockets kept
-still do what they do. On a compositor that grants every client the
-protocols for input or screen capture, mpv gets them too through the
-Wayland (or X11) socket; PipeWire's lets it record and play audio; and
-your home directory stays as writable to mpv as to you, with your
-configuration, autostart entries and shell start-up files, which programs
-outside its confinement run. Code that took over mpv could still reach
-your keys, your nsec among them, by those routes.
+The same Landlock rules keep mpv's files to what video needs. Your home
+directory is kept out of its reach, both `$HOME` and the one your account
+has in the password database, and so are readstr's own directories,
+with its library and settings, wherever `$READSTR_HOME` or the XDG
+variables put them, and your runtime directory, with the keyring's and
+other programs' files there. So is everything else in
+the directory that holds your home directory: other users' homes,
+systemd-homed's images, snapshots. Everywhere else mpv can read and run
+what you can, `/proc` and `/sys` among it, but not `/dev`. In your home
+directory it can read only its own configuration and what its libraries
+look for: `mpv`, `fontconfig`, `pipewire`, `pulse`, `alsa` and `drirc` in
+`$XDG_CONFIG_HOME`, `fonts` and `icons` in `$XDG_DATA_HOME` (and
+`~/.fonts`, `~/.icons`), `~/.drirc`, `~/.asoundrc` and `~/.XCompose`. It
+can read your `$XAUTHORITY` file too, wherever it is. Your SSH keys,
+keyrings and everything else there are out of its reach. In `/dev` it can
+read and write only the GPU (`/dev/dri`, and NVIDIA's `/dev/nvidia*`),
+sound (`/dev/snd`), your terminal (`/dev/tty`), `/dev/null`, `/dev/zero`,
+`/dev/full`, `/dev/random`, `/dev/urandom` and `/dev/shm`; on Linux 6.10
+or later it can use the ioctls of the GPU, sound, the terminal and
+`/dev/null` alone, so not your webcam's or a security key's. Nothing in
+`/dev` runs.
+
+mpv keeps its cache and its state (`watch_later`) in directories of
+readstr's own, not in yours: `~/.cache/readstr/mpv/cache` and
+`~/.local/share/readstr/mpv/state` (`cache/mpv/cache` and
+`data/mpv/state` under `$READSTR_HOME` if set). `readstr play` makes them
+for you alone, and points `$XDG_CACHE_HOME` and `$XDG_STATE_HOME` there
+in mpv's environment, so fontconfig's and Mesa's caches go there too. So
+nothing mpv writes is read by the mpv you run yourself. It refuses to run
+mpv if either is a symbolic link, or has one on the way down from
+readstr's own directory. These two
+directories are all mpv can write, with `/dev/shm` and the devices above,
+and its own `/tmp` where it has one. It cannot write your configuration,
+autostart entries, shell start-up files or its own scripts, nor your
+caches, nor the system's `/tmp`, nor `/proc`. Where `$HOME` and your
+account's home directory are both unset, `/`, or no directory, there is
+no home directory to keep out, and `readstr play` refuses to run mpv.
+It refuses too where the directories above your home directory hold more
+entries than the rules can take. An mpv installed in your home directory
+cannot be run this way. On Linux 6.12 or later mpv also cannot signal,
+or reach the abstract Unix sockets of, programs outside its confinement.
+
+This keeps mpv from the local network, from the services on the sockets
+it no longer sees, and from your home directory, but not from everything.
+mpv can still read whatever you can outside your home directory, `/etc`
+among it, and the files in your home directory listed above. A bind mount
+of your home directory elsewhere, or a hard link to a file in it from
+outside, is not kept out. The sockets kept still do what they do: on a
+compositor that grants every client the protocols for input or screen
+capture (the wlroots family among them), mpv gets them too through the
+Wayland socket, or through X11's, where XTEST lets it type into other
+windows, when X11 is kept; and PipeWire's lets it record and play audio.
+Code that took over mpv could still reach your keys by those routes.
+Without the mounts below, the sockets that would be hidden stay
+reachable too, Docker's and the compositor's own (Hyprland's, say) among
+them. Landlock does not check connections to them, so a program behind
+one could still write your configuration for mpv: that mpv cannot write
+it is about its own writes.
 
 Where unprivileged user namespaces are allowed but their mounts are not (an
 LSM refusing them, or a kernel without the new mount API), or there is more
 to hide or keep than readstr can take, mpv keeps the
 network namespace without the hiding, so every Unix socket in the file
-system, the D-Bus buses among them, stays within its reach; `readstr play`
+system, the D-Bus buses among them, stays within its reach, and its
+`/dev/shm` is the system's; `readstr play`
 notes this on stderr, and the window in its status bar. Where the
 namespaces are not allowed (a sysctl, an AppArmor profile, or a container's
-seccomp filter), Landlock alone confines it, and only its TCP connections:
-they are kept to the proxy's port, on any address, since Landlock rules
+seccomp filter), Landlock alone confines it, its files as above, and its
+TCP connections: they are kept to the proxy's port, on any address, since Landlock rules
 name ports only, so a listener on that port elsewhere on the local network
 stays reachable, though the port is random, mpv can still send UDP
 anywhere, and every Unix socket in the file system connects as before,

@@ -3,13 +3,16 @@
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
+#include <QHash>
 #include <QHostInfo>
 #include <QNetworkProxy>
 #include <QPointer>
+#include <QSet>
 #include <QTcpSocket>
 #include <QTimer>
 
 #include "fetcher.h"
+#include "paths.h"
 
 #include <algorithm>
 #include <atomic>
@@ -23,7 +26,9 @@
 #include <iterator>
 #include <optional>
 #include <utility>
+#include <vector>
 #include <fcntl.h>
+#include <pwd.h>
 #include <linux/audit.h>
 #include <linux/capability.h>
 #include <linux/filter.h>
@@ -50,6 +55,28 @@
 #if defined(SYS_landlock_create_ruleset) && defined(SYS_landlock_add_rule) && defined(SYS_landlock_restrict_self) \
     && defined(LANDLOCK_CREATE_RULESET_VERSION) && defined(LANDLOCK_ACCESS_NET_CONNECT_TCP)
 #define READSTR_LANDLOCK_NET 1
+#endif
+// What later Landlock ABIs add, which older headers lack: the devices'
+// ioctls (ABI 5) and the scopes (ABI 6), taken from the kernel's.
+#ifndef LANDLOCK_ACCESS_FS_IOCTL_DEV
+#define LANDLOCK_ACCESS_FS_IOCTL_DEV (1ULL << 15)
+#endif
+#ifndef LANDLOCK_SCOPE_ABSTRACT_UNIX_SOCKET
+#define LANDLOCK_SCOPE_ABSTRACT_UNIX_SOCKET (1ULL << 0)
+#endif
+#ifndef LANDLOCK_SCOPE_SIGNAL
+#define LANDLOCK_SCOPE_SIGNAL (1ULL << 1)
+#endif
+// openat2() (Linux 5.6, one number on every architecture), which every
+// kernel with Landlock 4 has, and its resolve flags, for older headers.
+#ifndef SYS_openat2
+#define SYS_openat2 437
+#endif
+#ifndef RESOLVE_NO_MAGICLINKS
+#define RESOLVE_NO_MAGICLINKS 0x02
+#endif
+#ifndef RESOLVE_NO_SYMLINKS
+#define RESOLVE_NO_SYMLINKS 0x04
 #endif
 
 // The architecture whose system calls the seccomp filter knows (see
@@ -644,31 +671,117 @@ std::optional<SystemDirs> &systemDirsForTests() {
     static std::optional<SystemDirs> dirs;
     return dirs;
 }
+
+std::optional<QString> &accountHomeForTests() {
+    static std::optional<QString> home;
+    return home;
+}
 #endif
 
-// restrictTcpTo, filterSystemCalls, confineChild, writeFile,
+// restrictTcpTo, allowBeneath, filterSystemCalls, confineChild, writeFile,
 // enterOwnNetwork, hideUnixSockets and what it calls, dropCapabilities and
 // sendListener run in a child between fork and exec, so they make system
 // calls alone, on what was made ready before the fork, and report what
 // failed by its errno rather than by anything that allocates.
 
 #ifdef READSTR_LANDLOCK_NET
+// What a file, rather than a directory, may be allowed: the rest are
+// directories' alone, and Landlock refuses them on a file.
+constexpr quint64 fileAccess = LANDLOCK_ACCESS_FS_EXECUTE | LANDLOCK_ACCESS_FS_WRITE_FILE
+                               | LANDLOCK_ACCESS_FS_READ_FILE | LANDLOCK_ACCESS_FS_TRUNCATE
+                               | LANDLOCK_ACCESS_FS_IOCTL_DEV;
+
+// The files and directories a child may reach, each with what it may do
+// there and below, as Landlock rules laid out before the fork, since the
+// child may not format or allocate them: the paths one after another in
+// `text`, each ended by a NUL. On the heap, for its size.
+struct FileRules {
+    static constexpr int maxRules = 1024;
+    static constexpr int maxText = 256 * 1024;
+    struct Rule {
+        int offset = 0;
+        quint64 access = 0;
+    };
+    // What the ruleset handles, so denies where no rule allows it, and the
+    // scopes it shuts the process in.
+    quint64 handled = 0;
+    quint64 scoped = 0;
+    Rule rules[maxRules];
+    int count = 0;
+    char text[maxText] = {};
+};
+
+// struct open_how, which older headers lack.
+struct OpenHow {
+    quint64 flags = 0;
+    quint64 mode = 0;
+    quint64 resolve = 0;
+};
+
+// struct landlock_ruleset_attr, whose `scoped` (ABI 6) older headers lack.
+struct RulesetAttributes {
+    quint64 handledAccessFs = 0;
+    quint64 handledAccessNet = 0;
+    quint64 scoped = 0;
+};
+
+// Allows `access` to `path` and what is below it in `ruleset`, or what a
+// file may be allowed of it where `path` is no directory. `path` has no
+// symbolic link in it, as planned, so one put there since (to the home
+// directory, say) fails with ELOOP rather than be followed. Nothing at
+// `path` is skipped. Returns 0, or the errno of what failed.
+int allowBeneath(int ruleset, const char *path, quint64 access) {
+    OpenHow how;
+    how.flags = O_PATH | O_CLOEXEC;
+    how.resolve = RESOLVE_NO_SYMLINKS | RESOLVE_NO_MAGICLINKS;
+    const int fd = int(syscall(SYS_openat2, AT_FDCWD, path, &how, sizeof how));
+    if (fd < 0)
+        return errno == ENOENT ? 0 : errno;
+    struct stat status{};
+    int error = 0;
+    if (fstat(fd, &status) != 0) {
+        error = errno;
+    } else {
+        if (!S_ISDIR(status.st_mode))
+            access &= fileAccess;
+        landlock_path_beneath_attr rule{};
+        rule.allowed_access = access;
+        rule.parent_fd = fd;
+        if (access && syscall(SYS_landlock_add_rule, ruleset, LANDLOCK_RULE_PATH_BENEATH, &rule, 0) != 0)
+            error = errno;
+    }
+    close(fd);
+    return error;
+}
+
 // Confines this process, and whatever it runs, to TCP connections to `port`
-// at any address. Returns 0, or the errno of what failed.
-int restrictTcpTo(quint16 port) {
-    landlock_ruleset_attr ruleset{};
-    ruleset.handled_access_net = LANDLOCK_ACCESS_NET_CONNECT_TCP;
-    const int fd = int(syscall(SYS_landlock_create_ruleset, &ruleset, sizeof ruleset, 0));
+// at any address, to the files `files` allows, and to its scopes, in one
+// ruleset. The paths are opened here, after any mounts, so the rules hold
+// for what the process sees. Returns 0, or the errno of what failed, with
+// the index of the rule that failed, if one did, in `failed`.
+int restrictTcpTo(quint16 port, const FileRules &files, int *failed) {
+    *failed = -1;
+    RulesetAttributes ruleset;
+    ruleset.handledAccessFs = files.handled;
+    ruleset.handledAccessNet = LANDLOCK_ACCESS_NET_CONNECT_TCP;
+    ruleset.scoped = files.scoped;
+    // A kernel before ABI 6 takes the struct without `scoped`.
+    const size_t size = files.scoped ? sizeof ruleset : offsetof(RulesetAttributes, scoped);
+    const int fd = int(syscall(SYS_landlock_create_ruleset, &ruleset, size, 0));
     if (fd < 0)
         return errno;
     landlock_net_port_attr rule{};
     rule.allowed_access = LANDLOCK_ACCESS_NET_CONNECT_TCP;
     rule.port = port;
+    int error = 0;
+    if (syscall(SYS_landlock_add_rule, fd, LANDLOCK_RULE_NET_PORT, &rule, 0) != 0)
+        error = errno;
+    for (int i = 0; !error && i < files.count; ++i)
+        if ((error = allowBeneath(fd, files.text + files.rules[i].offset, files.rules[i].access & files.handled)))
+            *failed = i;
     // Landlock needs no_new_privs, which also keeps a setuid program mpv
     // might run from shedding the confinement.
-    int error = 0;
-    if (syscall(SYS_landlock_add_rule, fd, LANDLOCK_RULE_NET_PORT, &rule, 0) != 0
-        || prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) != 0 || syscall(SYS_landlock_restrict_self, fd, 0) != 0)
+    if (!error && (prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) != 0 || syscall(SYS_landlock_restrict_self, fd, 0) != 0))
         error = errno;
     close(fd);
     return error;
@@ -687,13 +800,16 @@ int restrictTcpTo(quint16 port) {
 // cannot read, and the C library falls back to clone, as it does on an
 // older kernel. unshare() and clone() fail with EPERM when asked for a new
 // user namespace, the way to capabilities over namespaces of one's own,
-// which the network namespace is not to give out anew. A system call of
-// another architecture than this build's (i386's int 0x80 on x86_64, an
-// arm32 program run on aarch64) or of x32 kills the process, since its
-// numbers are not these, and mpv makes none. Only the low 32 bits of the
-// first argument are compared, since the kernel takes the family, and
-// unshare()'s flags, as an int, and clone()'s namespace flags all sit
-// there; both architectures are little-endian.
+// which the network namespace is not to give out anew. ioctl() fails with
+// EPERM for TIOCSTI, which would type into the terminal mpv shares with
+// the shell that ran it, and TIOCLINUX, which can do as much on a virtual
+// console. A system call of another architecture than this build's (i386's
+// int 0x80 on x86_64, an arm32 program run on aarch64) or of x32 kills the
+// process, since its numbers are not these, and mpv makes none. Only the
+// low 32 bits of the first two arguments are compared, since the kernel
+// takes the family, unshare()'s flags and ioctl()'s request as an int, so
+// higher bits set would not change what it does, and clone()'s namespace
+// flags all sit there; both architectures are little-endian.
 constexpr sock_filter systemCallFilter[] = {
     BPF_STMT(BPF_LD | BPF_W | BPF_ABS, offsetof(seccomp_data, arch)),
     BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, READSTR_AUDIT_ARCH, 1, 0),
@@ -704,12 +820,13 @@ constexpr sock_filter systemCallFilter[] = {
     BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_KILL_PROCESS),
 #endif
     // Each jump counts the instructions it skips.
-    BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, __NR_io_uring_setup, 6, 0),
-    BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, __NR_clone3, 5, 0),
-    BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, __NR_socket, 5, 0),
-    BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, __NR_socketpair, 4, 0),
-    BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, __NR_unshare, 10, 0),
-    BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, __NR_clone, 9, 0),
+    BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, __NR_io_uring_setup, 7, 0),
+    BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, __NR_clone3, 6, 0),
+    BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, __NR_socket, 6, 0),
+    BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, __NR_socketpair, 5, 0),
+    BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, __NR_unshare, 11, 0),
+    BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, __NR_clone, 10, 0),
+    BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, __NR_ioctl, 13, 0),
     BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ALLOW),
     BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ERRNO | ENOSYS),
     // socket() and socketpair().
@@ -723,6 +840,12 @@ constexpr sock_filter systemCallFilter[] = {
     // unshare() and clone().
     BPF_STMT(BPF_LD | BPF_W | BPF_ABS, offsetof(seccomp_data, args[0])),
     BPF_JUMP(BPF_JMP | BPF_JSET | BPF_K, CLONE_NEWUSER, 0, 1),
+    BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ERRNO | EPERM),
+    BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ALLOW),
+    // ioctl().
+    BPF_STMT(BPF_LD | BPF_W | BPF_ABS, offsetof(seccomp_data, args[1])),
+    BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, TIOCSTI, 1, 0),
+    BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, TIOCLINUX, 0, 1),
     BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ERRNO | EPERM),
     BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ALLOW),
 };
@@ -751,10 +874,21 @@ int filterSystemCalls() {
 
 #ifdef READSTR_LANDLOCK_NET
 // Confines `child`, the process this runs in, with Landlock and the seccomp
-// filter, failing its start when either cannot be had.
-void confineChild(QProcess *child, quint16 port) {
-    if (const int error = restrictTcpTo(port))
-        child->failChildProcessModifier("could not confine mpv's connections with Landlock", error);
+// filter, failing its start when either cannot be had, with the path whose
+// rule failed, if one did, in the reason, put together on the stack.
+void confineChild(QProcess *child, quint16 port, const FileRules &files) {
+    int failed = -1;
+    if (const int error = restrictTcpTo(port, files, &failed)) {
+        char reason[512] = "could not confine mpv with Landlock";
+        if (failed >= 0) {
+            size_t used = std::strlen(reason);
+            for (const char *part : {" at ", static_cast<const char *>(files.text + files.rules[failed].offset)})
+                for (; *part && used + 1 < sizeof reason; ++part)
+                    reason[used++] = *part;
+            reason[used] = '\0';
+        }
+        child->failChildProcessModifier(reason, error);
+    }
     if (const int error = filterSystemCalls())
         child->failChildProcessModifier("could not filter mpv's system calls with seccomp", error);
 }
@@ -819,9 +953,10 @@ struct Hiding {
 // /run, holding little but the mount points and directories of what is put
 // back.
 constexpr char runOptions[] = "mode=0755,size=1m,nr_inodes=1024";
-// /tmp, which programs mpv runs may fill as they would the real one: a
-// quarter of the memory, half the kernel's default for a tmpfs, and the
-// memory of whoever writes there, so of mpv's own cgroup; gone with mpv.
+// /tmp and /dev/shm, which programs mpv runs may fill as they would the
+// real ones: a quarter of the memory, half the kernel's default for a
+// tmpfs, and the memory of whoever writes there, so of mpv's own cgroup;
+// gone with mpv.
 constexpr char tmpOptions[] = "mode=1777,size=25%";
 // A runtime directory elsewhere.
 constexpr char privateOptions[] = "mode=0700,size=1m,nr_inodes=1024";
@@ -840,6 +975,14 @@ std::optional<struct stat> statusOf(const QString &path, bool follow = false) {
     if ((follow ? ::stat(name.constData(), &status) : ::lstat(name.constData(), &status)) != 0)
         return std::nullopt;
     return status;
+}
+
+SystemDirs systemDirs() {
+#ifdef READSTR_TESTS
+    if (systemDirsForTests())
+        return *systemDirsForTests();
+#endif
+    return {QStringLiteral("/run"), QStringLiteral("/tmp")};
 }
 
 // `path` without symbolic links, if it is a directory other than the root.
@@ -893,11 +1036,7 @@ int x11Display(const QString &display) {
 // addresses are read from readstr's own environment too, since mpv's has
 // them no more. Returns why, when it does not fit.
 QString planHiding(Hiding &hiding, const QProcessEnvironment &environment) {
-    SystemDirs dirs{QStringLiteral("/run"), QStringLiteral("/tmp")};
-#ifdef READSTR_TESTS
-    if (systemDirsForTests())
-        dirs = *systemDirsForTests();
-#endif
+    const SystemDirs dirs = systemDirs();
     // /var/run is a symbolic link to /run on the systems this runs on, and
     // so hidden with it; were it a bind mount of /run instead, what is in it
     // would stay reachable there.
@@ -910,11 +1049,13 @@ QString planHiding(Hiding &hiding, const QProcessEnvironment &environment) {
     const QString runtime = hidableDirectory(xdgRuntime);
 
     // /run and /tmp first, so that a runtime directory that is one of them
-    // gets its size.
+    // gets its size. /dev/shm too, so that mpv shares no memory, nor
+    // sockets, through the host's.
     QList<QPair<QString, const char *>> hidden;
     for (const auto &[directory, options] :
          {qMakePair(runRoot, runOptions), qMakePair(tmpRoot, tmpOptions), qMakePair(runtime, privateOptions),
-          qMakePair(hidableDirectory(ownRuntime), privateOptions)}) {
+          qMakePair(hidableDirectory(ownRuntime), privateOptions),
+          qMakePair(hidableDirectory(QStringLiteral("/dev/shm")), tmpOptions)}) {
         if (directory.isEmpty()
             || std::any_of(hidden.cbegin(), hidden.cend(), [&](const auto &other) { return other.first == directory; }))
             continue;
@@ -1231,6 +1372,297 @@ QString planHiding(Hiding &hiding, const QProcessEnvironment &environment) {
         keepSystem(dirs.run + QLatin1String(name));
     return problem;
 }
+
+#ifdef READSTR_LANDLOCK_NET
+// Whether `path` is `directory` or below it.
+bool within(const QString &path, const QString &directory) {
+    return path == directory || directory == QLatin1String("/") || path.startsWith(directory + QLatin1Char('/'));
+}
+
+// Makes the directory `path`, and those above it, where missing, each for
+// its owner alone, as mkdir -p would. One that cannot be made stays
+// missing, which ownDirectory() then refuses.
+void makePath(const QString &path) {
+    const QByteArray bytes = QFile::encodeName(path);
+    for (qsizetype slash = bytes.indexOf('/', 1);; slash = bytes.indexOf('/', slash + 1)) {
+        const QByteArray part = slash < 0 ? bytes : bytes.left(slash);
+        if ((::mkdir(part.constData(), 0700) != 0 && errno != EEXIST) || slash < 0)
+            return;
+    }
+}
+
+// The home directory the password database gives this user, which $HOME
+// may not be, or nothing.
+QString accountHome() {
+#ifdef READSTR_TESTS
+    if (accountHomeForTests())
+        return *accountHomeForTests();
+#endif
+    std::vector<char> buffer(1024);
+    for (;;) {
+        passwd entry{};
+        passwd *found = nullptr;
+        const int error = getpwuid_r(getuid(), &entry, buffer.data(), buffer.size(), &found);
+        if (error == ERANGE && buffer.size() < (size_t(1) << 20)) {
+            buffer.resize(buffer.size() * 2);
+            continue;
+        }
+        return error == 0 && found && found->pw_dir ? QFile::decodeName(found->pw_dir) : QString();
+    }
+}
+
+// Where mpv keeps its cache and its state: directories of readstr's own,
+// not those of the mpv the user runs, which a confined mpv could otherwise
+// leave a watch_later file or a shader cache in for it to load.
+struct OwnDirectories {
+    QString cache;
+    QString state;
+};
+
+// `below` in readstr's directory `base`, by the canonical path of `base`,
+// each directory on the way made where missing for its owner alone, and
+// none made through a symbolic link; nothing unless each is a directory of
+// this user's, with no symbolic link from `base` down.
+QString ownDirectory(const QString &base, const char *below) {
+    if (base.isEmpty())
+        return {};
+    makePath(base);
+    QString path = QFileInfo(base).canonicalFilePath();
+    if (path.isEmpty())
+        return {};
+    for (const QString &part : QString::fromLatin1(below).split(QLatin1Char('/'), Qt::SkipEmptyParts)) {
+        path += QLatin1Char('/') + part;
+        // mkdir() follows no symbolic link there, which the check then
+        // refuses.
+        ::mkdir(QFile::encodeName(path).constData(), 0700);
+        const auto status = statusOf(path);
+        if (!status || !S_ISDIR(status->st_mode) || status->st_uid != geteuid())
+            return {};
+    }
+    return QFileInfo(path).canonicalFilePath() == path ? path : QString();
+}
+
+// What a process with `environment` may reach of the file system (see
+// VideoPlayer::confineTcpTo), of what there is now: the child skips what
+// has gone since, and fails where a symbolic link is put in a path since.
+// Landlock allows, never denies, so what is kept out (the home directory,
+// the password database's if another, and the runtime directory) is kept
+// out by allowing each entry beside it and beside each directory above it,
+// down from the root, but none beside a home directory in the directory
+// that holds it (other users' homes, systemd-homed's images, snapshots),
+// and none in /dev. What is allowed so may be read and run. In the home
+// directory only what mpv and its libraries read may be read, its
+// configuration, fonts, icons and the like; in /dev only the devices video
+// needs may be read and written; and only those, /dev/shm, mpv's own cache
+// and state directories, and with `privateTmp` the /tmp that is mpv's own
+// tmpfs, may be written. mpv's own directories, in `own`, are made last,
+// once the rest fits. Returns why, when there is no home directory to keep
+// out, mpv's own directories cannot be had, or it does not fit.
+QString planFiles(FileRules &files, OwnDirectories &own, const QProcessEnvironment &environment, bool privateTmp) {
+    const int abi = landlockAbi();
+    constexpr quint64 read = LANDLOCK_ACCESS_FS_READ_FILE | LANDLOCK_ACCESS_FS_READ_DIR;
+    constexpr quint64 run = read | LANDLOCK_ACCESS_FS_EXECUTE;
+    quint64 readWrite = read | LANDLOCK_ACCESS_FS_WRITE_FILE;
+    quint64 write = readWrite | LANDLOCK_ACCESS_FS_REMOVE_DIR | LANDLOCK_ACCESS_FS_REMOVE_FILE
+                    | LANDLOCK_ACCESS_FS_MAKE_DIR | LANDLOCK_ACCESS_FS_MAKE_REG | LANDLOCK_ACCESS_FS_MAKE_SOCK
+                    | LANDLOCK_ACCESS_FS_MAKE_FIFO | LANDLOCK_ACCESS_FS_MAKE_SYM;
+    // Every right of Landlock 1, and of later ABIs what this kernel has.
+    files.handled = write | LANDLOCK_ACCESS_FS_EXECUTE | LANDLOCK_ACCESS_FS_MAKE_CHAR | LANDLOCK_ACCESS_FS_MAKE_BLOCK;
+    if (abi >= 2) {
+        files.handled |= LANDLOCK_ACCESS_FS_REFER;
+        write |= LANDLOCK_ACCESS_FS_REFER;
+    }
+    if (abi >= 3) {
+        files.handled |= LANDLOCK_ACCESS_FS_TRUNCATE;
+        write |= LANDLOCK_ACCESS_FS_TRUNCATE;
+        readWrite |= LANDLOCK_ACCESS_FS_TRUNCATE;
+    }
+    // The devices' ioctls (ABI 5), allowed on the GPU, sound, the terminal
+    // and /dev/null alone. Landlock checks them on what a descriptor was
+    // opened with, so those mpv inherits, its standard streams among them,
+    // keep theirs.
+    quint64 control = 0;
+    if (abi >= 5) {
+        files.handled |= LANDLOCK_ACCESS_FS_IOCTL_DEV;
+        control = LANDLOCK_ACCESS_FS_IOCTL_DEV;
+    }
+    // Signals to, and abstract Unix sockets of, processes outside mpv's
+    // confinement (ABI 6). libxcb falls back from X11's abstract socket to
+    // the one in the file system.
+    files.scoped = abi >= 6 ? LANDLOCK_SCOPE_SIGNAL | LANDLOCK_SCOPE_ABSTRACT_UNIX_SOCKET : 0;
+
+    const QString homeName = environment.value(QStringLiteral("HOME"));
+    const QString accountName = accountHome();
+    const QString home = hidableDirectory(homeName);
+    const QString account = hidableDirectory(accountName);
+    // Rather than open the whole of it to mpv.
+    if (home.isEmpty() && account.isEmpty())
+        return QStringLiteral("there is no home directory to keep it out of ($HOME and the account's home are "
+                              "missing, the root, or no directory)");
+    const SystemDirs dirs = systemDirs();
+    // The home directories; readstr's own, which hold its library and
+    // settings, wherever $READSTR_HOME or XDG puts them; and the runtime
+    // directory, but where mpv has its own /tmp and /run, which hide it
+    // already, and it may be in /tmp.
+    QStringList trees = {home,
+                         account,
+                         hidableDirectory(Paths::dataDirectory()),
+                         hidableDirectory(Paths::configDirectory()),
+                         hidableDirectory(Paths::cacheDirectory())};
+    const QString hiddenTmp = hidableDirectory(dirs.tmp);
+    const QString hiddenRun = hidableDirectory(dirs.run);
+    const auto hides = [](const QString &mount, const QString &path) {
+        return !mount.isEmpty() && within(path, mount);
+    };
+    for (const QString &runtime : {hidableDirectory(environment.value(QStringLiteral("XDG_RUNTIME_DIR"))),
+                                   hidableDirectory(dirs.run + QStringLiteral("/user/%1").arg(geteuid()))})
+        if (!privateTmp || !(hides(hiddenTmp, runtime) || hides(hiddenRun, runtime)))
+            trees << runtime;
+    QStringList excluded;
+    for (const QString &tree : std::as_const(trees))
+        if (!tree.isEmpty() && !excluded.contains(tree))
+            excluded << tree;
+    QSet<QString> above;
+    for (const QString &tree : std::as_const(excluded))
+        for (QString up = tree; up != QLatin1String("/");) {
+            up = QFileInfo(up).path();
+            above.insert(up);
+        }
+    QStringList homeParents;
+    for (const QString &tree : {home, account})
+        if (const QString parent = tree.isEmpty() ? QString() : QFileInfo(tree).path();
+            !parent.isEmpty() && parent != QLatin1String("/") && !homeParents.contains(parent))
+            homeParents << parent;
+    // Whether allowing `at` would allow some of what is kept out.
+    const auto holdsKeptOut = [&](const QString &at) { return above.contains(at) || excluded.contains(at); };
+    const auto inKeptOut = [&](const QString &at) {
+        return std::any_of(excluded.cbegin(), excluded.cend(), [&at](const QString &tree) { return within(at, tree); });
+    };
+
+    QList<QPair<QString, quint64>> allowed;
+    QHash<QString, qsizetype> index;
+    const auto allow = [&](const QString &at, quint64 access) {
+        if (const auto found = index.constFind(at); found != index.cend()) {
+            allowed[*found].second |= access;
+            return;
+        }
+        index.insert(at, allowed.size());
+        allowed.append({at, access});
+    };
+    // Allows `path`, where it leads, unless it is gone or holds some of what
+    // is kept out.
+    const auto allowAt = [&](const QString &path, quint64 access) {
+        const QString at = path.startsWith(QLatin1Char('/')) ? QFileInfo(path).canonicalFilePath() : QString();
+        if (!at.isEmpty() && !holdsKeptOut(at))
+            allow(at, access);
+    };
+    // Each entry beside what is kept out, or above it, by where it leads,
+    // unless that is in /dev or in what is kept out; none beside a home
+    // directory.
+    const std::function<void(const QString &)> walk = [&](const QString &directory) {
+        const QDir parent(directory);
+        const bool besideHome = homeParents.contains(directory);
+        const QStringList names =
+            parent.entryList(QDir::AllEntries | QDir::Hidden | QDir::System | QDir::NoDotAndDotDot);
+        for (const QString &name : names) {
+            const QString path = parent.filePath(name);
+            if (excluded.contains(path))
+                continue;
+            if (above.contains(path)) {
+                walk(path);
+                continue;
+            }
+            if (besideHome)
+                continue;
+            const QString at = QFileInfo(path).canonicalFilePath();
+            if (!at.isEmpty() && !holdsKeptOut(at) && !inKeptOut(at) && !within(at, QStringLiteral("/dev")))
+                allow(at, run);
+        }
+    };
+    walk(QStringLiteral("/"));
+
+    // $XDG_*_HOME, or its default in the home directory where unset or not
+    // absolute, as the XDG base directory specification has it.
+    const QString homeBase = homeName.startsWith(QLatin1Char('/'))      ? homeName
+                             : accountName.startsWith(QLatin1Char('/')) ? accountName
+                                                                         : QString();
+    const auto base = [&](const char *name, const char *fallback) {
+        const QString value = environment.value(QString::fromLatin1(name));
+        return value.startsWith(QLatin1Char('/')) ? value
+               : homeBase.isEmpty()               ? QString()
+                                                  : homeBase + QLatin1String(fallback);
+    };
+    const auto in = [](const QString &directory, const char *name) {
+        return directory.isEmpty() ? QString() : directory + QLatin1Char('/') + QLatin1String(name);
+    };
+    const QString config = base("XDG_CONFIG_HOME", "/.config");
+    const QString data = base("XDG_DATA_HOME", "/.local/share");
+    QString cookie = environment.value(QStringLiteral("XAUTHORITY"));
+    if (cookie.isEmpty())
+        cookie = in(homeBase, ".Xauthority");
+    if (const auto status = statusOf(cookie, true); !status || !S_ISREG(status->st_mode))
+        cookie.clear();
+    for (const QString &path :
+         {in(config, "mpv"), in(config, "fontconfig"), in(config, "pipewire"), in(config, "pulse"), in(config, "alsa"),
+          in(config, "drirc"), in(data, "fonts"), in(data, "icons"), in(homeBase, ".fonts"), in(homeBase, ".icons"),
+          in(homeBase, ".drirc"), in(homeBase, ".asoundrc"), in(homeBase, ".XCompose"), cookie})
+        allowAt(path, read);
+
+    // The GPU (NVIDIA's devices too), sound, the terminal and the devices
+    // anything may use, none of them to run.
+    QStringList devices = {QStringLiteral("/dev/dri"), QStringLiteral("/dev/snd"), QStringLiteral("/dev/tty"),
+                           QStringLiteral("/dev/null")};
+    for (const QString &name : QDir(QStringLiteral("/dev"))
+                                   .entryList({QStringLiteral("nvidia*")},
+                                              QDir::AllEntries | QDir::System | QDir::NoDotAndDotDot))
+        devices << QStringLiteral("/dev/") + name;
+    for (const QString &device : std::as_const(devices))
+        allowAt(device, readWrite | control);
+    for (const char *device : {"/dev/zero", "/dev/full", "/dev/random", "/dev/urandom"})
+        allowAt(QString::fromLatin1(device), readWrite);
+    allowAt(QStringLiteral("/dev/shm"), write);
+    // A symbolic link into /proc, readable already, on the systems this
+    // runs on.
+    if (const QString fd = QFileInfo(QStringLiteral("/dev/fd")).canonicalFilePath();
+        !fd.isEmpty() && !within(fd, QStringLiteral("/proc")))
+        allowAt(fd, read);
+    if (privateTmp)
+        allowAt(hiddenTmp, write);
+
+    static const QString tooMany =
+        QStringLiteral("there are more directories or files to let it reach than it can take");
+    static const QString tooLong = QStringLiteral("a directory or file to let it reach has too long a path");
+    int used = 0;
+    const auto add = [&](const QString &path, quint64 access) -> QString {
+        const QByteArray bytes = QFile::encodeName(path);
+        if (bytes.size() >= PATH_MAX)
+            return tooLong;
+        if (files.count == FileRules::maxRules || used + bytes.size() + 1 > FileRules::maxText)
+            return tooMany;
+        std::memcpy(files.text + used, bytes.constData(), size_t(bytes.size()));
+        files.text[used + bytes.size()] = '\0';
+        files.rules[files.count++] = {used, access};
+        used += int(bytes.size()) + 1;
+        return {};
+    };
+    for (const auto &[path, access] : std::as_const(allowed))
+        if (const QString problem = add(path, access); !problem.isEmpty())
+            return problem;
+    // Room for mpv's own directories, which are made only now that the rest
+    // fits.
+    if (files.count + 2 > FileRules::maxRules || used + 2 * PATH_MAX > FileRules::maxText)
+        return tooMany;
+    own.cache = ownDirectory(Paths::cacheDirectory(), "/mpv/cache");
+    own.state = own.cache.isEmpty() ? QString() : ownDirectory(Paths::dataDirectory(), "/mpv/state");
+    if (own.cache.isEmpty() || own.state.isEmpty() || holdsKeptOut(own.cache) || holdsKeptOut(own.state))
+        return QStringLiteral("could not make its own cache and state directories in readstr's, each a directory "
+                              "of this user's with no symbolic link in its way");
+    for (const QString &directory : {own.cache, own.state})
+        if (const QString problem = add(directory, write); !problem.isEmpty())
+            return problem;
+    return {};
+}
+#endif
 
 // What a child needs to give itself a network of its own, formatted before
 // the fork, since the child may not.
@@ -1698,6 +2130,22 @@ bool refusesMounts(int error) {
     }
 }
 
+// The environment `process` is to run with: an empty one is readstr's own,
+// which it inherits.
+QProcessEnvironment environmentOf(const QProcess &process) {
+    const QProcessEnvironment environment = process.processEnvironment();
+    return environment.isEmpty() ? QProcessEnvironment::systemEnvironment() : environment;
+}
+
+#ifdef READSTR_LANDLOCK_NET
+// Points mpv, and the libraries it loads (fontconfig, Mesa), at its own
+// cache and state directories, the only ones it may write.
+void useOwnDirectories(QProcessEnvironment &environment, const OwnDirectories &own) {
+    environment.insert(QStringLiteral("XDG_CACHE_HOME"), own.cache);
+    environment.insert(QStringLiteral("XDG_STATE_HOME"), own.state);
+}
+#endif
+
 // mpv gets no descriptor but its standard streams, since one readstr left
 // open on exec, a socket in this machine's network among them, would take
 // it past the namespace and Landlock alike: Landlock checks connect() and
@@ -1715,6 +2163,7 @@ void setConfinementForTests(std::optional<bool> available) { confinementForTests
 void setIsolationForTests(std::optional<Isolation> level) { isolationForTests() = level; }
 void setIsolationFaultForTests(IsolationFault fault) { isolationFaultForTests() = fault; }
 void setSystemDirsForTests(std::optional<SystemDirs> dirs) { systemDirsForTests() = std::move(dirs); }
+void setAccountHomeForTests(std::optional<QString> home) { accountHomeForTests() = std::move(home); }
 #endif
 
 int landlockAbi() {
@@ -1734,15 +2183,26 @@ bool canConfine() {
     return landlockAbi() >= 4;
 }
 
-bool confineTcpTo(QProcess &process, quint16 port) {
+bool confineTcpTo(QProcess &process, quint16 port, QString *error) {
 #ifdef READSTR_LANDLOCK_NET
+    QProcessEnvironment environment = environmentOf(process);
+    const auto files = std::make_shared<FileRules>();
+    OwnDirectories own;
+    if (const QString problem = planFiles(*files, own, environment, false); !problem.isEmpty()) {
+        if (error)
+            *error = problem;
+        return false;
+    }
+    useOwnDirectories(environment, own);
+    process.setProcessEnvironment(environment);
     QProcess *const child = &process;
-    process.setChildProcessModifier([child, port] { confineChild(child, port); });
+    process.setChildProcessModifier([child, port, files] { confineChild(child, port, *files); });
     closeInheritedDescriptors(process);
     return true;
 #else
     Q_UNUSED(process);
     Q_UNUSED(port);
+    Q_UNUSED(error);
     return false;
 #endif
 }
@@ -1822,51 +2282,51 @@ bool isolate(QProcess &process, VideoProxy &proxy, QString *error,
     }
     const auto setup = ownNetwork(proxy.port());
     setup->hide = level == Isolation::Full;
+    QProcessEnvironment environment = environmentOf(process);
     if (setup->hide) {
-        // An empty environment is readstr's own, which the process inherits.
-        QProcessEnvironment environment = process.processEnvironment();
-        if (environment.isEmpty())
-            environment = QProcessEnvironment::systemEnvironment();
-        const QString problem = planHiding(setup->hiding, environment);
-        if (!problem.isEmpty()) {
+        if (const QString problem = planHiding(setup->hiding, environment); !problem.isEmpty()) {
             if (error)
                 *error = problem;
             return false;
         }
+    }
+    // Planned after the hiding, and before anything of `process` changes, so
+    // that a refusal changes nothing; mpv's own directories are made last.
+    const auto files = std::make_shared<FileRules>();
+    OwnDirectories own;
+    if (const QString problem = planFiles(*files, own, environment, setup->hide); !problem.isEmpty()) {
+        if (error)
+            *error = problem;
+        return false;
+    }
+    if (setup->hide) {
         // The command line outranks mpv.conf, so mpv does not go looking for
         // the PulseAudio socket left hidden. The trailing comma lets an mpv
         // built without PipeWire's output fall back to its others, ALSA's,
         // through pipewire-alsa, reaching the PipeWire socket kept.
         if (setup->hiding.pipeWire)
             process.setArguments(QStringList{QStringLiteral("--ao=pipewire,")} + process.arguments());
-        bool changed = false;
-        if (setup->hiding.dropPipeWireRemote) {
+        if (setup->hiding.dropPipeWireRemote)
             environment.remove(QStringLiteral("PIPEWIRE_REMOTE"));
-            changed = true;
-        }
         // libwayland and libpipewire take an empty name for one, not for
         // none, as the plan does.
         for (const QString &name : {QStringLiteral("WAYLAND_DISPLAY"), QStringLiteral("PIPEWIRE_RUNTIME_DIR")})
-            if (environment.contains(name) && environment.value(name).isEmpty()) {
+            if (environment.contains(name) && environment.value(name).isEmpty())
                 environment.remove(name);
-                changed = true;
-            }
         // A name that led to a kept socket through a hidden symbolic link
         // leads to it by its own path.
         for (const auto &[name, value] : {std::pair{QStringLiteral("WAYLAND_DISPLAY"), setup->hiding.wayland},
                                           std::pair{QStringLiteral("PIPEWIRE_REMOTE"), setup->hiding.pipeWireRemote},
                                           std::pair{QStringLiteral("PIPEWIRE_RUNTIME_DIR"),
                                                     setup->hiding.pipeWireRuntime}})
-            if (!value.isEmpty()) {
+            if (!value.isEmpty())
                 environment.insert(name, value);
-                changed = true;
-            }
-        if (changed)
-            process.setProcessEnvironment(environment);
     }
+    useOwnDirectories(environment, own);
+    process.setProcessEnvironment(environment);
     const int sender = channel->ends[1];
     QProcess *const child = &process;
-    process.setChildProcessModifier([child, setup, sender] {
+    process.setChildProcessModifier([child, setup, files, sender] {
         int listener = -1;
 #ifdef READSTR_TESTS
         if (setup->fault == IsolationFault::NoListener || setup->fault == IsolationFault::NotAListener) {
@@ -1876,7 +2336,7 @@ bool isolate(QProcess &process, VideoProxy &proxy, QString *error,
                     close(notListening);
                 }
             }
-            confineChild(child, setup->port);
+            confineChild(child, setup->port, *files);
             return;
         }
 #endif
@@ -1893,7 +2353,7 @@ bool isolate(QProcess &process, VideoProxy &proxy, QString *error,
             child->failChildProcessModifier("could not drop mpv's capabilities", error);
         // Landlock kept inside the namespace too, where it costs nothing,
         // should a way out of it ever be found.
-        confineChild(child, setup->port);
+        confineChild(child, setup->port, *files);
     });
     closeInheritedDescriptors(process);
     QObject::connect(&process, &QProcess::started, &proxy, [channel, child, &proxy, handOffFailed] {

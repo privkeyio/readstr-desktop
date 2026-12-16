@@ -149,11 +149,30 @@ void setConfinementForTests(std::optional<bool> available);
 // which reaches the host of a virtual machine and belongs to no network
 // namespace and no Landlock rule, AF_PACKET, AF_BLUETOOTH...) is to be
 // had, and has io_uring_setup() and clone3() fail as on a kernel without
-// them, and unshare() and clone() refuse a new user namespace. When the
-// confinement fails in the child, so does the start, rather than run mpv
-// unconfined. Returns false, setting nothing, when this build cannot
-// confine at all.
-bool confineTcpTo(QProcess &process, quint16 port);
+// them, unshare() and clone() refuse a new user namespace, and ioctl()
+// refuses TIOCSTI and TIOCLINUX, which type into a terminal. The same
+// Landlock ruleset keeps its files to what video needs, for the process's
+// $HOME and $XDG_*_HOME: it may read and run what is outside its home
+// directory (the process's and the password database's), its runtime
+// directory, and the other entries in the directory holding its home
+// directory, /proc and /sys among it, but not /dev; read in its home
+// directory only mpv's configuration and what its libraries look for
+// (fonts, icons, the fontconfig, PipeWire, PulseAudio, ALSA and Mesa
+// settings, the X11 compose file) and the X11 cookie; read and write in
+// /dev only the GPU, sound, the terminal, /dev/null and the like, with
+// their ioctls where the kernel can tell them apart, and /dev/shm; and
+// write besides only mpv's own cache and state directories, in readstr's
+// (cache/mpv/cache and data/mpv/state), made now where missing, which
+// $XDG_CACHE_HOME and $XDG_STATE_HOME are set to in its environment, so
+// that fontconfig's and Mesa's caches go there too. Where Landlock can
+// (ABI 6), it may neither signal nor reach the abstract Unix sockets of
+// processes outside its confinement. When the confinement fails in the
+// child, a symbolic link put since in a path to allow among the reasons,
+// so does the start, rather than run mpv unconfined. Returns false,
+// setting nothing, when this build cannot confine at all, or, with the
+// reason in `error`, when there is no home directory to keep out, mpv's
+// own directories cannot be made, or the files to allow do not fit.
+bool confineTcpTo(QProcess &process, quint16 port, QString *error = nullptr);
 // How much of isolate() this system allows: none of it (Landlock, through
 // confineTcpTo, is all there is), the user and network namespaces but not
 // the mounts that hide Unix sockets, or the whole.
@@ -195,6 +214,10 @@ struct SystemDirs {
 // Has isolate() and isolation() take `dirs`, or /run and /tmp again with
 // nullopt.
 void setSystemDirsForTests(std::optional<SystemDirs> dirs);
+// Has confineTcpTo() and isolate() take `home` for the password database's
+// home directory (an empty one for none), or the database's again with
+// nullopt, so tests keep the developer's own out of their plans.
+void setAccountHomeForTests(std::optional<QString> home);
 #endif
 // What confineTcpTo does, and before it moves `process` into user and
 // network namespaces of its own, with no capabilities even as root there,
@@ -209,7 +232,8 @@ void setSystemDirsForTests(std::optional<SystemDirs> dirs);
 // directories that hold them: all of /run, with the system bus, systemd,
 // the resolver daemons and whatever else a system keeps there (Docker's
 // socket among them); $XDG_RUNTIME_DIR, where it is not in /run or /tmp;
-// and /tmp, with X11's, tmux's, screen's and other programs' sockets. A
+// /tmp, with X11's, tmux's, screen's and other programs' sockets; and
+// /dev/shm, whose files are shared memory, sockets or anything else. A
 // D-Bus socket $DBUS_SESSION_BUS_ADDRESS or $DBUS_SYSTEM_BUS_ADDRESS names
 // elsewhere, or an SSH agent's $SSH_AUTH_SOCK does, is covered by
 // /dev/null, whichever socket is there as the process starts; one made
@@ -231,19 +255,25 @@ void setSystemDirsForTests(std::optional<SystemDirs> dirs);
 // nothing is hidden, and every Unix socket in the file system stays
 // reachable, the D-Bus buses among them.
 //
+// The files are kept as confineTcpTo keeps them, by rules opened after the
+// mounts, so they hold for what the process sees, and with `level` Full it
+// may write in its own /tmp too, and its /dev/shm is its own; with Network
+// the /tmp it sees is the system's, which it may not write, and /dev/shm
+// the system's, which it may.
+//
 // None of it stops what the sockets kept allow: a compositor that grants
 // every client the protocols for input or screen capture grants mpv them
-// too through the Wayland (or X11) socket, PipeWire's lets it record and
-// play, and the home directory, where mpv can write, holds configuration,
-// autostart entries and shell start-up files that programs outside its
-// confinement run.
+// too through the Wayland (or X11) socket, and PipeWire's lets it record
+// and play. With Network every Unix socket in the file system stays
+// reachable too, since Landlock checks no connection to one.
 //
 // When the namespaces, the hiding or the confinement fail in the child, so
 // does the start, and when the listener does not reach the proxy, the
 // process is killed and `handOffFailed` called with the reason. Returns
 // false when this build cannot confine at all, or `level` is None, setting
-// nothing, or when the channel for the listener cannot be made or what is
-// to be hidden does not fit, with the reason in `error`.
+// nothing, or, changing nothing of `process`, when the channel for the
+// listener cannot be made, what is to be hidden does not fit, or the files
+// cannot be confined as confineTcpTo says, with the reason in `error`.
 bool isolate(QProcess &process, VideoProxy &proxy, QString *error = nullptr,
              std::function<void(const QString &reason)> handOffFailed = {}, Isolation level = Isolation::Full);
 }
