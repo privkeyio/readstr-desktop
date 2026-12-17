@@ -65,6 +65,7 @@
 #include <arpa/inet.h>
 #include <fcntl.h>
 #include <netinet/in.h>
+#include <poll.h>
 #include <sys/ioctl.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
@@ -28758,7 +28759,7 @@ private slots:
         // The window shows the video, its length, and the long-form as Markdown.
         Backend backend;
         QList<QPair<QString, QStringList>> launched;
-        backend.setLauncher([&](const QString &program, const QStringList &arguments) {
+        backend.setLauncher([&](const QString &program, const QStringList &arguments, int) {
             launched << qMakePair(program, arguments);
             return Backend::Launch::Started;
         });
@@ -29121,7 +29122,7 @@ private slots:
         }
         Backend backend;
         QStringList launched;
-        backend.setLauncher([&](const QString &program, const QStringList &) {
+        backend.setLauncher([&](const QString &program, const QStringList &, int) {
             launched << program;
             return Backend::Launch::Started;
         });
@@ -29140,89 +29141,218 @@ private slots:
         qputenv("READSTR_HOME", dir.path().toUtf8());
         // Thumbnails on this machine, which the window never asks.
         seedVideos(QUrl("http://127.0.0.1:1/a.jpg"), QUrl("http://127.0.0.1:1/b.jpg"));
-        // As on a kernel that can confine mpv, and a system that can give it
-        // a network of its own, whichever this one is.
-        const auto restore = qScopeGuard([] {
-            VideoPlayer::setConfinementForTests(std::nullopt);
-            VideoPlayer::setIsolationForTests(std::nullopt);
-            VideoPlayer::setIsolationFaultForTests(VideoPlayer::IsolationFault::None);
-        });
+        // As on a kernel that can confine mpv, whichever this one is.
+        const auto restore = qScopeGuard([] { VideoPlayer::setConfinementForTests(std::nullopt); });
         VideoPlayer::setConfinementForTests(true);
-        VideoPlayer::setIsolationForTests(VideoPlayer::Isolation::Full);
         Backend backend;
         QList<QPair<QString, QStringList>> launched;
         Backend::Launch answer = Backend::Launch::Started;
-        backend.setLauncher([&](const QString &program, const QStringList &arguments) {
+        // The helper's end of the last pipe, a duplicate the window does not
+        // close, to write the report on as `readstr play` would.
+        int helper = -1;
+        const auto closeHelper = [&helper] {
+            if (helper >= 0)
+                ::close(std::exchange(helper, -1));
+        };
+        const auto cleanup = qScopeGuard(closeHelper);
+        bool closeOnExec = true;
+        backend.setLauncher([&](const QString &program, const QStringList &arguments, int statusFd) {
             launched << qMakePair(program, arguments);
+            closeOnExec = closeOnExec && (fcntl(statusFd, F_GETFD) & FD_CLOEXEC);
+            closeHelper();
+            helper = fcntl(statusFd, F_DUPFD_CLOEXEC, 3);
             return answer;
         });
+        const auto say = [&helper](const QByteArray &text) {
+            QCOMPARE(::write(helper, text.constData(), size_t(text.size())), ssize_t(text.size()));
+        };
+        // Whether the window has closed its end of the pipe `fd` writes to.
+        const auto unread = [](int fd) {
+            pollfd entry{fd, POLLOUT, 0};
+            return ::poll(&entry, 1, 0) == 1 && (entry.revents & POLLERR);
+        };
         backend.playVideo();
         QVERIFY(launched.isEmpty());
         backend.selectArticle(0);
         backend.playVideo();
         QCOMPARE(launched.size(), 1);
         // `readstr play`, which runs mpv behind the proxy, and no longer mpv
-        // itself.
+        // itself, with the pipe's write end close on exec, for no other
+        // child to have.
         QCOMPARE(launched.first().first, QCoreApplication::applicationFilePath());
         QCOMPARE(launched.first().second, QStringList({"play", "--", "https://cdn.example.com/a.mp4"}));
+        QVERIFY(closeOnExec);
+        // Until the helper says how it went, the window says it is starting.
         QVERIFY(!backend.statusError());
-        QVERIFY(backend.status().contains("Slow"));
-        QVERIFY2(!backend.status().contains("Landlock"), qPrintable(backend.status()));
-        // Where it cannot, the window notes it, as `readstr play` does on a
-        // stderr nobody sees from here, and plays all the same.
-        VideoPlayer::setIsolationForTests(VideoPlayer::Isolation::None);
-        backend.playVideo();
-        QCOMPARE(launched.size(), 2);
+        QCOMPARE(backend.status(), QString("Starting Slow in mpv…"));
+        say("started full\n");
+        QTRY_COMPARE(backend.status(), QString("Playing Slow in mpv"));
         QVERIFY(!backend.statusError());
-        QVERIFY2(backend.status().contains("Slow") && backend.status().endsWith(
-                     ". This system cannot give mpv a network of its own (it needs unprivileged user namespaces), "
-                     "so Landlock alone keeps its TCP connections to the proxy's port, at any address, and the "
-                     "D-Bus buses and the other Unix sockets in the file system stay within its reach"),
-                 qPrintable(backend.status()));
-        // And where it has the network namespace but not the mounts, which
-        // hide the Unix sockets.
-        VideoPlayer::setIsolationForTests(VideoPlayer::Isolation::Network);
-        backend.playVideo();
-        QCOMPARE(launched.size(), 3);
-        QVERIFY(!backend.statusError());
-        QVERIFY2(backend.status().contains("Slow") && backend.status().endsWith(
-                     ". This system cannot give mpv mounts of its own, so the D-Bus buses and the other Unix "
-                     "sockets in the file system stay within its reach"),
-                 qPrintable(backend.status()));
-        // Where it cannot tell, for a failure that may pass, nothing is
-        // launched, and the window says why.
-        VideoPlayer::setIsolationForTests(std::nullopt);
-        VideoPlayer::setIsolationFaultForTests(VideoPlayer::IsolationFault::Transient);
-        backend.playVideo();
-        QCOMPARE(launched.size(), 3);
-        QVERIFY(backend.statusError());
-        QCOMPARE(backend.status(),
-                 "Cannot play the video: could not tell how far mpv can be confined: " + qt_error_string(ENOMEM));
-        VideoPlayer::setIsolationFaultForTests(VideoPlayer::IsolationFault::None);
-        VideoPlayer::setIsolationForTests(VideoPlayer::Isolation::Full);
+        // The report ends there, and the status stays.
+        closeHelper();
+        QTest::qWait(50);
+        QCOMPARE(backend.status(), QString("Playing Slow in mpv"));
 
+        // Where the helper could not give mpv a network of its own, the
+        // window notes it, as the helper does on a stderr nobody sees from
+        // here, for the video it played, though another is shown by then.
+        backend.playVideo();
+        backend.selectArticle(1);
+        say("started none\n");
+        QTRY_VERIFY2(backend.status().startsWith("Playing Slow in mpv. "), qPrintable(backend.status()));
+        QVERIFY(!backend.statusError());
+        QCOMPARE(backend.status(),
+                 QString("Playing Slow in mpv. This system cannot give mpv a network of its own (it needs "
+                         "unprivileged user namespaces), so Landlock alone keeps its TCP connections to the "
+                         "proxy's port, at any address, and the D-Bus buses and the other Unix sockets in the "
+                         "file system stay within its reach"));
+        // And where it had the network namespace but not the mounts, which
+        // hide the Unix sockets.
+        backend.selectArticle(0);
+        backend.playVideo();
+        say("started network\n");
+        QTRY_VERIFY2(backend.status().startsWith("Playing Slow in mpv. "), qPrintable(backend.status()));
+        QCOMPARE(backend.status(),
+                 QString("Playing Slow in mpv. This system cannot give mpv mounts of its own, so the D-Bus buses "
+                         "and the other Unix sockets in the file system stay within its reach"));
+
+        // A failure shows as the helper tells it, and ends the report.
+        backend.playVideo();
+        say("failed could not tell how far mpv can be confined: Cannot allocate memory\n");
+        QTRY_VERIFY(backend.statusError());
+        QCOMPARE(backend.status(),
+                 QString("Cannot play the video: could not tell how far mpv can be confined: Cannot allocate memory"));
+        QTRY_VERIFY(unread(helper));
+        // As does one once mpv has started, its listener lost, which the
+        // helper reports in place of the start.
+        backend.playVideo();
+        say("failed could not hand mpv's listener to the proxy: mpv's listener never came\n");
+        QTRY_VERIFY(backend.statusError());
+        QCOMPARE(backend.status(), QString("Cannot play the video: could not hand mpv's listener to the proxy: "
+                                           "mpv's listener never came"));
+        QTRY_VERIFY(unread(helper));
+        // The helper says nothing past its start, but a line that comes after
+        // it is read still, so a writer that goes on is not left unseen.
+        backend.playVideo();
+        say("started full\n");
+        QTRY_COMPARE(backend.status(), QString("Playing Slow in mpv"));
+        say("failed after the start\n");
+        QTRY_VERIFY(backend.statusError());
+        QCOMPARE(backend.status(), QString("Cannot play the video: after the start"));
+        // Control and bidirectional formatting characters from whoever wrote
+        // the failure do not reach the status: NUL, ESC and the C1 CSI
+        // become spaces, and U+202E goes.
+        backend.playVideo();
+        say(QByteArray("failed a") + '\0' + "b\x1b[31mc\xE2\x80\xAE" "d\xC2\x9B" "e\n");
+        QTRY_VERIFY(backend.statusError());
+        QCOMPARE(backend.status(), QString("Cannot play the video: a b [31mcd e"));
+        // A helper gone before it said anything.
+        backend.playVideo();
+        closeHelper();
+        QTRY_VERIFY(backend.statusError());
+        QCOMPARE(backend.status(), QString("Cannot play the video: the video helper stopped before mpv started"));
+        // A line comes in however the writes cut it.
+        backend.playVideo();
+        say("sta");
+        QTest::qWait(20);
+        say("rted fu");
+        QTest::qWait(20);
+        QCOMPARE(backend.status(), QString("Starting Slow in mpv…"));
+        say("ll\n");
+        QTRY_COMPARE(backend.status(), QString("Playing Slow in mpv"));
+        // The limit is on the line without its newline: maxStatusLineBytes
+        // pending is waited on, and a byte more is not read, and the window
+        // stops reading.
+        backend.playVideo();
+        say(QByteArray(VideoPlayer::maxStatusLineBytes, 'x'));
+        QTest::qWait(50);
+        QCOMPARE(backend.status(), QString("Starting Slow in mpv…"));
+        QVERIFY(!unread(helper));
+        say("x");
+        QTRY_VERIFY(backend.statusError());
+        QCOMPARE(backend.status(), QString("Cannot play the video: the video helper's report could not be read"));
+        QTRY_VERIFY(unread(helper));
+        // A line of maxStatusLineBytes is read, and one a byte longer not.
+        const QByteArray longest(VideoPlayer::maxStatusLineBytes - qsizetype(qstrlen(VideoPlayer::statusFailed)), 'x');
+        backend.playVideo();
+        say(VideoPlayer::statusFailed + longest + "\n");
+        QTRY_VERIFY(backend.statusError());
+        QCOMPARE(backend.status(), "Cannot play the video: " + QString::fromLatin1(longest));
+        backend.playVideo();
+        say(VideoPlayer::statusFailed + longest + "x\n");
+        QTRY_VERIFY(backend.statusError());
+        QCOMPARE(backend.status(), QString("Cannot play the video: the video helper's report could not be read"));
+        backend.playVideo();
+        say("started sideways\n");
+        QTRY_VERIFY(backend.statusError());
+        QCOMPARE(backend.status(), QString("Cannot play the video: the video helper's report could not be read"));
+
+        // A report for a video played before the last shows nothing, even
+        // one written before the next started: the window closed its end.
+        backend.playVideo();
+        say("failed stale\n");
+        const int stale = std::exchange(helper, -1);
+        const auto closeStale = qScopeGuard([stale] { ::close(stale); });
+        backend.playVideo();
+        QVERIFY(unread(stale));
+        QCOMPARE(backend.status(), QString("Starting Slow in mpv…"));
+        QTest::qWait(50);
+        QCOMPARE(backend.status(), QString("Starting Slow in mpv…"));
+        say("started full\n");
+        QTRY_COMPARE(backend.status(), QString("Playing Slow in mpv"));
+
+        // A slot of statusChanged may play another video as a status shows,
+        // whatever ends the report, a failure, an end or a line not read, or
+        // as a start shows with more of the old report still to read: the
+        // new report is read, and the old one no further.
+        bool replay = false;
+        const QMetaObject::Connection replaying = QObject::connect(&backend, &Backend::statusChanged, &backend, [&] {
+            if (std::exchange(replay, false))
+                backend.playVideo();
+        });
+        const auto stopReplaying = qScopeGuard([&replaying] { QObject::disconnect(replaying); });
+        for (const QByteArray &ending : {QByteArray("failed gone\n"), QByteArray(), QByteArray("started sideways\n"),
+                                         QByteArray("started full\nfailed stale\n")}) {
+            backend.playVideo();
+            replay = true;
+            if (ending.isEmpty())
+                closeHelper();
+            else
+                say(ending);
+            QTRY_VERIFY(!replay);
+            QCOMPARE(backend.status(), QString("Starting Slow in mpv…"));
+            QVERIFY(!backend.statusError());
+            say("started full\n");
+            QTRY_COMPARE(backend.status(), QString("Playing Slow in mpv"));
+        }
+        QObject::disconnect(replaying);
+
+        // Without a start, the window closes both ends at once.
         answer = Backend::Launch::Missing;
         backend.playVideo();
         QVERIFY(backend.statusError());
         QVERIFY2(backend.status().contains("mpv is not installed"), qPrintable(backend.status()));
+        QVERIFY(unread(helper));
         answer = Backend::Launch::Failed;
         backend.playVideo();
         QVERIFY(backend.statusError());
         QVERIFY(backend.status().contains("mpv did not start"));
+        QVERIFY(unread(helper));
+        const qsizetype launches = launched.size();
         // Where mpv cannot be kept off the local network, nothing is
-        // launched, and the window says why rather than leave it to the
-        // helper's unseen stderr.
+        // launched, and the window says why, in the user's language, which
+        // the helper does not speak.
         VideoPlayer::setConfinementForTests(false);
         answer = Backend::Launch::Started;
         backend.playVideo();
-        QCOMPARE(launched.size(), 5);
+        QCOMPARE(launched.size(), launches);
         QVERIFY(backend.statusError());
         QCOMPARE(backend.status(), QString("Cannot play the video: this system cannot keep mpv off the local network "
                                            "(it needs Linux 6.7 or later with Landlock)"));
         VideoPlayer::setConfinementForTests(true);
         backend.selectArticle(2);
         backend.playVideo();
-        QCOMPARE(launched.size(), 5);
+        QCOMPARE(launched.size(), launches);
         QCOMPARE(backend.status(), QString("This article has no video to play"));
 
         // Without mpv on PATH the real launcher says so, and starts nothing,
@@ -29230,8 +29360,124 @@ private slots:
         QTemporaryDir empty;
         qputenv("PATH", empty.path().toUtf8());
         QCOMPARE(Backend::launchPlayer(QCoreApplication::applicationFilePath(),
-                                       {"play", "--", "https://cdn.example.com/a.mp4"}),
+                                       {"play", "--", "https://cdn.example.com/a.mp4"}, -1),
                  Backend::Launch::Missing);
+    }
+
+    // The window and `readstr play` together: the helper's failure, which
+    // it would otherwise tell only its stderr, shows in the status bar.
+    void backendShowsWhyThePlayerFailed()
+    {
+        QTemporaryDir dir;
+        const EnvironmentGuard guard({"READSTR_HOME", "PATH", VideoPlayer::statusFdVariable});
+        qputenv("READSTR_HOME", dir.path().toUtf8());
+        seedVideos(QUrl("http://127.0.0.1:1/a.jpg"), QUrl("http://127.0.0.1:1/b.jpg"));
+        // An mpv on PATH, never run, since the probe fails first, as it may
+        // for want of memory.
+        QVERIFY(QDir(dir.path()).mkpath("bin"));
+        write(dir.filePath("bin/mpv"), "#!/bin/sh\nexit 1\n");
+        QVERIFY(QFile::setPermissions(dir.filePath("bin/mpv"), QFile::ReadOwner | QFile::ExeOwner));
+        qputenv("PATH", dir.filePath("bin").toUtf8());
+        const auto restore = qScopeGuard([] {
+            VideoPlayer::setConfinementForTests(std::nullopt);
+            VideoPlayer::setIsolationForTests(std::nullopt);
+            VideoPlayer::setIsolationFaultForTests(VideoPlayer::IsolationFault::None);
+        });
+        VideoPlayer::setConfinementForTests(true);
+        VideoPlayer::setIsolationForTests(std::nullopt);
+        VideoPlayer::setIsolationFaultForTests(VideoPlayer::IsolationFault::Transient);
+        Backend backend;
+        QString err;
+        // `readstr play` run here rather than detached, on a duplicate of the
+        // write end, which it closes as the window closes its own.
+        backend.setLauncher([&](const QString &, const QStringList &arguments, int statusFd) {
+            const int duplicate = fcntl(statusFd, F_DUPFD_CLOEXEC, 3);
+            qputenv(VideoPlayer::statusFdVariable, QByteArray::number(duplicate));
+            QString out;
+            run(arguments, out, err);
+            qunsetenv(VideoPlayer::statusFdVariable);
+            return Backend::Launch::Started;
+        });
+        backend.selectArticle(0);
+        backend.playVideo();
+        QTRY_VERIFY(backend.statusError());
+        QCOMPARE(backend.status(),
+                 "Cannot play the video: could not tell how far mpv can be confined: " + qt_error_string(ENOMEM));
+        // Its stderr says the same.
+        QCOMPARE(err, "readstr play: could not tell how far mpv can be confined: " + qt_error_string(ENOMEM) + "\n");
+    }
+
+    // The real launcher passes the write end to `readstr play` alone, open
+    // and named in its environment, and the helper's report reaches the
+    // window's end; a child started otherwise has neither end.
+    void launchPlayerPassesTheStatusPipeToTheHelperAlone()
+    {
+        if (!QFileInfo::exists("/bin/bash"))
+            QSKIP("the stand-in for the helper is a bash script");
+        QTemporaryDir dir;
+        const EnvironmentGuard guard({"PATH", "BASH_ENV", "ENV"});
+        qunsetenv("BASH_ENV");
+        qunsetenv("ENV");
+        // mpv, there for the launcher to find, and the helper, which writes
+        // down what it has open and reports as `readstr play` would.
+        write(dir.filePath("mpv"), "#!/bin/sh\nexit 1\n");
+        write(dir.filePath("helper"), R"(#!/bin/bash
+out=$1
+{ printf '%s\n' "${READSTR_PLAY_STATUS_FD-unset}"; for f in /proc/$$/fd/*; do printf '%s\n' "${f##*/}"; done; } > "$out"
+if [ -n "$READSTR_PLAY_STATUS_FD" ]; then printf 'started full\n' >&"$READSTR_PLAY_STATUS_FD"; fi
+: > "$out.done"
+)");
+        for (const char *name : {"mpv", "helper"})
+            QVERIFY(QFile::setPermissions(dir.filePath(name), QFile::ReadOwner | QFile::ExeOwner));
+        qputenv("PATH", dir.path().toUtf8());
+        // Well above the descriptors bash opens for itself, the lowest free.
+        int ends[2];
+        QCOMPARE(pipe2(ends, O_CLOEXEC | O_NONBLOCK), 0);
+        for (int &end : ends) {
+            const int high = fcntl(end, F_DUPFD_CLOEXEC, 100);
+            QVERIFY(high >= 100);
+            ::close(std::exchange(end, high));
+        }
+        const int writeEnd = ends[1];
+        const auto closeEnds = qScopeGuard([&ends] {
+            for (int end : ends)
+                if (end >= 0)
+                    ::close(end);
+        });
+        const auto lines = [&dir](const QString &name) {
+            QFile file(dir.filePath(name));
+            return file.open(QIODevice::ReadOnly) ? QString::fromUtf8(file.readAll()).split('\n', Qt::SkipEmptyParts)
+                                                  : QStringList();
+        };
+        // Another child, started while the pipe is open.
+        QVERIFY(QProcess::startDetached(dir.filePath("helper"), {dir.filePath("other")}));
+        QTRY_VERIFY(QFileInfo::exists(dir.filePath("other.done")));
+        QStringList other = lines("other");
+        QCOMPARE(other.value(0), QString("unset"));
+        QVERIFY2(!other.contains(QString::number(ends[0])) && !other.contains(QString::number(ends[1])),
+                 qPrintable(other.join(' ')));
+
+        QCOMPARE(Backend::launchPlayer(dir.filePath("helper"), {dir.filePath("played")}, ends[1]),
+                 Backend::Launch::Started);
+        ::close(std::exchange(ends[1], -1));
+        QByteArray report;
+        bool ended = false;
+        QTRY_VERIFY([&] {
+            char chunk[64];
+            const ssize_t got = ::read(ends[0], chunk, sizeof chunk);
+            if (got > 0)
+                report.append(chunk, got);
+            ended = got == 0;
+            return ended;
+        }());
+        QCOMPARE(report, QByteArray("started full\n"));
+        QTRY_VERIFY(QFileInfo::exists(dir.filePath("played.done")));
+        // The helper had the write end, by the number its environment
+        // named, and not the window's end.
+        const QStringList played = lines("played");
+        QCOMPARE(played.value(0), QString::number(writeEnd));
+        QVERIFY2(played.mid(1).contains(QString::number(writeEnd)) && !played.contains(QString::number(ends[0])),
+                 qPrintable(played.join(' ')));
     }
 
     void videoProxyTunnelsToPublicHostsOnly()
@@ -29677,7 +29923,8 @@ private slots:
                                       "DBUS_SYSTEM_BUS_ADDRESS", "READSTR_TEST_OUT", "READSTR_TEST_OTHER", "BASH_ENV",
                                       "ENV", "XDG_RUNTIME_DIR", "WAYLAND_DISPLAY", "PIPEWIRE_REMOTE",
                                       "PIPEWIRE_RUNTIME_DIR", "HOME", "XDG_CONFIG_HOME", "XDG_DATA_HOME",
-                                      "XDG_CACHE_HOME", "XDG_STATE_HOME", "READSTR_HOME"});
+                                      "XDG_CACHE_HOME", "XDG_STATE_HOME", "READSTR_HOME",
+                                      VideoPlayer::statusFdVariable, "READSTR_TEST_STATUS_FD"});
         // A startup file bash would read first could end the stand-in early
         // and leave nothing behind for the checks to find.
         qunsetenv("BASH_ENV");
@@ -29696,6 +29943,9 @@ printf '%s\n' "$@" > "$READSTR_TEST_OUT.args"
 printf '%s\n' "${no_proxy-unset}" "${NO_PROXY-unset}" "${DBUS_SESSION_BUS_ADDRESS-unset}" \
   "${DBUS_SYSTEM_BUS_ADDRESS-unset}" "${http_proxy-unset}" > "$READSTR_TEST_OUT.env"
 printf '%s\n' "${XDG_CACHE_HOME-unset}" "${XDG_STATE_HOME-unset}" > "$READSTR_TEST_OUT.xdg"
+if [ -n "$READSTR_TEST_STATUS_FD" ] && [ -e "/proc/$$/fd/$READSTR_TEST_STATUS_FD" ]; then s=open; else s=closed; fi
+if [ -e "/proc/$$/fd/1" ]; then o=open; else o=closed; fi
+printf '%s\n' "${READSTR_PLAY_STATUS_FD-unset}" "$s" "$o" > "$READSTR_TEST_OUT.status"
 : > "$XDG_CACHE_HOME/marker" 2>/dev/null
 : > "$XDG_STATE_HOME/marker" 2>/dev/null
 for a in "$@"; do case $a in --http-proxy=http://127.0.0.1:*) port=${a##*:};; esac; done
@@ -29767,7 +30017,9 @@ while IFS= read -r line; do printf '%s\n' "${line%$'\r'}"; done <&3 > "$READSTR_
             QVERIFY(QFile::remove(ownState + "/marker"));
         };
         if (confinable) {
-            QCOMPARE(run({"play", "--", "https://video.example.com/a.m3u8"}, o, e), 0);
+            // As the window runs it, with a pipe to report on.
+            const Reported first = runReporting({"play", "--", "https://video.example.com/a.m3u8"}, o, e);
+            QCOMPARE(first.code, 0);
             // mpv's cache and state directories were made for it in
             // readstr's, for its owner alone, and none in the home directory.
             for (const char *path : {"readstr/cache/mpv/cache", "readstr/data/mpv/state"}) {
@@ -29784,6 +30036,14 @@ while IFS= read -r line; do printf '%s\n' "${line%$'\r'}"; done <&3 > "$READSTR_
             QCOMPARE(e, level == VideoPlayer::Isolation::Full      ? QString()
                         : level == VideoPlayer::Isolation::Network ? noMounts
                                                                    : fallback);
+            // The window hears the same, once mpv has started, and the
+            // report ends there; mpv had neither the descriptor nor the
+            // variable naming it.
+            QCOMPARE(first.report, level == VideoPlayer::Isolation::Full      ? QByteArray("started full\n")
+                                   : level == VideoPlayer::Isolation::Network ? QByteArray("started network\n")
+                                                                              : QByteArray("started none\n"));
+            QVERIFY(first.closed);
+            QCOMPARE(lines(".status"), QStringList({"unset", "closed", "open"}));
             QStringList arguments = lines(".args");
             // Where PulseAudio's socket is hidden, mpv is told to use
             // PipeWire's, which is kept.
@@ -29818,7 +30078,8 @@ while IFS= read -r line; do printf '%s\n' "${line%$'\r'}"; done <&3 > "$READSTR_
             QCOMPARE(lines(".direct"), QStringList{"refused"});
 
             // Without the namespaces Landlock alone confines mpv, as the
-            // note says, and still keeps it off other ports.
+            // note says, and still keeps it off other ports. Run from a
+            // terminal, with no pipe to report on, the note is all there is.
             VideoPlayer::setIsolationForTests(VideoPlayer::Isolation::None);
             for (const char *suffix : {".proxy", ".direct"})
                 QFile::remove(out + suffix);
@@ -29840,8 +30101,11 @@ while IFS= read -r line; do printf '%s\n' "${line%$'\r'}"; done <&3 > "$READSTR_
                 for (const char *suffix : {".proxy", ".direct"})
                     QFile::remove(out + suffix);
                 e.clear();
-                QCOMPARE(run({"play", "--", "https://video.example.com/a.m3u8"}, o, e), 0);
+                const Reported network = runReporting({"play", "--", "https://video.example.com/a.m3u8"}, o, e);
+                QCOMPARE(network.code, 0);
                 QCOMPARE(e, noMounts);
+                QCOMPARE(network.report, QByteArray("started network\n"));
+                QVERIFY(network.closed);
                 QVERIFY2(lines(".proxy").value(0).startsWith("HTTP/1.1 403 "),
                          qPrintable(lines(".proxy").join('|')));
                 QCOMPARE(lines(".direct"), QStringList{"refused"});
@@ -29856,13 +30120,20 @@ while IFS= read -r line; do printf '%s\n' "${line%$'\r'}"; done <&3 > "$READSTR_
             VideoPlayer::setIsolationForTests(VideoPlayer::Isolation::Full);
             VideoPlayer::setIsolationFaultForTests(VideoPlayer::IsolationFault::Namespaces);
             e.clear();
-            QCOMPARE(run({"play", "--", "https://video.example.com/a.m3u8"}, o, e), 1);
+            const Reported refused = runReporting({"play", "--", "https://video.example.com/a.m3u8"}, o, e);
+            QCOMPARE(refused.code, 1);
             QVERIFY2(e.startsWith("readstr play: mpv did not start: ") && e.contains("could not give mpv a network of its own"),
                      qPrintable(e));
+            QCOMPARE(refused.report, "failed " + e.mid(QString("readstr play: ").size()).toUtf8());
+            QVERIFY(refused.closed);
             VideoPlayer::setIsolationFaultForTests(VideoPlayer::IsolationFault::NoListener);
             e.clear();
-            QCOMPARE(run({"play", "--", "https://video.example.com/a.m3u8"}, o, e), 1);
+            const Reported lost = runReporting({"play", "--", "https://video.example.com/a.m3u8"}, o, e);
+            QCOMPARE(lost.code, 1);
             QCOMPARE(e, QString("readstr play: could not hand mpv's listener to the proxy: mpv's listener never came\n"));
+            QCOMPARE(lost.report, QByteArray("failed could not hand mpv's listener to the proxy: mpv's listener never "
+                                             "came\n"));
+            QVERIFY(lost.closed);
             VideoPlayer::setIsolationFaultForTests(VideoPlayer::IsolationFault::None);
             VideoPlayer::setIsolationForTests(std::nullopt);
         }
@@ -29881,11 +30152,70 @@ while IFS= read -r line; do printf '%s\n' "${line%$'\r'}"; done <&3 > "$READSTR_
         e.clear();
         QCOMPARE(run({"play"}, o, e), 1);
         QVERIFY(e.contains("takes one URL"));
+        // Each reported to the window too, as it tells its stderr, or the
+        // window would only see the report end.
+        const QList<QPair<QStringList, QByteArray>> refusals = {
+            {{"play", "http://localhost/a.mp4"}, "refused a host on this machine or the local network"},
+            {{"play", "file:///etc/hostname"}, "only http and https URLs can be played"},
+            {{"play"}, "takes one URL"},
+        };
+        for (const auto &[arguments, reason] : refusals) {
+            e.clear();
+            const Reported reported = runReporting(arguments, o, e);
+            QCOMPARE(reported.code, 1);
+            QCOMPARE(e, "readstr play: " + QString::fromUtf8(reason) + "\n");
+            QCOMPARE(reported.report, "failed " + reason + "\n");
+            QVERIFY(reported.closed);
+        }
+        // A variable naming no pipe, or a standard stream, is left alone, and
+        // so is what it names.
+        QTemporaryFile notPipe;
+        QVERIFY(notPipe.open());
+        for (const QByteArray &value : {QByteArray("x"), QByteArray("-1"), QByteArray("1"), QByteArray("2"),
+                                        QByteArray::number(notPipe.handle())}) {
+            qputenv(VideoPlayer::statusFdVariable, value);
+            e.clear();
+            QCOMPARE(run({"play", "http://localhost/a.mp4"}, o, e), 1);
+            QCOMPARE(e, QString("readstr play: refused a host on this machine or the local network\n"));
+        }
+        qunsetenv(VideoPlayer::statusFdVariable);
+        for (const int fd : {STDOUT_FILENO, STDERR_FILENO, notPipe.handle()})
+            QVERIFY2(fcntl(fd, F_GETFD) >= 0, qPrintable(QString::number(fd)));
+        QCOMPARE(QFileInfo(notPipe.fileName()).size(), 0);
+        // Nor a pipe the window does not make: a blocking one, whose file
+        // status flags, shared with every holder, the helper leaves as they
+        // are, rather than make it non-blocking, or a read end.
+        int blocking[2];
+        QCOMPARE(pipe2(blocking, O_CLOEXEC), 0);
+        int readable[2];
+        QCOMPARE(pipe2(readable, O_CLOEXEC | O_NONBLOCK), 0);
+        const auto closePipes = qScopeGuard([&blocking, &readable] {
+            for (const int fd : {blocking[0], blocking[1], readable[0], readable[1]})
+                ::close(fd);
+        });
+        for (const int fd : {blocking[1], readable[0]}) {
+            const int flags = fcntl(fd, F_GETFL);
+            const int descriptorFlags = fcntl(fd, F_GETFD);
+            qputenv(VideoPlayer::statusFdVariable, QByteArray::number(fd));
+            e.clear();
+            QCOMPARE(run({"play", "http://localhost/a.mp4"}, o, e), 1);
+            QCOMPARE(e, QString("readstr play: refused a host on this machine or the local network\n"));
+            QCOMPARE(fcntl(fd, F_GETFL), flags);
+            QCOMPARE(fcntl(fd, F_GETFD), descriptorFlags);
+        }
+        qunsetenv(VideoPlayer::statusFdVariable);
+        QVERIFY(!(fcntl(blocking[1], F_GETFL) & O_NONBLOCK));
+        for (const int fd : {blocking[0], readable[0]}) {
+            pollfd entry{fd, POLLIN, 0};
+            QCOMPARE(::poll(&entry, 1, 0), 0);
+        }
         QTemporaryDir empty;
         qputenv("PATH", empty.path().toUtf8());
         e.clear();
-        QCOMPARE(run({"play", "--", "https://video.example.com/a.mp4"}, o, e), 1);
+        const Reported missing = runReporting({"play", "--", "https://video.example.com/a.mp4"}, o, e);
+        QCOMPARE(missing.code, 1);
         QVERIFY2(e.contains("mpv is not installed"), qPrintable(e));
+        QCOMPARE(missing.report, QByteArray("failed mpv is not installed\n"));
         if (!confinable)
             QSKIP("this kernel has no Landlock 4 to run mpv confined with");
     }
@@ -29912,9 +30242,13 @@ while IFS= read -r line; do printf '%s\n' "${line%$'\r'}"; done <&3 > "$READSTR_
         VideoPlayer::setConfinementForTests(false);
 
         QString o, e;
-        QCOMPARE(run({"play", "--", "https://video.example.com/a.mp4"}, o, e), 1);
+        const Reported refused = runReporting({"play", "--", "https://video.example.com/a.mp4"}, o, e);
+        QCOMPARE(refused.code, 1);
         QVERIFY2(e.contains("cannot keep mpv off the local network"), qPrintable(e));
         QVERIFY2(e.contains("Landlock"), qPrintable(e));
+        QCOMPARE(refused.report, QByteArray("failed this system cannot keep mpv off the local network (it needs "
+                                            "Linux 6.7 or later with Landlock)\n"));
+        QVERIFY(refused.closed);
         // mpv, there on PATH, was never started.
         QVERIFY(!QFileInfo::exists(ran));
     }
@@ -29996,13 +30330,15 @@ while IFS= read -r line; do printf '%s\n' "${line%$'\r'}"; done <&3 > "$READSTR_
         base.insert("DBUS_SESSION_BUS_ADDRESS", "unix:path=/nonexistent/bus");
         base.insert("DBUS_SYSTEM_BUS_ADDRESS", "unix:path=/nonexistent/system_bus_socket");
         base.insert("SSH_AUTH_SOCK", "/nonexistent/agent");
+        base.insert(VideoPlayer::statusFdVariable, "7");
         base.insert("http_proxy", "http://proxy.example.invalid:3128");
         base.insert("HOME", "/home/someone");
         const QProcessEnvironment environment = VideoPlayer::mpvEnvironment(1234, base);
         // FFmpeg would follow no_proxy around the proxy, and a bus can start
         // a program outside mpv's confinement, and an SSH agent signs for it.
-        for (const char *name :
-             {"no_proxy", "NO_PROXY", "DBUS_SESSION_BUS_ADDRESS", "DBUS_SYSTEM_BUS_ADDRESS", "SSH_AUTH_SOCK"})
+        // The window's status pipe is the helper's, not mpv's.
+        for (const char *name : {"no_proxy", "NO_PROXY", "DBUS_SESSION_BUS_ADDRESS", "DBUS_SYSTEM_BUS_ADDRESS",
+                                 "SSH_AUTH_SOCK", VideoPlayer::statusFdVariable})
             QVERIFY2(!environment.contains(name), name);
         for (const char *name : {"http_proxy", "https_proxy", "HTTP_PROXY", "HTTPS_PROXY"})
             QCOMPARE(environment.value(name), QString("http://127.0.0.1:1234"));
@@ -40765,6 +41101,37 @@ private:
                                                             {"pt-BR", {"many", "one", "other"}},
                                                             {"ru", {"few", "many", "one", "other"}}};
         return categories;
+    }
+
+    // What `readstr play` reported, run as the window runs it, with the
+    // write end of a pipe named in VideoPlayer::statusFdVariable, and in
+    // READSTR_TEST_STATUS_FD for the stand-in for mpv, and whether it had
+    // closed that end by the time it returned.
+    struct Reported {
+        int code = -1;
+        QByteArray report;
+        bool closed = false;
+    };
+    static Reported runReporting(const QStringList &arguments, QString &out, QString &err)
+    {
+        int ends[2];
+        if (pipe2(ends, O_CLOEXEC | O_NONBLOCK) != 0)
+            qFatal("cannot make a pipe");
+        qputenv(VideoPlayer::statusFdVariable, QByteArray::number(ends[1]));
+        qputenv("READSTR_TEST_STATUS_FD", QByteArray::number(ends[1]));
+        Reported reported;
+        reported.code = run(arguments, out, err);
+        qunsetenv(VideoPlayer::statusFdVariable);
+        qunsetenv("READSTR_TEST_STATUS_FD");
+        char chunk[512];
+        ssize_t got;
+        while ((got = ::read(ends[0], chunk, sizeof chunk)) > 0)
+            reported.report.append(chunk, got);
+        reported.closed = got == 0;
+        if (!reported.closed)
+            ::close(ends[1]);
+        ::close(ends[0]);
+        return reported;
     }
 
     static int run(const QStringList &arguments, QString &out, QString &err)

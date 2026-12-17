@@ -11,11 +11,15 @@
 #include <QQuickTextDocument>
 #include <QRandomGenerator>
 #include <QScopeGuard>
+#include <QSocketNotifier>
 #include <QStandardPaths>
 #include <QTextBlock>
 #include <QTextCursor>
 #include <QTextDocument>
 #include <algorithm>
+#include <cerrno>
+#include <fcntl.h>
+#include <unistd.h>
 
 #include "filepicker.h"
 #include "markdown.h"
@@ -231,6 +235,7 @@ Backend::~Backend() {
     // see m_closing and do nothing. A job already running on the worker
     // finishes, and the ones queued behind it never start.
     m_closing = true;
+    endPlayReport();
     m_autoRefresh.stop();
     m_publishTimer.stop();
     m_fetcher.reset();
@@ -1276,6 +1281,7 @@ void Backend::openOriginal() {
 }
 
 void Backend::playVideo() {
+    endPlayReport();
     const QUrl url(m_article.mediaUrl);
     if (!m_article.id || !Library::isWebUrl(url)) {
         setStatus(tr("This article has no video to play"));
@@ -1288,8 +1294,9 @@ void Backend::playVideo() {
         setStatus(tr("Cannot play the video: it is on this machine or the local network"), true);
         return;
     }
-    // `readstr play` refuses to run mpv unconfined, and would say so only
-    // on a stderr nobody sees, so the window checks first.
+    // `readstr play` would refuse too, and report it, but in English, as
+    // the CLI speaks, so the window says it in the user's language, and
+    // launches nothing.
     if (!VideoPlayer::canConfine()) {
         setStatus(
             tr("Cannot play the video: this system cannot keep mpv off the local network (it needs Linux 6.7 or later with Landlock)"),
@@ -1306,42 +1313,150 @@ void Backend::playVideo() {
     // VideoProxy). It stays with mpv, so the video plays on after the window
     // closes. "--" ends the options, so no URL can pass for one.
     const QStringList arguments = {QStringLiteral("play"), QStringLiteral("--"), url.toString(QUrl::FullyEncoded)};
-    // Where mpv cannot have a network namespace, or mounts of its own,
-    // `readstr play` notes it on its unseen stderr, so the window says it
-    // too. On a failure that may pass, which the helper would refuse to
-    // start on out of sight, nothing is launched, and the window says why.
-    int probeError = 0;
-    const VideoPlayer::Isolation level = VideoPlayer::isolation(&probeError);
-    if (probeError) {
-        setStatus(tr("Cannot play the video: could not tell how far mpv can be confined: %1")
-                      .arg(qt_error_string(probeError)),
+    // It reports how far it could confine mpv, or why it could not start
+    // it, on this pipe, rather than on a stderr nobody sees, and the window
+    // shows that, not a guess of its own, which a namespace limit changing
+    // meanwhile would make wrong. Close on exec, so no other child of the
+    // window has the write end, and with it open the report never ends.
+    int ends[2];
+    if (pipe2(ends, O_CLOEXEC | O_NONBLOCK) != 0) {
+        const int error = errno;
+        setStatus(tr("Cannot play the video: %1").arg(qt_error_string(error)), true);
+        return;
+    }
+    // A window started with a standard stream closed gets that number for
+    // an end, which the helper refuses, and mpv would take as its own
+    // stream, so each moves above them. A duplicate shares the end's
+    // O_NONBLOCK, and F_DUPFD_CLOEXEC sets its close on exec.
+    for (int &end : ends) {
+        if (end > STDERR_FILENO)
+            continue;
+        const int moved = fcntl(end, F_DUPFD_CLOEXEC, STDERR_FILENO + 1);
+        const int error = errno;
+        ::close(end);
+        end = moved;
+        if (moved < 0) {
+            for (const int other : ends)
+                if (other >= 0)
+                    ::close(other);
+            setStatus(tr("Cannot play the video: %1").arg(qt_error_string(error)), true);
+            return;
+        }
+    }
+    const Launch launched = m_launch(QCoreApplication::applicationFilePath(), arguments, ends[1]);
+    ::close(ends[1]);
+    if (launched != Launch::Started) {
+        ::close(ends[0]);
+        setStatus(launched == Launch::Missing ? tr("Cannot play the video: mpv is not installed")
+                                              : tr("Cannot play the video: mpv did not start"),
                   true);
         return;
     }
-    switch (m_launch(QCoreApplication::applicationFilePath(), arguments)) {
-    case Launch::Started:
-        if (level == VideoPlayer::Isolation::None)
-            setStatus(tr("Playing %1 in mpv. This system cannot give mpv a network of its own (it needs unprivileged user namespaces), so Landlock alone keeps its TCP connections to the proxy's port, at any address, and the D-Bus buses and the other Unix sockets in the file system stay within its reach").arg(m_article.title));
-        else if (level == VideoPlayer::Isolation::Network)
-            setStatus(tr("Playing %1 in mpv. This system cannot give mpv mounts of its own, so the D-Bus buses and the other Unix sockets in the file system stay within its reach").arg(m_article.title));
-        else
-            setStatus(tr("Playing %1 in mpv").arg(m_article.title));
-        break;
-    case Launch::Missing:
-        setStatus(tr("Cannot play the video: mpv is not installed"), true);
-        break;
-    case Launch::Failed:
-        setStatus(tr("Cannot play the video: mpv did not start"), true);
-        break;
+    m_playReport.title = m_article.title;
+    m_playReport.started = false;
+    m_playReport.notifier = new QSocketNotifier(ends[0], QSocketNotifier::Read, this);
+    connect(m_playReport.notifier, &QSocketNotifier::activated, this, &Backend::readPlayReport);
+    setStatus(tr("Starting %1 in mpv…").arg(m_playReport.title));
+}
+
+void Backend::readPlayReport() {
+    QSocketNotifier *const notifier = m_playReport.notifier;
+    if (!notifier)
+        return;
+    char chunk[512];
+    const ssize_t got = ::read(int(notifier->socket()), chunk, sizeof chunk);
+    // The notifier comes back for what is left.
+    if (got < 0 && (errno == EINTR || errno == EAGAIN))
+        return;
+    if (got <= 0) {
+        // The helper ends its report once mpv has started, or with the
+        // reason it did not, so an end before either means it died.
+        const bool started = m_playReport.started;
+        endPlayReport();
+        if (!started)
+            setStatus(tr("Cannot play the video: the video helper stopped before mpv started"), true);
+        return;
+    }
+    m_playReport.line.append(chunk, got);
+    qsizetype newline;
+    while ((newline = m_playReport.line.indexOf('\n')) >= 0) {
+        const QByteArray line = m_playReport.line.left(newline);
+        m_playReport.line.remove(0, newline + 1);
+        // A status shown may have had a slot play another video, whose
+        // report the rest of this one's is not.
+        if (!takePlayReport(line) || m_playReport.notifier != notifier)
+            return;
+    }
+    // A writer gone wrong does not have the window keep all it sends.
+    if (m_playReport.line.size() > VideoPlayer::maxStatusLineBytes) {
+        endPlayReport();
+        setStatus(tr("Cannot play the video: the video helper's report could not be read"), true);
     }
 }
 
-Backend::Launch Backend::launchPlayer(const QString &program, const QStringList &arguments) {
-    // The helper would only fail on its own, out of sight, and a missing
-    // player deserves its own message.
+bool Backend::takePlayReport(const QByteArray &line) {
+    static const QByteArray failed = QByteArray(VideoPlayer::statusFailed);
+    // Copied, as a slot of statusChanged may play another video, which
+    // starts a report of its own; that is also why a report that ends here
+    // ends before its status shows, not after, which would end the new one.
+    const QString title = m_playReport.title;
+    if (line.size() <= VideoPlayer::maxStatusLineBytes) {
+        if (line == VideoPlayer::statusStartedFull || line == VideoPlayer::statusStartedNetwork
+            || line == VideoPlayer::statusStartedNone) {
+            m_playReport.started = true;
+            if (line == VideoPlayer::statusStartedNone)
+                setStatus(tr("Playing %1 in mpv. This system cannot give mpv a network of its own (it needs unprivileged user namespaces), so Landlock alone keeps its TCP connections to the proxy's port, at any address, and the D-Bus buses and the other Unix sockets in the file system stay within its reach").arg(title));
+            else if (line == VideoPlayer::statusStartedNetwork)
+                setStatus(tr("Playing %1 in mpv. This system cannot give mpv mounts of its own, so the D-Bus buses and the other Unix sockets in the file system stay within its reach").arg(title));
+            else
+                setStatus(tr("Playing %1 in mpv").arg(title));
+            return true;
+        }
+        if (line.startsWith(failed)) {
+            endPlayReport();
+            // Anything may write to the pipe, so control and bidirectional
+            // formatting characters, which could garble the status or make
+            // it read differently than it is, do not reach it.
+            setStatus(tr("Cannot play the video: %1").arg(FeedParser::cleanText(QString::fromUtf8(line.mid(failed.size())))),
+                      true);
+            return false;
+        }
+    }
+    endPlayReport();
+    setStatus(tr("Cannot play the video: the video helper's report could not be read"), true);
+    return false;
+}
+
+void Backend::endPlayReport() {
+    if (QSocketNotifier *const notifier = std::exchange(m_playReport.notifier, nullptr)) {
+        // Disabled before its descriptor closes, and deleted later, as this
+        // may run in its own signal.
+        notifier->setEnabled(false);
+        ::close(int(notifier->socket()));
+        notifier->deleteLater();
+    }
+    m_playReport.line.clear();
+}
+
+Backend::Launch Backend::launchPlayer(const QString &program, const QStringList &arguments, int statusFd) {
+    // The helper would only fail on its own, and a missing player deserves
+    // its own message.
     if (QStandardPaths::findExecutable(QStringLiteral("mpv")).isEmpty())
         return Launch::Missing;
-    return QProcess::startDetached(program, arguments) ? Launch::Started : Launch::Failed;
+    QProcess process;
+    process.setProgram(program);
+    process.setArguments(arguments);
+    QProcessEnvironment environment = QProcessEnvironment::systemEnvironment();
+    environment.insert(QString::fromLatin1(VideoPlayer::statusFdVariable), QString::number(statusFd));
+    process.setProcessEnvironment(environment);
+    // Cleared in this child alone, after the fork, so a child another
+    // thread starts meanwhile never has the descriptor.
+    process.setChildProcessModifier([&process, statusFd] {
+        const int flags = fcntl(statusFd, F_GETFD);
+        if (flags < 0 || fcntl(statusFd, F_SETFD, flags & ~FD_CLOEXEC) != 0)
+            process.failChildProcessModifier("could not pass on the status pipe", errno);
+    });
+    return process.startDetached() ? Launch::Started : Launch::Failed;
 }
 
 bool Backend::openLink(const QString &link) {

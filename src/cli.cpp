@@ -9,6 +9,13 @@
 #include <QSet>
 #include <QStandardPaths>
 #include <algorithm>
+#include <csignal>
+#include <ctime>
+#include <fcntl.h>
+#include <pthread.h>
+#include <sys/stat.h>
+#include <unistd.h>
+#include <utility>
 
 #include "discovery.h"
 #include "feedparser.h"
@@ -1147,6 +1154,83 @@ int tags(const QString &command, const QStringList &arguments, QTextStream &out,
     return 0;
 }
 
+// How a start of `readstr play` went, told to the window that launched it
+// on the pipe VideoPlayer::statusFdVariable names, since its stderr goes
+// nowhere the window sees. Run from a terminal, without the variable, it
+// tells nothing, and the notes on stderr stay all there is.
+class PlayReport {
+public:
+    PlayReport() {
+        bool ok = false;
+        const int fd = qEnvironmentVariable(VideoPlayer::statusFdVariable).toInt(&ok);
+        struct stat status{};
+        // Never a standard stream, which a report closes with it.
+        if (!ok || fd <= STDERR_FILENO || fstat(fd, &status) != 0 || !S_ISFIFO(status.st_mode))
+            return;
+        // Only a non-blocking write end, as the window makes it, so a window
+        // that reads no more cannot hold mpv up. Its file status flags are
+        // shared with whoever else holds the pipe, so this checks them
+        // rather than set them.
+        const int flags = fcntl(fd, F_GETFL);
+        if (flags < 0 || (flags & O_ACCMODE) != O_WRONLY || !(flags & O_NONBLOCK))
+            return;
+        // Close on exec, which is this descriptor's alone, so mpv does not
+        // have it. The probe's child, forked without an exec, does until it
+        // exits, but never writes to it.
+        if (fcntl(fd, F_SETFD, FD_CLOEXEC) != 0)
+            return;
+        m_fd = fd;
+    }
+    ~PlayReport() { close(); }
+    PlayReport(const PlayReport &) = delete;
+    PlayReport &operator=(const PlayReport &) = delete;
+
+    // mpv has started with its listener handed over, so the report ends.
+    void started(VideoPlayer::Isolation level) {
+        send(level == VideoPlayer::Isolation::Full      ? VideoPlayer::statusStartedFull
+             : level == VideoPlayer::Isolation::Network ? VideoPlayer::statusStartedNetwork
+                                                        : VideoPlayer::statusStartedNone);
+        close();
+    }
+    // Cut to fit, a quarter of the window's limit in characters being
+    // within it in UTF-8, and within PIPE_BUF, so the line goes in one write.
+    void failed(const QString &message) {
+        send(VideoPlayer::statusFailed + printable(message).left(VideoPlayer::maxStatusLineBytes / 4).toUtf8());
+        close();
+    }
+
+private:
+    void close() {
+        if (m_fd >= 0)
+            ::close(std::exchange(m_fd, -1));
+    }
+    // A write to a window gone raises SIGPIPE, which would end this, and so
+    // mpv's proxy. Ignoring it would pass the disposition on to mpv through
+    // exec, so it is only held back for the write, and taken if raised.
+    void send(const QByteArray &text) {
+        if (m_fd < 0)
+            return;
+        const QByteArray line = text + '\n';
+        sigset_t pipe;
+        sigset_t previous;
+        sigemptyset(&pipe);
+        sigaddset(&pipe, SIGPIPE);
+        pthread_sigmask(SIG_BLOCK, &pipe, &previous);
+        ssize_t written;
+        do
+            written = ::write(m_fd, line.constData(), size_t(line.size()));
+        while (written < 0 && errno == EINTR);
+        if (written < 0 && errno == EPIPE && !sigismember(&previous, SIGPIPE)) {
+            const timespec now{};
+            while (sigtimedwait(&pipe, nullptr, &now) < 0 && errno == EINTR) {
+            }
+        }
+        pthread_sigmask(SIG_SETMASK, &previous, nullptr);
+    }
+
+    int m_fd = -1;
+};
+
 // Plays a video in mpv until mpv exits, with mpv's http and https requests
 // going through a VideoProxy, which refuses this machine and the local
 // network, and mpv in a network namespace of its own where the proxy is all
@@ -1155,30 +1239,36 @@ int tags(const QString &command, const QStringList &arguments, QTextStream &out,
 // mounts that hide them cannot be had, the network namespace still can, and
 // where the namespace cannot be had either, Landlock alone keeps its TCP
 // connections to that port, at any address; a note says which. The window
-// starts this detached, so the video keeps playing after it closes.
+// starts this detached, so the video keeps playing after it closes, and
+// learns how the start went from a PlayReport.
 int play(const QString &command, const QStringList &arguments, QTextStream &, QTextStream &err) {
     static const QString cannotConfine = QStringLiteral(
         "this system cannot keep mpv off the local network (it needs Linux 6.7 or later with Landlock)");
+    PlayReport report;
+    const auto refuse = [&](const QString &message) {
+        report.failed(message);
+        return fail(command, message, err);
+    };
     QStringList rest = arguments;
     if (!rest.isEmpty() && rest.first() == "--")
         rest.removeFirst();
     if (rest.size() != 1)
-        return fail(command, "takes one URL", err);
+        return refuse("takes one URL");
     const QUrl url(rest.first());
     if (!Library::isWebUrl(url))
-        return fail(command, "only http and https URLs can be played", err);
+        return refuse("only http and https URLs can be played");
     if (Fetcher::isLocalHost(url.host()))
-        return fail(command, "refused a host on this machine or the local network", err);
+        return refuse("refused a host on this machine or the local network");
     // The proxy and mpv's options alone leave tcp, tls and httpproxy free to
     // name a local host directly, so without Landlock mpv is not run.
     if (!VideoPlayer::canConfine())
-        return fail(command, cannotConfine, err);
+        return refuse(cannotConfine);
     const QString mpv = QStandardPaths::findExecutable("mpv");
     if (mpv.isEmpty())
-        return fail(command, "mpv is not installed", err);
+        return refuse("mpv is not installed");
     VideoProxy proxy;
     if (!proxy.listen())
-        return fail(command, "could not start the proxy: " + proxy.errorString(), err);
+        return refuse("could not start the proxy: " + proxy.errorString());
 
     QProcess player;
     // mpv talks to the terminal this runs in, if any, and never fills a pipe
@@ -1194,8 +1284,7 @@ int play(const QString &command, const QStringList &arguments, QTextStream &, QT
     int probeError = 0;
     const VideoPlayer::Isolation level = VideoPlayer::isolation(&probeError);
     if (probeError)
-        return fail(command,
-                    "could not tell how far mpv can be confined: " + qt_error_string(probeError), err);
+        return refuse("could not tell how far mpv can be confined: " + qt_error_string(probeError));
     QString handOffFailure;
     if (level != VideoPlayer::Isolation::None) {
         if (level == VideoPlayer::Isolation::Network)
@@ -1205,8 +1294,7 @@ int play(const QString &command, const QStringList &arguments, QTextStream &, QT
         QString error;
         if (!VideoPlayer::isolate(
                 player, proxy, &error, [&handOffFailure](const QString &reason) { handOffFailure = reason; }, level))
-            return fail(command, error.isEmpty() ? cannotConfine : "could not confine mpv: " + error,
-                        err);
+            return refuse(error.isEmpty() ? cannotConfine : "could not confine mpv: " + error);
     } else {
         err << "readstr " << command
             << ": note: this system cannot give mpv a network of its own (it needs unprivileged user namespaces), "
@@ -1214,18 +1302,25 @@ int play(const QString &command, const QStringList &arguments, QTextStream &, QT
                "buses and the other Unix sockets in the file system stay within its reach\n";
         QString error;
         if (!VideoPlayer::confineTcpTo(player, proxy.port(), &error))
-            return fail(command, error.isEmpty() ? cannotConfine : "could not confine mpv: " + error, err);
+            return refuse(error.isEmpty() ? cannotConfine : "could not confine mpv: " + error);
     }
     QEventLoop loop;
     QObject::connect(&player, &QProcess::finished, &loop, &QEventLoop::quit);
     player.start();
     if (!player.waitForStarted(-1))
-        return fail(command, "mpv did not start: " + player.errorString(), err);
+        return refuse("mpv did not start: " + player.errorString());
+    // The listener was handed over, or not, as mpv started, so the outcome
+    // is known now, and the window need not wait for mpv to exit.
+    const QString handOffError = "could not hand mpv's listener to the proxy: " + handOffFailure;
+    if (handOffFailure.isEmpty())
+        report.started(level);
+    else
+        report.failed(handOffError);
     if (player.state() != QProcess::NotRunning)
         loop.exec();
     // mpv was killed for it, so it is what went wrong.
     if (!handOffFailure.isEmpty())
-        return fail(command, "could not hand mpv's listener to the proxy: " + handOffFailure, err);
+        return fail(command, handOffError, err);
     return player.exitStatus() == QProcess::NormalExit && player.exitCode() == 0 ? 0 : 1;
 }
 

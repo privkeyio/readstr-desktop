@@ -338,8 +338,10 @@ which is fetched only when you open that video (never from the list), from
 the public internet only, and kept in the cache directory. `P` (or the Play
 button, or a click on the thumbnail) plays it in `mpv`, through `readstr play`,
 which is started on its own with the video's address and no shell and keeps
-playing after the window closes; the status bar says when mpv is missing or
-does not start. A video or thumbnail address that names this machine or the
+playing after the window closes. It tells the window, over a pipe, how its
+start went: the status bar says it is starting mpv until then, and then that
+the video is playing, with how far mpv could be confined (see below), or why
+it could not be played, mpv missing or not starting among the reasons. A video or thumbnail address that names this machine or the
 local network is never used, since someone else's event chose it. Nor is a
 public name that resolves to a local address: readstr looks the name up
 itself and fetches the thumbnail from the address it checked, so a second DNS

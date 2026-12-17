@@ -118,12 +118,24 @@ inline constexpr char formatWhitelist[] =
 // mpv's options for playing `url` through the proxy at 127.0.0.1:`port`,
 // with "--" before the URL so no URL can pass for an option.
 QStringList mpvArguments(quint16 port, const QUrl &url);
+// The variable naming the descriptor, the write end of a pipe the window
+// reads, on which `readstr play` reports how its start went, in one line:
+// "started full", "started network" or "started none" for the isolation mpv
+// got, once it has started, or "failed " and the reason.
+inline constexpr char statusFdVariable[] = "READSTR_PLAY_STATUS_FD";
+// Those lines, and the start of a failure's, as both sides spell them.
+inline constexpr char statusStartedFull[] = "started full";
+inline constexpr char statusStartedNetwork[] = "started network";
+inline constexpr char statusStartedNone[] = "started none";
+inline constexpr char statusFailed[] = "failed ";
+// The longest line the window reads there, past which it stops reading.
+inline constexpr int maxStatusLineBytes = 4096;
 // mpv's environment: `base` with no_proxy gone, which FFmpeg would follow
 // to skip the proxy, and the proxy as http_proxy and https_proxy for any
 // helper mpv runs. DBUS_SESSION_BUS_ADDRESS and DBUS_SYSTEM_BUS_ADDRESS go
 // too, since a bus can start any program outside mpv's confinement (the
 // session bus's systemd --user, for one) and hold readstr's secrets (the
-// Secret Service).
+// Secret Service), and statusFdVariable, which names no descriptor of mpv's.
 QProcessEnvironment mpvEnvironment(quint16 port, QProcessEnvironment base);
 // The Landlock ABI this kernel offers, or 0 without Landlock or when this
 // build's headers predate its network rules. From 4 it can confine a

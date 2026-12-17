@@ -642,7 +642,8 @@ QStringList mpvArguments(quint16 port, const QUrl &url) {
 
 QProcessEnvironment mpvEnvironment(quint16 port, QProcessEnvironment base) {
     for (const char *name :
-         {"no_proxy", "NO_PROXY", "DBUS_SESSION_BUS_ADDRESS", "DBUS_SYSTEM_BUS_ADDRESS", "SSH_AUTH_SOCK"})
+         {"no_proxy", "NO_PROXY", "DBUS_SESSION_BUS_ADDRESS", "DBUS_SYSTEM_BUS_ADDRESS", "SSH_AUTH_SOCK",
+          statusFdVariable})
         base.remove(QString::fromLatin1(name));
     const QString proxy = QStringLiteral("http://127.0.0.1:%1").arg(port);
     for (const char *name : {"http_proxy", "https_proxy", "HTTP_PROXY", "HTTPS_PROXY"})
