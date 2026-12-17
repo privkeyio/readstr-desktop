@@ -1700,6 +1700,20 @@ QString planFiles(FileRules &files, OwnDirectories &own, const QProcessEnvironme
             const QByteArray root(hiding->hidden[i].path);
             if (!bytes.startsWith(root + '/'))
                 continue;
+            // What planHiding() kept beneath it, such as an X cookie there,
+            // comes back with it instead, and so is writable like the rest of
+            // it; putting it back on its own first would leave the directory
+            // made already, and so nothing to mount it on.
+            const QByteArray inside = bytes + '/';
+            int count = 0;
+            for (int j = 0; j < hiding->keptCount; ++j) {
+                if (QByteArray(hiding->kept[j].path).startsWith(inside))
+                    continue;
+                if (count != j)
+                    hiding->kept[count] = hiding->kept[j];
+                ++count;
+            }
+            hiding->keptCount = count;
             const auto status = statusOf(directory);
             if (hiding->keptCount == Hiding::maxKept || !status
                 || !copyPath(hiding->kept[hiding->keptCount].path, directory))

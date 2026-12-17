@@ -29846,6 +29846,7 @@ while IFS= read -r line; do printf '%s\n' "${line%$'\r'}"; done <&3 > "$READSTR_
                          qPrintable(lines(".proxy").join('|')));
                 QCOMPARE(lines(".direct"), QStringList{"refused"});
                 QCOMPARE(lines(".args").size(), 8);
+                wroteOwn();
                 VideoPlayer::setIsolationFaultForTests(VideoPlayer::IsolationFault::None);
             }
 
@@ -30074,7 +30075,9 @@ while IFS= read -r line; do printf '%s\n' "${line%$'\r'}"; done <&3 > "$READSTR_
         // home directory and a directory; a runtime directory; and a /run
         // and a /tmp of the test's.
         QTemporaryDir dir;
+        QVERIFY(dir.isValid());
         const QString root = QFileInfo(dir.path()).canonicalFilePath();
+        QVERIFY(!root.isEmpty());
         const QString home = root + "/users/home";
         for (const char *path :
              {"users/home/.config/hypr", "users/home/.config/systemd/user", "users/home/.config/mpv/scripts",
@@ -30105,13 +30108,16 @@ while IFS= read -r line; do printf '%s\n' "${line%$'\r'}"; done <&3 > "$READSTR_
         }
         const QString ownCache = root + "/readstr/cache/mpv/cache";
         const QString ownState = root + "/readstr/data/mpv/state";
-        // A file in the system's /tmp, where the test's directory is, and
-        // one in the system's /dev/shm.
+        // A file in the system's /tmp, where the test's directory is, one in
+        // the system's /dev/shm, and one of the host's there before mpv
+        // starts.
         const QString hostTmp = root + ".x";
         const QString shm = "/dev/shm/readstr-test-" + QFileInfo(root).fileName();
-        const auto removeHostFiles = qScopeGuard([&hostTmp, &shm] {
+        const QString hostShm = shm + ".host";
+        const auto removeHostFiles = qScopeGuard([&hostTmp, &shm, &hostShm] {
             QFile::remove(hostTmp);
             QFile::remove(shm);
+            QFile::remove(hostShm);
         });
         // Whether the system's /dev/shm takes a file at all, without which
         // mpv cannot write there either outside its own mounts.
@@ -30121,6 +30127,11 @@ while IFS= read -r line; do printf '%s\n' "${line%$'\r'}"; done <&3 > "$READSTR_
             fd >= 0) {
             ::close(fd);
             shmWritable = ::unlink(QFile::encodeName(shm + ".probe").constData()) == 0;
+        }
+        bool hostShmMade = false;
+        if (shmWritable) {
+            QFile file(hostShm);
+            hostShmMade = file.open(QIODevice::NewOnly | QIODevice::WriteOnly) && file.write("x") == 1;
         }
         // Whether the scripts here run at all, outside the confinement, as
         // they would not where the temporary directory is mounted noexec.
@@ -30177,6 +30188,10 @@ while IFS= read -r line; do printf '%s\n' "${line%$'\r'}"; done <&3 > "$READSTR_
         const bool hasShm = QFileInfo("/dev/shm").isDir();
         if (hasShm)
             checks << std::make_tuple(shm, Write, QString("shm"));
+        // Landlock lets mpv read the host's /dev/shm as well as write there;
+        // its own tmpfs there hides what the host has.
+        if (hostShmMade)
+            checks << std::make_tuple(hostShm, Read, QString("hostShm"));
         if (!device.isEmpty())
             checks << std::make_tuple(device, Write, eacces);
         QStringList lists[3];
@@ -30242,6 +30257,7 @@ while IFS= read -r line; do printf '%s\n' "${line%$'\r'}"; done <&3 > "$READSTR_
                                        : expected == "runtime" ? (full ? QString::number(ENOENT) : eacces)
                                        : expected == "readstr" ? eacces
                                        : expected == "shm"     ? QString("ok")
+                                       : expected == "hostShm" ? (full ? QString::number(ENOENT) : QString("ok"))
                                                                : expected;
                 if (got != wanted)
                     wrong << QString("%1 %2: %3").arg(keys[kind], path, got);
@@ -30310,28 +30326,31 @@ while IFS= read -r line; do printf '%s\n' "${line%$'\r'}"; done <&3 > "$READSTR_
         // directory mpv may read, are made then and kept out, so that what
         // readstr puts there later is out of its reach.
         const QString later = root + "/side/later";
+        int madeLater = 0;
         report = runConfinedChild(
             [&](QProcess &child, VideoProxy &proxy, QString *refusal) {
                 const bool done = VideoPlayer::confineTcpTo(child, proxy.port(), refusal);
-                for (const char *path : {"/config", "/data"}) {
-                    QDir().mkpath(later + path);
+                for (const char *path : {"/config", "/data", "/cache"}) {
                     QFile file(later + path + "/library");
-                    if (file.open(QIODevice::WriteOnly))
-                        file.write("x");
+                    if (QDir().mkpath(later + path) && file.open(QIODevice::WriteOnly) && file.write("x") == 1)
+                        ++madeLater;
                 }
                 return done;
             },
             [&](QProcessEnvironment &environment) {
                 environment.insert("HOME", home);
                 environment.insert("READSTR_TEST_CHILD_READS",
-                                   QStringList{later + "/config/library", later + "/data/library", root + "/side/file"}
+                                   QStringList{later + "/config/library", later + "/data/library",
+                                               later + "/cache/library", root + "/side/file"}
                                        .join('\n'));
             },
             later);
+        QCOMPARE(madeLater, 3);
         QVERIFY2(!report.contains("error"), qPrintable(report.value("error")));
         QCOMPARE(report.value("read0"), eacces);
         QCOMPARE(report.value("read1"), eacces);
-        QCOMPARE(report.value("read2"), QString("ok"));
+        QCOMPARE(report.value("read2"), eacces);
+        QCOMPARE(report.value("read3"), QString("ok"));
 
         // mpv's own cache directory gone once the rules are planned fails
         // the start, rather than leave mpv told to write where it cannot.
@@ -30455,6 +30474,7 @@ while IFS= read -r line; do printf '%s\n' "${line%$'\r'}"; done <&3 > "$READSTR_
         // rather than the files left unconfined, and mpv's own directories
         // are not made.
         QTemporaryDir dir;
+        QVERIFY(dir.isValid());
         QVERIFY(QDir(dir.path()).mkpath("users/home"));
         qputenv("READSTR_HOME", dir.filePath("readstr").toUtf8());
         for (int i = 0; i < 1100; ++i) {
@@ -30500,7 +30520,9 @@ while IFS= read -r line; do printf '%s\n' "${line%$'\r'}"; done <&3 > "$READSTR_
         // and state directories are put back, writable, and the rest of its
         // own /tmp stays writable too.
         QTemporaryDir system;
+        QVERIFY(system.isValid());
         const QString root = QFileInfo(system.path()).canonicalFilePath();
+        QVERIFY(!root.isEmpty());
         QVERIFY(QDir(root).mkpath("run") && QDir(root).mkpath("tmp/readstr/config"));
         {
             QFile file(root + "/tmp/readstr/config/secret");
@@ -30533,6 +30555,62 @@ while IFS= read -r line; do printf '%s\n' "${line%$'\r'}"; done <&3 > "$READSTR_
         QVERIFY(QFileInfo::exists(ownCache + "/x-full"));
         QVERIFY(QFileInfo::exists(ownState + "/x-full"));
         QVERIFY(!QFileInfo::exists(root + "/tmp/elsewhere"));
+    }
+
+    void isolatedMpvKeepsAnXCookieInItsOwnDirectories()
+    {
+        if (VideoPlayer::landlockAbi() < 4)
+            QSKIP("this kernel has no Landlock 4 to run mpv confined with");
+        const auto restore = qScopeGuard([] {
+            VideoPlayer::setIsolationForTests(std::nullopt);
+            VideoPlayer::setSystemDirsForTests(std::nullopt);
+        });
+        VideoPlayer::setIsolationForTests(std::nullopt);
+        int probeError = 0;
+        const VideoPlayer::Isolation level = VideoPlayer::isolation(&probeError);
+        QCOMPARE(probeError, 0);
+        if (level != VideoPlayer::Isolation::Full)
+            QSKIP("this system does not allow the mounts that hide Unix sockets");
+        // readstr's directories in the /tmp mpv's own tmpfs covers, with the
+        // X cookie, which mpv keeps where there is no Wayland socket, in
+        // mpv's own cache directory: it comes back with that directory,
+        // rather than on its own before it, and mpv starts, reads it, and
+        // writes in its own directories.
+        QTemporaryDir system;
+        QVERIFY(system.isValid());
+        const QString root = QFileInfo(system.path()).canonicalFilePath();
+        QVERIFY(!root.isEmpty());
+        const QString readstrHome = root + "/tmp/readstr";
+        const QString ownCache = readstrHome + "/cache/mpv/cache";
+        const QString ownState = readstrHome + "/data/mpv/state";
+        const QString cookie = ownCache + "/xauth";
+        QVERIFY(QDir(root).mkpath("run") && QDir().mkpath(ownCache));
+        {
+            QFile file(cookie);
+            QVERIFY(file.open(QIODevice::WriteOnly) && file.write("x") == 1);
+        }
+        VideoPlayer::setSystemDirsForTests(VideoPlayer::SystemDirs{root + "/run", root + "/tmp"});
+        const QMap<QString, QString> report = runConfinedChild(
+            [](QProcess &child, VideoProxy &proxy, QString *refusal) {
+                return VideoPlayer::isolate(child, proxy, refusal, {}, VideoPlayer::Isolation::Full);
+            },
+            [&](QProcessEnvironment &environment) {
+                environment.remove("WAYLAND_DISPLAY");
+                environment.insert("DISPLAY", ":0");
+                environment.insert("XAUTHORITY", cookie);
+                environment.insert("READSTR_TEST_CHILD_OWN", "x-cookie");
+                environment.insert("READSTR_TEST_CHILD_READS", cookie);
+            },
+            readstrHome);
+        QVERIFY2(!report.contains("error"), qPrintable(report.value("error")));
+        QCOMPARE(report.value("exit"), QString("normal"));
+        QCOMPARE(report.value("cacheHome"), ownCache);
+        QCOMPARE(report.value("stateHome"), ownState);
+        QCOMPARE(report.value("read0"), QString("ok"));
+        QCOMPARE(report.value("cacheMade"), QString("ok"));
+        QCOMPARE(report.value("stateMade"), QString("ok"));
+        QVERIFY(QFileInfo::exists(ownCache + "/x-cookie"));
+        QVERIFY(QFileInfo::exists(ownState + "/x-cookie"));
     }
 
     void isolatedMpvSeesOnlyTheSocketsVideoNeeds_data()
