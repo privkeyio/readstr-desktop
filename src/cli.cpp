@@ -1212,8 +1212,9 @@ int play(const QString &command, const QStringList &arguments, QTextStream &, QT
             << ": note: this system cannot give mpv a network of its own (it needs unprivileged user namespaces), "
                "so Landlock alone keeps its TCP connections to the proxy's port, at any address, and the D-Bus "
                "buses and the other Unix sockets in the file system stay within its reach\n";
-        if (!VideoPlayer::confineTcpTo(player, proxy.port()))
-            return fail(command, cannotConfine, err);
+        QString error;
+        if (!VideoPlayer::confineTcpTo(player, proxy.port(), &error))
+            return fail(command, error.isEmpty() ? cannotConfine : "could not confine mpv: " + error, err);
     }
     QEventLoop loop;
     QObject::connect(&player, &QProcess::finished, &loop, &QEventLoop::quit);
