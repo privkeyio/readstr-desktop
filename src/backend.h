@@ -34,6 +34,7 @@
 
 class FilePicker;
 class QQuickTextDocument;
+class QSocketNotifier;
 class LibraryWorker;
 
 // The facade QML talks to as `backend`: the sources and articles models, the
@@ -498,12 +499,16 @@ public:
     // How copyNpub() reaches the clipboard; tests replace it.
     void setClipboardWriter(std::function<void(const QString &)> writer) { m_writeClipboard = std::move(writer); }
     enum class Launch { Started, Missing, Failed };
-    using Launcher = std::function<Launch(const QString &program, const QStringList &arguments)>;
+    // `statusFd` is the write end of the pipe `readstr play` reports on (see
+    // VideoPlayer::statusFdVariable), close on exec, which the launcher is
+    // to pass on to `program` alone, and the window closes once it returns.
+    using Launcher = std::function<Launch(const QString &program, const QStringList &arguments, int statusFd)>;
     // How a video reaches its player, `readstr play`; tests replace it.
     void setLauncher(Launcher launcher) { m_launch = std::move(launcher); }
-    // Starts `program` on its own, with no shell, or says that mpv, which it
-    // runs, is not on PATH.
-    static Launch launchPlayer(const QString &program, const QStringList &arguments);
+    // Starts `program` on its own, with no shell, and `statusFd` open in it
+    // and named in its environment, or says that mpv, which it runs, is not
+    // on PATH.
+    static Launch launchPlayer(const QString &program, const QStringList &arguments, int statusFd);
     // Where the sync account's signing key is kept. Without a store, as in
     // tests that do not set one, no key can be kept.
     void setKeyStore(KeyStore *keyStore);
@@ -724,6 +729,16 @@ private:
                              const std::shared_ptr<UndoState> &state, const Finished &finished);
 
     void setStatus(const QString &message, bool error = false);
+    // Reads what `readstr play` reports, and shows it.
+    void readPlayReport();
+    // Shows one line of it, and returns false where the report ends there.
+    bool takePlayReport(const QByteArray &line);
+    // Shows what the report says, or, while the approval cue is up, keeps it
+    // for when the signer has answered, as the report comes on its own.
+    void showPlayStatus(const QString &message, bool error = false);
+    // Stops reading it, so a report that comes late, for a video played
+    // before the last, shows nothing.
+    void endPlayReport();
     void loadFilterRules();
     // Saves m_filterRules, then shows the library as they leave it.
     void saveFilterRules(const Finished &finished = {}, const std::shared_ptr<UndoState> &undo = {});
@@ -884,6 +899,8 @@ private:
     void setRemoteError(const QString &error);
     // The approval page of a request still waiting, the pairing's first.
     QString currentAuthUrl() const;
+    // The status shown while a remote signer waits for the user.
+    static QString approvalStatus() { return tr("Approve the request in your signer app"); }
     void updateRemoteWaiting();
     // Drops the signer and any read of the key still out, so neither signs
     // again, failing with `error` every sign not answered yet.
@@ -917,6 +934,14 @@ private:
     std::function<bool(const QUrl &)> m_openUrl;
     std::function<void(const QString &)> m_writeClipboard;
     Launcher m_launch;
+    // What the `readstr play` launched last reports, until it is done.
+    struct PlayReport {
+        QSocketNotifier *notifier = nullptr;
+        // The video's title, for the article shown may change meanwhile.
+        QString title;
+        QByteArray line;
+        bool started = false;
+    } m_playReport;
     bool m_closing = false;
     QList<std::shared_ptr<UserWrite>> m_userWrites;
     QHash<qint64, PendingFlags> m_pendingFlags;
