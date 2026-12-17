@@ -910,6 +910,7 @@ struct Hiding {
     static constexpr int maxKept = 14;
     static constexpr int ownKept = 2;
     static constexpr int maxCovered = 8;
+    static constexpr int maxRefused = 16;
     struct Hidden {
         char path[PATH_MAX] = {};
         // The tmpfs's mount options, one of the constants below.
@@ -930,7 +931,7 @@ struct Hiding {
         // What a Link points to.
         char target[PATH_MAX] = {};
     };
-    // Where a D-Bus or SSH agent socket outside the hidden directories is.
+    // Where a D-Bus, SSH agent or PipeWire manager socket is.
     struct Covered {
         char path[PATH_MAX] = {};
     };
@@ -944,6 +945,11 @@ struct Hiding {
     // Sockets each to be covered by /dev/null.
     Covered covered[maxCovered];
     int coveredCount = 0;
+    // The D-Bus, SSH agent and PipeWire manager sockets in the hidden
+    // directories, which the tmpfs hides and so nothing covers, unless one
+    // of mpv's own directories brings them back (see planFiles()).
+    Covered refused[maxRefused];
+    int refusedCount = 0;
     // A PipeWire socket is there for mpv, so PulseAudio's is not kept.
     bool pipeWire = false;
     // $PIPEWIRE_REMOTE names no socket mpv may use, so it is taken out of
@@ -1116,6 +1122,21 @@ QString planHiding(Hiding &hiding, const QProcessEnvironment &environment) {
     // Where those sockets are, and PipeWire's manager's, so that no
     // symbolic link to one is followed to keep it.
     QStringList refused;
+    // Covers the socket at `at`, by its own path, where it is outside the
+    // hidden directories, and notes one in them. Returns why, when it does
+    // not fit.
+    const auto coverOutside = [&](const QString &at) -> QString {
+        if (at.isEmpty() || covered.contains(at))
+            return {};
+        const bool inside = !hiddenRoot(at).isEmpty();
+        if (inside ? hiding.refusedCount == Hiding::maxRefused : hiding.coveredCount == Hiding::maxCovered)
+            return tooMany;
+        if (!copyPath(inside ? hiding.refused[hiding.refusedCount++].path : hiding.covered[hiding.coveredCount++].path,
+                      at))
+            return tooLong;
+        covered << at;
+        return {};
+    };
     for (const QString &bus : std::as_const(buses)) {
         const auto status = statusOf(bus, true);
         if (!bus.startsWith(QLatin1Char('/')) || !status || !S_ISSOCK(status->st_mode))
@@ -1125,13 +1146,8 @@ QString planHiding(Hiding &hiding, const QProcessEnvironment &environment) {
             busIds << id;
         const QString at = QFileInfo(bus).canonicalFilePath();
         refused << at;
-        if (at.isEmpty() || !hiddenRoot(at).isEmpty() || covered.contains(at))
-            continue;
-        if (hiding.coveredCount == Hiding::maxCovered)
-            return tooMany;
-        if (!copyPath(hiding.covered[hiding.coveredCount++].path, at))
-            return tooLong;
-        covered << at;
+        if (const QString problem = coverOutside(at); !problem.isEmpty())
+            return problem;
     }
 
     // Where the program looks for the socket `name`, relative to the
@@ -1154,18 +1170,6 @@ QString planHiding(Hiding &hiding, const QProcessEnvironment &environment) {
     const QString pipeWireRuntimeName = environment.value(QStringLiteral("PIPEWIRE_RUNTIME_DIR"));
     const QString pipeWireRuntime = pipeWireRuntimeName.isEmpty() ? runtime : hidableDirectory(pipeWireRuntimeName);
     const auto pipeWirePath = [&](const QString &name) { return socketIn(pipeWireRuntime, name); };
-    // Covers the socket at `at`, by its own path, where it is outside the
-    // hidden directories. Returns why, when it does not fit.
-    const auto coverOutside = [&](const QString &at) -> QString {
-        if (at.isEmpty() || !hiddenRoot(at).isEmpty() || covered.contains(at))
-            return {};
-        if (hiding.coveredCount == Hiding::maxCovered)
-            return tooMany;
-        if (!copyPath(hiding.covered[hiding.coveredCount++].path, at))
-            return tooLong;
-        covered << at;
-        return {};
-    };
     // PipeWire's manager sockets, which can change the graph, in its runtime
     // directory and in the user's, are kept under no name, a hard link's
     // included, and, outside the hidden directories, covered, as is where a
@@ -1723,6 +1727,22 @@ QString planFiles(FileRules &files, OwnDirectories &own, const QProcessEnvironme
             entry.rootLength = int(root.size());
             entry.device = status->st_dev;
             entry.inode = status->st_ino;
+            // A socket refused beneath it comes back with it too, and so is
+            // covered there, once it is put back; or, where that does not
+            // fit, mpv does not start.
+            for (int j = 0; j < hiding->refusedCount; ++j) {
+                const Hiding::Covered &socket = hiding->refused[j];
+                if (!QByteArray(socket.path).startsWith(inside)
+                    || std::any_of(hiding->covered, hiding->covered + hiding->coveredCount,
+                                   [&socket](const Hiding::Covered &other) {
+                                       return std::strcmp(other.path, socket.path) == 0;
+                                   }))
+                    continue;
+                if (hiding->coveredCount == Hiding::maxCovered)
+                    return QStringLiteral("there are more sockets to cover in its own cache and state directories "
+                                          "than it can take");
+                hiding->covered[hiding->coveredCount++] = socket;
+            }
             break;
         }
     }

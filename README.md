@@ -400,7 +400,8 @@ finding the GPU, and on NixOS `/run/opengl-driver` and
 `$XAUTHORITY` file if it was hidden, come back only when there is no
 Wayland socket, where mpv needs X11 to show the video; one in mpv's own
 cache or state directory (below) comes back with that directory, and is
-writable like the rest of it. Each is put back as
+writable like the rest of it, while a bus, SSH agent or PipeWire manager
+socket in there stays covered by `/dev/null`. Each is put back as
 the very file that was there when mpv started, never through a symbolic
 link but a `$WAYLAND_DISPLAY` that is one to a `wayland-` socket, whose own
 path mpv is then told, and none that is a D-Bus or PipeWire manager socket

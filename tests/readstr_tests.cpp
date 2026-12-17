@@ -30575,7 +30575,8 @@ while IFS= read -r line; do printf '%s\n' "${line%$'\r'}"; done <&3 > "$READSTR_
         // X cookie, which mpv keeps where there is no Wayland socket, in
         // mpv's own cache directory: it comes back with that directory,
         // rather than on its own before it, and mpv starts, reads it, and
-        // writes in its own directories.
+        // writes in its own directories. An SSH agent's socket there, which
+        // the tmpfs would hide, comes back with it, and is covered there.
         QTemporaryDir system;
         QVERIFY(system.isValid());
         const QString root = QFileInfo(system.path()).canonicalFilePath();
@@ -30584,11 +30585,15 @@ while IFS= read -r line; do printf '%s\n' "${line%$'\r'}"; done <&3 > "$READSTR_
         const QString ownCache = readstrHome + "/cache/mpv/cache";
         const QString ownState = readstrHome + "/data/mpv/state";
         const QString cookie = ownCache + "/xauth";
+        const QString agent = ownCache + "/agent";
         QVERIFY(QDir(root).mkpath("run") && QDir().mkpath(ownCache));
         {
             QFile file(cookie);
             QVERIFY(file.open(QIODevice::WriteOnly) && file.write("x") == 1);
         }
+        QLocalServer agentListener;
+        const auto closeAgent = qScopeGuard([&agentListener] { agentListener.close(); });
+        QVERIFY2(agentListener.listen(agent), qPrintable(agentListener.errorString()));
         VideoPlayer::setSystemDirsForTests(VideoPlayer::SystemDirs{root + "/run", root + "/tmp"});
         const QMap<QString, QString> report = runConfinedChild(
             [](QProcess &child, VideoProxy &proxy, QString *refusal) {
@@ -30600,12 +30605,15 @@ while IFS= read -r line; do printf '%s\n' "${line%$'\r'}"; done <&3 > "$READSTR_
                 environment.insert("XAUTHORITY", cookie);
                 environment.insert("READSTR_TEST_CHILD_OWN", "x-cookie");
                 environment.insert("READSTR_TEST_CHILD_READS", cookie);
+                environment.insert("SSH_AUTH_SOCK", agent);
+                environment.insert("READSTR_TEST_CHILD_PATHS", agent);
             },
             readstrHome);
         QVERIFY2(!report.contains("error"), qPrintable(report.value("error")));
         QCOMPARE(report.value("exit"), QString("normal"));
         QCOMPARE(report.value("cacheHome"), ownCache);
         QCOMPARE(report.value("stateHome"), ownState);
+        QCOMPARE(report.value("path0"), QString("error %1").arg(ECONNREFUSED));
         QCOMPARE(report.value("read0"), QString("ok"));
         QCOMPARE(report.value("cacheMade"), QString("ok"));
         QCOMPARE(report.value("stateMade"), QString("ok"));
