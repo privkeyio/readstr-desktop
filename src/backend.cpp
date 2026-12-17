@@ -1374,7 +1374,7 @@ void Backend::readPlayReport() {
         const bool started = m_playReport.started;
         endPlayReport();
         if (!started)
-            setStatus(tr("Cannot play the video: the video helper stopped before mpv started"), true);
+            showPlayStatus(tr("Cannot play the video: the video helper stopped before mpv started"), true);
         return;
     }
     m_playReport.line.append(chunk, got);
@@ -1390,7 +1390,7 @@ void Backend::readPlayReport() {
     // A writer gone wrong does not have the window keep all it sends.
     if (m_playReport.line.size() > VideoPlayer::maxStatusLineBytes) {
         endPlayReport();
-        setStatus(tr("Cannot play the video: the video helper's report could not be read"), true);
+        showPlayStatus(tr("Cannot play the video: the video helper's report could not be read"), true);
     }
 }
 
@@ -1405,11 +1405,11 @@ bool Backend::takePlayReport(const QByteArray &line) {
             || line == VideoPlayer::statusStartedNone) {
             m_playReport.started = true;
             if (line == VideoPlayer::statusStartedNone)
-                setStatus(tr("Playing %1 in mpv. This system cannot give mpv a network of its own (it needs unprivileged user namespaces), so Landlock alone keeps its TCP connections to the proxy's port, at any address, and the D-Bus buses and the other Unix sockets in the file system stay within its reach").arg(title));
+                showPlayStatus(tr("Playing %1 in mpv. This system cannot give mpv a network of its own (it needs unprivileged user namespaces), so Landlock alone keeps its TCP connections to the proxy's port, at any address, and the D-Bus buses and the other Unix sockets in the file system stay within its reach").arg(title));
             else if (line == VideoPlayer::statusStartedNetwork)
-                setStatus(tr("Playing %1 in mpv. This system cannot give mpv mounts of its own, so the D-Bus buses and the other Unix sockets in the file system stay within its reach").arg(title));
+                showPlayStatus(tr("Playing %1 in mpv. This system cannot give mpv mounts of its own, so the D-Bus buses and the other Unix sockets in the file system stay within its reach").arg(title));
             else
-                setStatus(tr("Playing %1 in mpv").arg(title));
+                showPlayStatus(tr("Playing %1 in mpv").arg(title));
             return true;
         }
         if (line.startsWith(failed)) {
@@ -1417,14 +1417,25 @@ bool Backend::takePlayReport(const QByteArray &line) {
             // Anything may write to the pipe, so control and bidirectional
             // formatting characters, which could garble the status or make
             // it read differently than it is, do not reach it.
-            setStatus(tr("Cannot play the video: %1").arg(FeedParser::cleanText(QString::fromUtf8(line.mid(failed.size())))),
-                      true);
+            showPlayStatus(
+                tr("Cannot play the video: %1").arg(FeedParser::cleanText(QString::fromUtf8(line.mid(failed.size())))),
+                true);
             return false;
         }
     }
     endPlayReport();
-    setStatus(tr("Cannot play the video: the video helper's report could not be read"), true);
+    showPlayStatus(tr("Cannot play the video: the video helper's report could not be read"), true);
     return false;
+}
+
+void Backend::showPlayStatus(const QString &message, bool error) {
+    // Shown once the signer has answered; a status that replaced the cue
+    // meanwhile would not give it back, so then this shows at once.
+    if (m_remoteWaiting && m_status == approvalStatus()) {
+        m_statusBeforeApproval = {message, error};
+        return;
+    }
+    setStatus(message, error);
 }
 
 void Backend::endPlayReport() {
@@ -2136,7 +2147,7 @@ void Backend::updateRemoteWaiting() {
         m_remoteWaiting = waiting;
         // In the status bar too, as a publish signs on its own, dialog or
         // not; what it said before comes back once the signer has answered.
-        const QString approve = tr("Approve the request in your signer app");
+        const QString approve = approvalStatus();
         if (waiting) {
             m_statusBeforeApproval = {m_status, m_statusError};
             setStatus(approve);

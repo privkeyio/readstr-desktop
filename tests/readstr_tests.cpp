@@ -29163,8 +29163,22 @@ private slots:
             helper = fcntl(statusFd, F_DUPFD_CLOEXEC, 3);
             return answer;
         });
+        // A line longer than a page goes in two writes, the second once the
+        // window has drained the first, as Linux before 5.14 gives a user at
+        // the pipe soft limit a pipe of one page, which would cut it short.
         const auto say = [&helper](const QByteArray &text) {
-            QCOMPARE(::write(helper, text.constData(), size_t(text.size())), ssize_t(text.size()));
+            constexpr qsizetype page = 4096;
+            const QByteArray first = text.left(page);
+            QCOMPARE(::write(helper, first.constData(), size_t(first.size())), ssize_t(first.size()));
+            if (text.size() <= page)
+                return;
+            const auto pending = [&helper] {
+                int bytes = -1;
+                return ::ioctl(helper, FIONREAD, &bytes) == 0 ? bytes : -1;
+            };
+            QTRY_COMPARE(pending(), 0);
+            const QByteArray rest = text.mid(page);
+            QCOMPARE(::write(helper, rest.constData(), size_t(rest.size())), ssize_t(rest.size()));
         };
         // Whether the window has closed its end of the pipe `fd` writes to.
         const auto unread = [](int fd) {
@@ -29364,6 +29378,100 @@ private slots:
                  Backend::Launch::Missing);
     }
 
+    // A report comes on its own, so one that comes while a remote signer
+    // waits does not take the approval cue away: it shows once the signer
+    // has answered.
+    void backendKeepsTheApprovalCueThroughAPlayReport()
+    {
+        QTemporaryDir dir;
+        FakeRelay relay;
+        relay.honourFilters = true;
+        const EnvironmentGuard guard({"READSTR_HOME"});
+        qputenv("READSTR_HOME", dir.path().toUtf8());
+        seedSyncAccount();
+        seedVideos(QUrl("http://127.0.0.1:1/a.jpg"), QUrl("http://127.0.0.1:1/b.jpg"));
+        const auto restore = qScopeGuard([] { VideoPlayer::setConfinementForTests(std::nullopt); });
+        VideoPlayer::setConfinementForTests(true);
+        FakeBunker bunker(relay);
+        FakeKeyStore keys;
+        Backend backend;
+        backend.setRelays({relay.url()});
+        backend.setRemoteSignerLimits(quickRemoteLimits());
+        backend.setKeyStore(&keys);
+        QTRY_VERIFY(backend.signingKeyChecked() && !backend.signingBusy());
+        QVERIFY(backend.connectBunker(bunker.uri(relay.url())));
+        QTRY_VERIFY(backend.remoteSignerPaired());
+        QTRY_VERIFY(!backend.remoteConnecting());
+        int helper = -1;
+        const auto closeHelper = [&helper] {
+            if (helper >= 0)
+                ::close(std::exchange(helper, -1));
+        };
+        const auto cleanup = qScopeGuard(closeHelper);
+        backend.setLauncher([&](const QString &, const QStringList &, int statusFd) {
+            closeHelper();
+            helper = fcntl(statusFd, F_DUPFD_CLOEXEC, 3);
+            return Backend::Launch::Started;
+        });
+        const auto say = [&helper](const QByteArray &text) {
+            QCOMPARE(::write(helper, text.constData(), size_t(text.size())), ssize_t(text.size()));
+        };
+        // Whether the window has read all the helper wrote.
+        const auto drained = [&helper] {
+            int bytes = -1;
+            return ::ioctl(helper, FIONREAD, &bytes) == 0 && bytes == 0;
+        };
+        const QString approve = "Approve the request in your signer app";
+        backend.selectArticle(0);
+        QList<std::shared_ptr<Signed>> signs;
+        const auto waitForSigner = [&] {
+            bunker.hold = true;
+            signs << std::make_shared<Signed>();
+            backend.sign(signingDraft(), signs.last()->done());
+            QTRY_VERIFY(backend.remoteSignerWaiting());
+            QCOMPARE(backend.status(), approve);
+        };
+        const auto answerSigner = [&] {
+            bunker.hold = false;
+            bunker.answerHeld();
+            QTRY_COMPARE(signs.last()->answers, 1);
+            QTRY_VERIFY(!backend.remoteSignerWaiting());
+        };
+
+        backend.playVideo();
+        QCOMPARE(backend.status(), QString("Starting Slow in mpv…"));
+        waitForSigner();
+        say("started full\n");
+        QTRY_VERIFY(drained());
+        QCOMPARE(backend.status(), approve);
+        QVERIFY(!backend.statusError());
+        answerSigner();
+        QCOMPARE(backend.status(), QString("Playing Slow in mpv"));
+        QVERIFY(!backend.statusError());
+
+        // A failure, which ends the report, waits the same.
+        backend.playVideo();
+        waitForSigner();
+        say("failed gone\n");
+        pollfd entry{helper, POLLOUT, 0};
+        QTRY_VERIFY(::poll(&entry, 1, 0) == 1 && (entry.revents & POLLERR));
+        QCOMPARE(backend.status(), approve);
+        QVERIFY(!backend.statusError());
+        answerSigner();
+        QCOMPARE(backend.status(), QString("Cannot play the video: gone"));
+        QVERIFY(backend.statusError());
+
+        // Played while the signer waits, the video's own status has taken
+        // the cue's place, and the report shows at once.
+        waitForSigner();
+        backend.playVideo();
+        QCOMPARE(backend.status(), QString("Starting Slow in mpv…"));
+        say("started full\n");
+        QTRY_COMPARE(backend.status(), QString("Playing Slow in mpv"));
+        answerSigner();
+        QCOMPARE(backend.status(), QString("Playing Slow in mpv"));
+    }
+
     // The window and `readstr play` together: the helper's failure, which
     // it would otherwise tell only its stderr, shows in the status bar.
     void backendShowsWhyThePlayerFailed()
@@ -29415,9 +29523,12 @@ private slots:
         if (!QFileInfo::exists("/bin/bash"))
             QSKIP("the stand-in for the helper is a bash script");
         QTemporaryDir dir;
-        const EnvironmentGuard guard({"PATH", "BASH_ENV", "ENV"});
+        const EnvironmentGuard guard({"PATH", "BASH_ENV", "ENV", VideoPlayer::statusFdVariable});
         qunsetenv("BASH_ENV");
         qunsetenv("ENV");
+        // Unset for the other child, which would otherwise print what the
+        // runner set; the launcher sets it for the helper alone.
+        qunsetenv(VideoPlayer::statusFdVariable);
         // mpv, there for the launcher to find, and the helper, which writes
         // down what it has open and reports as `readstr play` would.
         write(dir.filePath("mpv"), "#!/bin/sh\nexit 1\n");
@@ -29431,7 +29542,12 @@ if [ -n "$READSTR_PLAY_STATUS_FD" ]; then printf 'started full\n' >&"$READSTR_PL
             QVERIFY(QFile::setPermissions(dir.filePath(name), QFile::ReadOwner | QFile::ExeOwner));
         qputenv("PATH", dir.path().toUtf8());
         // Well above the descriptors bash opens for itself, the lowest free.
-        int ends[2];
+        int ends[2] = {-1, -1};
+        const auto closeEnds = qScopeGuard([&ends] {
+            for (int end : ends)
+                if (end >= 0)
+                    ::close(end);
+        });
         QCOMPARE(pipe2(ends, O_CLOEXEC | O_NONBLOCK), 0);
         for (int &end : ends) {
             const int high = fcntl(end, F_DUPFD_CLOEXEC, 100);
@@ -29439,11 +29555,6 @@ if [ -n "$READSTR_PLAY_STATUS_FD" ]; then printf 'started full\n' >&"$READSTR_PL
             ::close(std::exchange(end, high));
         }
         const int writeEnd = ends[1];
-        const auto closeEnds = qScopeGuard([&ends] {
-            for (int end : ends)
-                if (end >= 0)
-                    ::close(end);
-        });
         const auto lines = [&dir](const QString &name) {
             QFile file(dir.filePath(name));
             return file.open(QIODevice::ReadOnly) ? QString::fromUtf8(file.readAll()).split('\n', Qt::SkipEmptyParts)
@@ -29924,7 +30035,7 @@ if [ -n "$READSTR_PLAY_STATUS_FD" ]; then printf 'started full\n' >&"$READSTR_PL
                                       "ENV", "XDG_RUNTIME_DIR", "WAYLAND_DISPLAY", "PIPEWIRE_REMOTE",
                                       "PIPEWIRE_RUNTIME_DIR", "HOME", "XDG_CONFIG_HOME", "XDG_DATA_HOME",
                                       "XDG_CACHE_HOME", "XDG_STATE_HOME", "READSTR_HOME",
-                                      VideoPlayer::statusFdVariable, "READSTR_TEST_STATUS_FD"});
+                                      VideoPlayer::statusFdVariable, "READSTR_TEST_STATUS_FD", "READSTR_TEST_HOLD"});
         // A startup file bash would read first could end the stand-in early
         // and leave nothing behind for the checks to find.
         qunsetenv("BASH_ENV");
@@ -29953,6 +30064,16 @@ if (exec 3<>"/dev/tcp/127.0.0.1/$READSTR_TEST_OTHER") 2>/dev/null; then echo ope
 exec 3<>"/dev/tcp/127.0.0.1/$port" || exit 3
 printf 'CONNECT 127.0.0.1:443 HTTP/1.1\r\n\r\n' >&3
 while IFS= read -r line; do printf '%s\n' "${line%$'\r'}"; done <&3 > "$READSTR_TEST_OUT.proxy"
+if [ -n "$READSTR_TEST_HOLD" ]; then
+  coproc { read -r _; }
+  held=timeout
+  for ((i = 0; i < 1000; i++)); do
+    if [ -e "$READSTR_TEST_OUT.release" ]; then held=released; break; fi
+    read -r -t 0.01 -u "${COPROC[0]}" _
+  done
+  kill "$COPROC_PID"
+  printf '%s\n' "$held" > "$READSTR_TEST_OUT.held"
+fi
 )");
         script.close();
         QVERIFY(script.setPermissions(QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner));
@@ -30017,9 +30138,22 @@ while IFS= read -r line; do printf '%s\n' "${line%$'\r'}"; done <&3 > "$READSTR_
             QVERIFY(QFile::remove(ownState + "/marker"));
         };
         if (confinable) {
-            // As the window runs it, with a pipe to report on.
-            const Reported first = runReporting({"play", "--", "https://video.example.com/a.m3u8"}, o, e);
+            // As the window runs it, with a pipe to report on, which the
+            // report reaches, and ends on, while mpv still runs: the
+            // stand-in waits, for up to ten seconds, until it has.
+            qputenv("READSTR_TEST_HOLD", "1");
+            QByteArray heard;
+            const Reported first = runReporting({"play", "--", "https://video.example.com/a.m3u8"}, o, e,
+                                                [&](const QByteArray &report) {
+                                                    heard = report;
+                                                    write(out + ".release", QByteArray());
+                                                });
+            qunsetenv("READSTR_TEST_HOLD");
             QCOMPARE(first.code, 0);
+            QCOMPARE(heard, first.report);
+            QCOMPARE(lines(".held"), QStringList{"released"});
+            for (const char *suffix : {".held", ".release"})
+                QVERIFY(QFile::remove(out + suffix));
             // mpv's cache and state directories were made for it in
             // readstr's, for its owner alone, and none in the home directory.
             for (const char *path : {"readstr/cache/mpv/cache", "readstr/data/mpv/state"}) {
@@ -30185,14 +30319,15 @@ while IFS= read -r line; do printf '%s\n' "${line%$'\r'}"; done <&3 > "$READSTR_
         // Nor a pipe the window does not make: a blocking one, whose file
         // status flags, shared with every holder, the helper leaves as they
         // are, rather than make it non-blocking, or a read end.
-        int blocking[2];
-        QCOMPARE(pipe2(blocking, O_CLOEXEC), 0);
-        int readable[2];
-        QCOMPARE(pipe2(readable, O_CLOEXEC | O_NONBLOCK), 0);
+        int blocking[2] = {-1, -1};
+        int readable[2] = {-1, -1};
         const auto closePipes = qScopeGuard([&blocking, &readable] {
             for (const int fd : {blocking[0], blocking[1], readable[0], readable[1]})
-                ::close(fd);
+                if (fd >= 0)
+                    ::close(fd);
         });
+        QCOMPARE(pipe2(blocking, O_CLOEXEC), 0);
+        QCOMPARE(pipe2(readable, O_CLOEXEC | O_NONBLOCK), 0);
         for (const int fd : {blocking[1], readable[0]}) {
             const int flags = fcntl(fd, F_GETFL);
             const int descriptorFlags = fcntl(fd, F_GETFD);
@@ -41106,13 +41241,16 @@ private:
     // What `readstr play` reported, run as the window runs it, with the
     // write end of a pipe named in VideoPlayer::statusFdVariable, and in
     // READSTR_TEST_STATUS_FD for the stand-in for mpv, and whether it had
-    // closed that end by the time it returned.
+    // closed that end by the time it returned. The pipe is read as `play`
+    // runs, as the window reads it, and `ended`, if given, is called with
+    // what came once the report ends while `play` still runs.
     struct Reported {
         int code = -1;
         QByteArray report;
         bool closed = false;
     };
-    static Reported runReporting(const QStringList &arguments, QString &out, QString &err)
+    static Reported runReporting(const QStringList &arguments, QString &out, QString &err,
+                                 const std::function<void(const QByteArray &)> &ended = {})
     {
         int ends[2];
         if (pipe2(ends, O_CLOEXEC | O_NONBLOCK) != 0)
@@ -41120,7 +41258,20 @@ private:
         qputenv(VideoPlayer::statusFdVariable, QByteArray::number(ends[1]));
         qputenv("READSTR_TEST_STATUS_FD", QByteArray::number(ends[1]));
         Reported reported;
+        QSocketNotifier notifier(ends[0], QSocketNotifier::Read);
+        QObject::connect(&notifier, &QSocketNotifier::activated, [&] {
+            char chunk[512];
+            const ssize_t got = ::read(ends[0], chunk, sizeof chunk);
+            if (got > 0) {
+                reported.report.append(chunk, got);
+            } else if (got == 0) {
+                notifier.setEnabled(false);
+                if (ended)
+                    ended(reported.report);
+            }
+        });
         reported.code = run(arguments, out, err);
+        notifier.setEnabled(false);
         qunsetenv(VideoPlayer::statusFdVariable);
         qunsetenv("READSTR_TEST_STATUS_FD");
         char chunk[512];

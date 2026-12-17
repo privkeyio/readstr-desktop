@@ -733,6 +733,9 @@ private:
     void readPlayReport();
     // Shows one line of it, and returns false where the report ends there.
     bool takePlayReport(const QByteArray &line);
+    // Shows what the report says, or, while the approval cue is up, keeps it
+    // for when the signer has answered, as the report comes on its own.
+    void showPlayStatus(const QString &message, bool error = false);
     // Stops reading it, so a report that comes late, for a video played
     // before the last, shows nothing.
     void endPlayReport();
@@ -896,6 +899,8 @@ private:
     void setRemoteError(const QString &error);
     // The approval page of a request still waiting, the pairing's first.
     QString currentAuthUrl() const;
+    // The status shown while a remote signer waits for the user.
+    static QString approvalStatus() { return tr("Approve the request in your signer app"); }
     void updateRemoteWaiting();
     // Drops the signer and any read of the key still out, so neither signs
     // again, failing with `error` every sign not answered yet.
