@@ -26,6 +26,9 @@
 #include "store.h"
 #include "sync.h"
 #include "videoproxy.h"
+#ifdef Q_OS_LINUX
+#include "waylandcontext.h"
+#endif
 
 namespace {
 using Handler = int (*)(const QString &, const QStringList &, QTextStream &, QTextStream &);
@@ -1270,6 +1273,11 @@ int play(const QString &command, const QStringList &arguments, QTextStream &, QT
     if (!proxy.listen())
         return refuse("could not start the proxy: " + proxy.errorString());
 
+#ifdef Q_OS_LINUX
+    // Outlives mpv, so the compositor listens for its connections as long
+    // as it may make them.
+    VideoPlayer::WaylandContext wayland;
+#endif
     QProcess player;
     // mpv talks to the terminal this runs in, if any, and never fills a pipe
     // nobody reads.
@@ -1285,6 +1293,23 @@ int play(const QString &command, const QStringList &arguments, QTextStream &, QT
     const VideoPlayer::Isolation level = VideoPlayer::isolation(&probeError);
     if (probeError)
         return refuse("could not tell how far mpv can be confined: " + qt_error_string(probeError));
+    // The context's sockets, for isolate() to refuse the compositor's own
+    // and keep the context's alone, where one is made.
+    const VideoPlayer::WaylandSockets *waylandSockets = nullptr;
+#ifdef Q_OS_LINUX
+    // After the probe, whose child is forked without an exec, so that none
+    // holds the descriptor the compositor watches. Before isolate() and
+    // confineTcpTo(), whose plans follow $WAYLAND_DISPLAY to the socket to
+    // keep. Where the compositor makes no context, mpv keeps its socket, as
+    // it always did, and the window is told nothing of it: the context is
+    // the compositor's to offer, and the start goes as well as before.
+    QProcessEnvironment environment = player.processEnvironment();
+    if (const QString reason = wayland.open(environment); !reason.isEmpty())
+        err << "readstr " << command << ": note: mpv cannot have a Wayland security context of its own (" << reason
+            << "), so it gets the compositor's own socket, with every protocol the compositor grants its clients\n";
+    player.setProcessEnvironment(environment);
+    waylandSockets = wayland.sockets();
+#endif
     QString handOffFailure;
     if (level != VideoPlayer::Isolation::None) {
         if (level == VideoPlayer::Isolation::Network)
@@ -1293,7 +1318,8 @@ int play(const QString &command, const QStringList &arguments, QTextStream &, QT
                    "sockets in the file system stay within its reach\n";
         QString error;
         if (!VideoPlayer::isolate(
-                player, proxy, &error, [&handOffFailure](const QString &reason) { handOffFailure = reason; }, level))
+                player, proxy, &error, [&handOffFailure](const QString &reason) { handOffFailure = reason; }, level,
+                waylandSockets))
             return refuse(error.isEmpty() ? cannotConfine : "could not confine mpv: " + error);
     } else {
         err << "readstr " << command

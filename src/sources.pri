@@ -11,6 +11,41 @@ LIBS += -lsecp256k1 -lcrypto -lqrencode
 CONFIG += link_pkgconfig
 PKGCONFIG += re2
 
+# libwayland's client asks the compositor for a security context for mpv
+# (src/waylandcontext.cpp), with the code for the protocol made by
+# wayland-scanner from wayland-protocols' description of it: libwayland
+# 1.23 for capping what a compositor can make it buffer, and
+# wayland-protocols 1.32, the first with the security context.
+linux {
+    !system(pkg-config --atleast-version=1.23 wayland-client): \
+        error("libwayland-client 1.23 or later is needed (the wayland package), and pkg-config found none")
+    !system(pkg-config --atleast-version=1.32 wayland-protocols): \
+        error("wayland-protocols 1.32 or later is needed, for the security context protocol, and pkg-config found none")
+    PKGCONFIG += wayland-client
+    WAYLAND_PROTOCOLS_DIR = $$system(pkg-config --variable=pkgdatadir wayland-protocols)
+    WAYLAND_SCANNER = $$system(pkg-config --variable=wayland_scanner wayland-scanner)
+    isEmpty(WAYLAND_PROTOCOLS_DIR): error("wayland-protocols is needed, and pkg-config could not find it")
+    isEmpty(WAYLAND_SCANNER): error("wayland-scanner is needed, and pkg-config could not find it")
+    WAYLAND_PROTOCOLS = $$WAYLAND_PROTOCOLS_DIR/staging/security-context/security-context-v1.xml
+
+    wayland_client_header.input = WAYLAND_PROTOCOLS
+    wayland_client_header.output = ${QMAKE_FILE_BASE}-client-protocol.h
+    wayland_client_header.commands = $$shell_quote($$WAYLAND_SCANNER) client-header ${QMAKE_FILE_IN} ${QMAKE_FILE_OUT}
+    wayland_client_header.variable_out = HEADERS
+    wayland_client_header.CONFIG += target_predeps no_link
+
+    wayland_code.input = WAYLAND_PROTOCOLS
+    wayland_code.output = ${QMAKE_FILE_BASE}-protocol.c
+    wayland_code.commands = $$shell_quote($$WAYLAND_SCANNER) private-code ${QMAKE_FILE_IN} ${QMAKE_FILE_OUT}
+    wayland_code.variable_out = SOURCES
+
+    QMAKE_EXTRA_COMPILERS += wayland_client_header wayland_code
+    INCLUDEPATH += $$OUT_PWD
+
+    HEADERS += $$PWD/waylandcontext.h
+    SOURCES += $$PWD/waylandcontext.cpp
+}
+
 VERSION = 0.2.0
 DEFINES += READSTR_VERSION=\\\"$$VERSION\\\"
 

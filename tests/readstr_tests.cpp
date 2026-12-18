@@ -66,6 +66,7 @@
 #include <fcntl.h>
 #include <netinet/in.h>
 #include <poll.h>
+#include <sys/file.h>
 #include <sys/ioctl.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
@@ -83,6 +84,7 @@
 #include "backend.h"
 #include "cli.h"
 #include "discovery.h"
+#include "fakecompositor.h"
 #include "fakehttpserver.h"
 #include "fakerelay.h"
 #include "feedparser.h"
@@ -115,6 +117,7 @@
 #include "thumbnails.h"
 #include "translator.h"
 #include "videoproxy.h"
+#include "waylandcontext.h"
 #include "wipe.h"
 
 // Answers the OPML dialogs the way a user would, without a portal.
@@ -895,6 +898,13 @@ private slots:
         // mpv's confinement plans for the test's home directories alone,
         // never the developer's, where this binary may be.
         VideoPlayer::setAccountHomeForTests(QString());
+        // No `readstr play` reaches the developer's compositor, nor anything
+        // else in the real runtime directory, for mpv's Wayland security
+        // context: a test that wants a compositor runs a fake of its own.
+        QVERIFY(m_runtime.isValid());
+        qputenv("XDG_RUNTIME_DIR", QFile::encodeName(m_runtime.path()));
+        qunsetenv("WAYLAND_DISPLAY");
+        qunsetenv("WAYLAND_SOCKET");
     }
 
     // No test hands an overlay name to the system's resolver, Qt's own
@@ -30465,15 +30475,18 @@ fi
         base.insert("DBUS_SESSION_BUS_ADDRESS", "unix:path=/nonexistent/bus");
         base.insert("DBUS_SYSTEM_BUS_ADDRESS", "unix:path=/nonexistent/system_bus_socket");
         base.insert("SSH_AUTH_SOCK", "/nonexistent/agent");
+        base.insert("WAYLAND_SOCKET", "5");
         base.insert(VideoPlayer::statusFdVariable, "7");
         base.insert("http_proxy", "http://proxy.example.invalid:3128");
         base.insert("HOME", "/home/someone");
         const QProcessEnvironment environment = VideoPlayer::mpvEnvironment(1234, base);
         // FFmpeg would follow no_proxy around the proxy, and a bus can start
         // a program outside mpv's confinement, and an SSH agent signs for it.
-        // The window's status pipe is the helper's, not mpv's.
+        // The window's status pipe is the helper's, not mpv's, and a
+        // $WAYLAND_SOCKET, which libwayland takes before $WAYLAND_DISPLAY,
+        // would lead it past the security context readstr gives it.
         for (const char *name : {"no_proxy", "NO_PROXY", "DBUS_SESSION_BUS_ADDRESS", "DBUS_SYSTEM_BUS_ADDRESS",
-                                 "SSH_AUTH_SOCK", VideoPlayer::statusFdVariable})
+                                 "SSH_AUTH_SOCK", "WAYLAND_SOCKET", VideoPlayer::statusFdVariable})
             QVERIFY2(!environment.contains(name), name);
         for (const char *name : {"http_proxy", "https_proxy", "HTTP_PROXY", "HTTPS_PROXY"})
             QCOMPARE(environment.value(name), QString("http://127.0.0.1:1234"));
@@ -31580,6 +31593,666 @@ fi
         const QString looked = pipeWirePlace.isEmpty() ? runtime : root + '/' + pipeWirePlace;
         const QString lookedAt = QFileInfo(looked).canonicalFilePath();
         QCOMPARE(pipeWireRuntimeSeen, pipeWirePlace.isEmpty() && lookedAt == looked ? QString() : lookedAt);
+    }
+
+    // A Wayland security context asked of the compositor readstr's
+    // environment leads to: mpv is told its socket, in a directory made for
+    // it alone in the runtime directory, and the compositor was asked for it
+    // with readstr's sandbox engine, its application ID and this run as the
+    // instance. readstr's connection is gone by then, and the descriptor the
+    // compositor watches is all it keeps, close on exec, until the context
+    // goes, which closes it and removes the socket and its directory.
+    void waylandContextGivesMpvASocketOfItsOwn()
+    {
+        QTemporaryDir dir;
+        const QString runtime = QFileInfo(dir.path()).canonicalFilePath() + "/runtime";
+        QVERIFY(QDir().mkpath(runtime));
+        FakeCompositor compositor(runtime + "/wayland-0", FakeCompositor::Mode::Offers);
+        QVERIFY(compositor.listening());
+        QProcessEnvironment environment;
+        environment.insert("XDG_RUNTIME_DIR", runtime);
+        environment.insert("WAYLAND_DISPLAY", "wayland-0");
+        QString socket;
+        unsigned long pipe = 0;
+        {
+            VideoPlayer::WaylandContext context;
+            QCOMPARE(context.open(environment), QString());
+            socket = context.socketPath();
+            QCOMPARE(environment.value("WAYLAND_DISPLAY"), socket);
+            const QString directory = QFileInfo(socket).path();
+            QVERIFY2(directory.startsWith(runtime + "/readstr-wayland-") && socket == directory + "/wayland-0",
+                     qPrintable(socket));
+            struct stat status{};
+            QVERIFY(::lstat(QFile::encodeName(directory).constData(), &status) == 0 && S_ISDIR(status.st_mode));
+            QCOMPARE(status.st_mode & 0777, 0700u);
+            QVERIFY(::lstat(QFile::encodeName(socket).constData(), &status) == 0 && S_ISSOCK(status.st_mode));
+            const FakeCompositor::Seen seen = compositor.seen();
+            QVERIFY(seen.created);
+            QVERIFY(seen.committed);
+            QCOMPARE(seen.engine, QString("readstr"));
+            QCOMPARE(seen.appId, QString("readstr"));
+            QCOMPARE(seen.instanceId, QString::number(getpid()));
+            QCOMPARE(seen.ownClients, 1);
+            QTRY_COMPARE(compositor.seen().ownClientsOpen, 0);
+            // Of the pipe whose read end the compositor watches, the one
+            // write end, close on exec.
+            pipe = compositor.closePipeInode();
+            QVERIFY(pipe != 0);
+            const QList<int> ends = writeEndsOfPipe(pipe);
+            QCOMPARE(ends.size(), 1);
+            QVERIFY(fcntl(ends.first(), F_GETFD) & FD_CLOEXEC);
+            // The compositor listens there, for as long as the context lasts.
+            QLocalSocket client;
+            client.connectToServer(socket);
+            QVERIFY(client.waitForConnected(5000));
+            QTRY_COMPARE(compositor.seen().contextClients, 1);
+            QCOMPARE(compositor.seen().hungUpAt, 0);
+            QVERIFY(!compositor.closeHungUp());
+        }
+        QTRY_VERIFY(compositor.seen().hungUpAt > 0);
+        QVERIFY(compositor.closeHungUp());
+        QVERIFY(writeEndsOfPipe(pipe).isEmpty());
+        struct stat status{};
+        QVERIFY(::lstat(QFile::encodeName(socket).constData(), &status) != 0);
+        QVERIFY(!QFileInfo::exists(QFileInfo(socket).path()));
+    }
+
+    // Where the compositor makes no context, mpv keeps its socket, as it
+    // always did, and why is said: a compositor without the manager (or one
+    // that hides it from readstr, in a security context itself), one that
+    // refuses with a protocol error, and one that never answers, which is
+    // waited for no longer than the bound. Nothing is left behind.
+    void waylandContextFallsBackWhereTheCompositorMakesNone_data()
+    {
+        QTest::addColumn<int>("mode");
+        QTest::addColumn<QString>("reason");
+        QTest::newRow("no manager") << int(FakeCompositor::Mode::Lacks) << "the compositor offers none";
+        QTest::newRow("refused") << int(FakeCompositor::Mode::Refuses)
+                                 << "the compositor refused it with wp_security_context_v1 error 3";
+        QTest::newRow("no answer") << int(FakeCompositor::Mode::Silent) << "the compositor did not answer in time";
+        // Events without end keep the connection readable, which is no
+        // answer either, and what is read of them at once is capped.
+        QTest::newRow("flood") << int(FakeCompositor::Mode::Floods) << "the compositor did not answer in time";
+        // After the context's directory and socket were made.
+        QTest::newRow("hung up") << int(FakeCompositor::Mode::HangsUp)
+                                 << "the connection to the compositor failed: Broken pipe";
+    }
+
+    void waylandContextFallsBackWhereTheCompositorMakesNone()
+    {
+        QFETCH(int, mode);
+        QFETCH(QString, reason);
+        const auto restore = qScopeGuard([] { VideoPlayer::setWaylandTimeoutForTests(std::nullopt); });
+        VideoPlayer::setWaylandTimeoutForTests(300);
+        QTemporaryDir dir;
+        const QString runtime = QFileInfo(dir.path()).canonicalFilePath() + "/runtime";
+        QVERIFY(QDir().mkpath(runtime));
+        FakeCompositor compositor(runtime + "/wayland-0", FakeCompositor::Mode(mode));
+        QVERIFY(compositor.listening());
+        QProcessEnvironment environment;
+        environment.insert("XDG_RUNTIME_DIR", runtime);
+        environment.insert("WAYLAND_DISPLAY", "wayland-0");
+        const int descriptors = descriptorCount();
+        const qint64 resident = residentBytes();
+        QElapsedTimer timer;
+        timer.start();
+        VideoPlayer::WaylandContext context;
+        QCOMPARE(context.open(environment), reason);
+        const qint64 took = timer.elapsed();
+        const bool silent = FakeCompositor::Mode(mode) == FakeCompositor::Mode::Silent
+                            || FakeCompositor::Mode(mode) == FakeCompositor::Mode::Floods;
+        QVERIFY2(took < 2000 && (!silent || took >= 250), qPrintable(QString::number(took)));
+        QVERIFY2(residentBytes() - resident < 32 << 20,
+                 qPrintable(QString::number((residentBytes() - resident) >> 20) + " MiB"));
+        // None of readstr's descriptors is left; the compositor keeps the
+        // close descriptor of the context it refused. At most, since what
+        // earlier tests left to close later may close meanwhile.
+        const bool refused = FakeCompositor::Mode(mode) == FakeCompositor::Mode::Refuses;
+        QTRY_VERIFY2(descriptorCount() <= descriptors + (refused ? 1 : 0), qPrintable(QString::number(descriptors)));
+        QCOMPARE(environment.value("WAYLAND_DISPLAY"), QString("wayland-0"));
+        QVERIFY(context.socketPath().isEmpty());
+        QCOMPARE(QDir(runtime).entryList(QDir::AllEntries | QDir::Hidden | QDir::System | QDir::NoDotAndDotDot),
+                 QStringList{"wayland-0"});
+        if (FakeCompositor::Mode(mode) == FakeCompositor::Mode::Refuses) {
+            QVERIFY(compositor.seen().committed);
+            QTRY_VERIFY(compositor.closeHungUp());
+        }
+        if (!silent)
+            QTRY_COMPARE(compositor.seen().ownClientsOpen, 0);
+    }
+
+    // Where there is no Wayland compositor to ask, mpv is left as it was,
+    // with nothing said: an X11 session, no socket or no runtime directory
+    // where the name leads, a socket nothing listens on, one of another
+    // type, or one at a path too long for a socket's address, which mpv
+    // could not connect to either. A compositor
+    // named by its path with no runtime directory to put the context's
+    // socket in is not asked either, which is said.
+    void waylandContextLeavesASessionWithoutWaylandAlone()
+    {
+        QTemporaryDir dir;
+        const QString runtime = QFileInfo(dir.path()).canonicalFilePath() + "/runtime";
+        QVERIFY(QDir().mkpath(runtime));
+        FakeCompositor compositor(runtime + "/wayland-0", FakeCompositor::Mode::Offers);
+        QVERIFY(compositor.listening());
+        write(runtime + "/wayland-file", QByteArray());
+        // A socket left by a compositor gone.
+        const int stale = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
+        QVERIFY(stale >= 0);
+        sockaddr_un address{};
+        address.sun_family = AF_UNIX;
+        const QByteArray stalePath = QFile::encodeName(runtime + "/wayland-stale");
+        std::memcpy(address.sun_path, stalePath.constData(), size_t(stalePath.size()));
+        QCOMPARE(::bind(stale, reinterpret_cast<const sockaddr *>(&address), sizeof address), 0);
+        ::close(stale);
+        // A datagram socket, bound and open.
+        const int datagram = socket(AF_UNIX, SOCK_DGRAM | SOCK_CLOEXEC, 0);
+        QVERIFY(datagram >= 0);
+        const auto closeDatagram = qScopeGuard([datagram] { ::close(datagram); });
+        const QByteArray datagramPath = QFile::encodeName(runtime + "/wayland-datagram");
+        address = {};
+        address.sun_family = AF_UNIX;
+        std::memcpy(address.sun_path, datagramPath.constData(), size_t(datagramPath.size()));
+        QCOMPARE(::bind(datagram, reinterpret_cast<const sockaddr *>(&address), sizeof address), 0);
+        // A socket listened on at a path past the 107 bytes of an address,
+        // bound through a descriptor of its directory.
+        const QString deep = runtime + "/" + QString(110, 'd');
+        QVERIFY(QDir().mkpath(deep));
+        const int deepDirectory = ::open(QFile::encodeName(deep).constData(), O_PATH | O_DIRECTORY | O_CLOEXEC);
+        QVERIFY(deepDirectory >= 0);
+        const int far = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
+        QVERIFY(far >= 0);
+        const auto closeFar = qScopeGuard([far, deepDirectory] {
+            ::close(far);
+            ::close(deepDirectory);
+        });
+        const QByteArray throughDirectory = "/proc/self/fd/" + QByteArray::number(deepDirectory) + "/wayland-far";
+        address = {};
+        address.sun_family = AF_UNIX;
+        std::memcpy(address.sun_path, throughDirectory.constData(), size_t(throughDirectory.size()));
+        QCOMPARE(::bind(far, reinterpret_cast<const sockaddr *>(&address), sizeof address), 0);
+        QCOMPARE(::listen(far, 4), 0);
+        QVERIFY(QFileInfo::exists(deep + "/wayland-far"));
+        const QList<QPair<QList<QPair<QString, QString>>, QString>> cases = {
+            {{{"XDG_RUNTIME_DIR", runtime}, {"DISPLAY", ":0"}}, QString()},
+            {{{"XDG_RUNTIME_DIR", runtime}, {"WAYLAND_DISPLAY", ""}, {"DISPLAY", ":0"}}, QString()},
+            {{{"XDG_RUNTIME_DIR", runtime}, {"WAYLAND_DISPLAY", "wayland-1"}}, QString()},
+            {{{"XDG_RUNTIME_DIR", runtime}, {"WAYLAND_DISPLAY", "wayland-file"}}, QString()},
+            {{{"XDG_RUNTIME_DIR", runtime}, {"WAYLAND_DISPLAY", "wayland-stale"}}, QString()},
+            {{{"XDG_RUNTIME_DIR", runtime}, {"WAYLAND_DISPLAY", "wayland-datagram"}}, QString()},
+            {{{"XDG_RUNTIME_DIR", runtime}, {"WAYLAND_DISPLAY", deep + "/wayland-far"}}, QString()},
+            {{{"WAYLAND_DISPLAY", "wayland-0"}}, QString()},
+            {{{"WAYLAND_DISPLAY", runtime + "/wayland-0"}},
+             "there is no runtime directory ($XDG_RUNTIME_DIR) to put its socket in"},
+        };
+        for (const auto &[variables, reason] : cases) {
+            QProcessEnvironment environment;
+            for (const auto &[name, value] : variables)
+                environment.insert(name, value);
+            const QProcessEnvironment before = environment;
+            VideoPlayer::WaylandContext context;
+            QCOMPARE(context.open(environment), reason);
+            QCOMPARE(environment, before);
+            QVERIFY(context.socketPath().isEmpty());
+        }
+        QTest::qWait(50);
+        QCOMPARE(compositor.seen().ownClients, 0);
+        QCOMPARE(QDir(runtime).entryList({"readstr-wayland-*"}, QDir::AllEntries | QDir::Hidden | QDir::System),
+                 QStringList());
+    }
+
+    // Where the context's socket cannot be made in the runtime directory,
+    // as it is not writable or the socket's path would be too long for its
+    // address, why is said, and nothing of it is left: no directory, no
+    // descriptor, and the environment as it was.
+    void waylandContextLeavesNothingWhereItsSocketCannotBeMade()
+    {
+        QTemporaryDir dir;
+        const QString root = QFileInfo(dir.path()).canonicalFilePath();
+        // Named by its path, so that it fits where the context's would not.
+        const QString compositorPath = root + "/wayland-0";
+        if (QFile::encodeName(compositorPath).size() >= 100)
+            QSKIP("the temporary directory's path is too long for the compositor's socket");
+        FakeCompositor compositor(compositorPath, FakeCompositor::Mode::Offers);
+        QVERIFY(compositor.listening());
+        const QString readOnly = root + "/read-only";
+        QVERIFY(QDir().mkpath(readOnly));
+        QVERIFY(QFile::setPermissions(readOnly, QFile::ReadOwner | QFile::ExeOwner));
+        const auto writable = qScopeGuard([&] {
+            QFile::setPermissions(readOnly, QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner);
+        });
+        // Long enough that readstr-wayland-XXXXXX/wayland-0 in it is past
+        // the 107 bytes of a socket's address.
+        const QString longRuntime = root + "/" + QString(qMax(1, 80 - int(root.size())), 'r');
+        QVERIFY(QDir().mkpath(longRuntime));
+        QList<QPair<QString, QString>> cases = {
+            {longRuntime, "could not make its socket: File name too long"}};
+        if (geteuid() != 0)
+            cases.append({readOnly, "could not make a directory for its socket: Permission denied"});
+        for (const auto &[runtime, reason] : cases) {
+            QProcessEnvironment environment;
+            environment.insert("XDG_RUNTIME_DIR", runtime);
+            environment.insert("WAYLAND_DISPLAY", compositorPath);
+            const QProcessEnvironment before = environment;
+            const int descriptors = descriptorCount();
+            {
+                VideoPlayer::WaylandContext context;
+                QCOMPARE(context.open(environment), reason);
+                QVERIFY(context.socketPath().isEmpty());
+                QVERIFY(!context.sockets());
+            }
+            QCOMPARE(environment, before);
+            QCOMPARE(QDir(runtime).entryList(QDir::AllEntries | QDir::Hidden | QDir::System | QDir::NoDotAndDotDot),
+                     QStringList());
+            QTRY_VERIFY2(descriptorCount() <= descriptors, qPrintable(QString::number(descriptors)));
+        }
+        QTRY_COMPARE(compositor.seen().ownClientsOpen, 0);
+        QVERIFY(!compositor.seen().created);
+    }
+
+    // What a `readstr play` killed before its end left in the runtime
+    // directory goes at the next one's start: a context's directory holding
+    // a socket nothing listens on. What may be another run's, still going,
+    // stays (a socket listened on, a directory locked, an empty one, which
+    // a run has made but not yet locked, a context of this process's), and
+    // so does whatever is not plainly a
+    // context's directory: another name, mode, owner or content, or a
+    // symbolic link.
+    void waylandContextSweepsWhatAKilledRunLeft()
+    {
+        QTemporaryDir dir;
+        const QString root = QFileInfo(dir.path()).canonicalFilePath();
+        const QString runtime = root + "/runtime";
+        QVERIFY(QDir().mkpath(runtime));
+        FakeCompositor compositor(runtime + "/wayland-0", FakeCompositor::Mode::Offers);
+        QVERIFY(compositor.listening());
+        std::vector<int> held;
+        const auto closeHeld = qScopeGuard([&held] {
+            for (const int fd : held)
+                ::close(fd);
+        });
+        // A socket at `path`, listened on or left as one whose program is
+        // gone leaves it.
+        const auto bound = [&held](const QString &path, bool listening) {
+            const int fd = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
+            sockaddr_un address{};
+            address.sun_family = AF_UNIX;
+            const QByteArray name = QFile::encodeName(path);
+            std::memcpy(address.sun_path, name.constData(), size_t(name.size()));
+            const bool made = fd >= 0 && ::bind(fd, reinterpret_cast<const sockaddr *>(&address), sizeof address) == 0
+                              && (!listening || ::listen(fd, 4) == 0);
+            if (fd >= 0 && listening)
+                held.push_back(fd);
+            else if (fd >= 0)
+                ::close(fd);
+            return made;
+        };
+        const auto made = [&](const QString &name, bool socket, bool listening = false) {
+            const QString path = runtime + "/" + name;
+            return QDir().mkdir(path)
+                   && QFile::setPermissions(path, QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner)
+                   && (!socket || bound(path + "/wayland-0", listening));
+        };
+        QVERIFY(made("readstr-wayland-Aa1111", true));
+        QVERIFY(made("readstr-wayland-Bb2222", false));
+        QVERIFY(made("readstr-wayland-Cc3333", true, true));
+        QVERIFY(made("readstr-wayland-Dd4444", true));
+        const int locked = ::open(QFile::encodeName(runtime + "/readstr-wayland-Dd4444").constData(),
+                                  O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+        QVERIFY(locked >= 0);
+        held.push_back(locked);
+        QCOMPARE(::flock(locked, LOCK_EX | LOCK_NB), 0);
+        QVERIFY(made("readstr-wayland-Ee555", true));
+        QVERIFY(made("readstr-wayland-Ff66666", true));
+        QVERIFY(made("readstr-wayland-G-7777", true));
+        QVERIFY(made("other-Hh8888", true));
+        QVERIFY(made("readstr-wayland-Ii9999", true));
+        QVERIFY(QFile::setPermissions(runtime + "/readstr-wayland-Ii9999", QFile::ReadOwner | QFile::WriteOwner
+                                                                                 | QFile::ExeOwner | QFile::ReadGroup
+                                                                                 | QFile::ExeGroup));
+        QVERIFY(made("readstr-wayland-Jj0000", true));
+        write(runtime + "/readstr-wayland-Jj0000/note", "kept");
+        QVERIFY(made("readstr-wayland-Mm3333", false));
+        write(runtime + "/readstr-wayland-Mm3333/wayland-0", QByteArray());
+        QVERIFY(QDir().mkpath(root + "/elsewhere/target"));
+        QVERIFY(QFile::setPermissions(root + "/elsewhere/target",
+                                      QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner));
+        QVERIFY(bound(root + "/elsewhere/target/wayland-0", false));
+        QVERIFY(QFile::link(root + "/elsewhere/target", runtime + "/readstr-wayland-Kk1111"));
+        write(runtime + "/readstr-wayland-Ll2222", QByteArray());
+
+        QProcessEnvironment environment;
+        environment.insert("XDG_RUNTIME_DIR", runtime);
+        environment.insert("WAYLAND_DISPLAY", "wayland-0");
+        QProcessEnvironment first = environment;
+        VideoPlayer::WaylandContext live;
+        QCOMPARE(live.open(first), QString());
+        const QString liveDirectory = QFileInfo(QFileInfo(live.socketPath()).path()).fileName();
+        QVERIFY(QFileInfo(live.socketPath()).path().startsWith(runtime + "/readstr-wayland-"));
+        QStringList expected = {"other-Hh8888",           "readstr-wayland-Bb2222", "readstr-wayland-Cc3333",
+                                "readstr-wayland-Dd4444",
+                                "readstr-wayland-Ee555",  "readstr-wayland-Ff66666", "readstr-wayland-G-7777",
+                                "readstr-wayland-Ii9999", "readstr-wayland-Jj0000", "readstr-wayland-Kk1111",
+                                "readstr-wayland-Ll2222", "readstr-wayland-Mm3333", "wayland-0",
+                                liveDirectory};
+        expected.sort();
+        const auto entries = [&runtime] {
+            QStringList names =
+                QDir(runtime).entryList(QDir::AllEntries | QDir::Hidden | QDir::System | QDir::NoDotAndDotDot);
+            names.sort();
+            return names;
+        };
+        QCOMPARE(entries(), expected);
+        {
+            // A second run's start leaves the first's context as it is.
+            VideoPlayer::WaylandContext second;
+            QProcessEnvironment again = environment;
+            QCOMPARE(second.open(again), QString());
+            QVERIFY(QFileInfo::exists(live.socketPath()));
+            QLocalSocket client;
+            client.connectToServer(live.socketPath());
+            QVERIFY(client.waitForConnected(5000));
+        }
+        QCOMPARE(entries(), expected);
+        QVERIFY(QFileInfo::exists(root + "/elsewhere/target/wayland-0"));
+    }
+
+    // `readstr play` gives mpv a security context where the compositor
+    // offers one: with the mounts, mpv reaches the context's socket, which
+    // $WAYLAND_DISPLAY names, and not the compositor's own, hidden with the
+    // runtime directory; without them (an LSM refusing them) it is still
+    // told the context's, though the compositor's stays within reach. The
+    // compositor stops listening only once mpv is done, and the context's
+    // socket and directory go then. Where the compositor offers no context,
+    // mpv keeps the compositor's socket, as it always did, and a note says
+    // so. mpv has none of the descriptors any of it used.
+    void playGivesMpvAWaylandSecurityContext()
+    {
+        if (VideoPlayer::landlockAbi() < 4)
+            QSKIP("this kernel has no Landlock 4 to run mpv confined with");
+        const auto restore = qScopeGuard([] {
+            VideoPlayer::setIsolationForTests(std::nullopt);
+            VideoPlayer::setIsolationFaultForTests(VideoPlayer::IsolationFault::None);
+            VideoPlayer::setSystemDirsForTests(std::nullopt);
+        });
+        VideoPlayer::setIsolationForTests(std::nullopt);
+        int probeError = 0;
+        const VideoPlayer::Isolation level = VideoPlayer::isolation(&probeError);
+        QCOMPARE(probeError, 0);
+        if (level != VideoPlayer::Isolation::Full)
+            QSKIP("this system does not allow unprivileged user, network and mount namespaces and their mounts");
+
+        QTemporaryDir dir;
+        const EnvironmentGuard guard({"PATH", "HOME", "READSTR_HOME", "XDG_CONFIG_HOME", "XDG_DATA_HOME",
+                                      "XDG_CACHE_HOME", "XDG_STATE_HOME", "XDG_RUNTIME_DIR", "WAYLAND_DISPLAY",
+                                      "DISPLAY", "PIPEWIRE_REMOTE", "PIPEWIRE_RUNTIME_DIR",
+                                      "DBUS_SESSION_BUS_ADDRESS", "DBUS_SYSTEM_BUS_ADDRESS",
+                                      "READSTR_TEST_WAYLAND_CHILD", "READSTR_TEST_WAYLAND_REAL",
+                                      "READSTR_TEST_WAYLAND_LINK"});
+        const QString root = QFileInfo(dir.path()).canonicalFilePath();
+        const QString runtime = root + QString("/run/user/%1").arg(geteuid());
+        for (const char *path : {"users/home", "bin", "tmp"})
+            QVERIFY(QDir(root).mkpath(path));
+        QVERIFY(QDir().mkpath(runtime));
+        // This binary stands in for mpv, from a /run and a /tmp of the
+        // test's, so that it and what it writes are not hidden from it.
+        QVERIFY(QFile::link(QCoreApplication::applicationFilePath(), root + "/bin/mpv"));
+        VideoPlayer::setSystemDirsForTests(VideoPlayer::SystemDirs{root + "/run", root + "/tmp"});
+        qputenv("PATH", (root + "/bin").toUtf8());
+        qputenv("HOME", (root + "/users/home").toUtf8());
+        qputenv("READSTR_HOME", (root + "/readstr").toUtf8());
+        for (const char *name : {"XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME", "XDG_STATE_HOME", "DISPLAY",
+                                 "PIPEWIRE_REMOTE", "PIPEWIRE_RUNTIME_DIR"})
+            qunsetenv(name);
+        qputenv("DBUS_SESSION_BUS_ADDRESS", "unix:path=/nonexistent/bus");
+        qputenv("DBUS_SYSTEM_BUS_ADDRESS", "unix:path=/nonexistent/system_bus_socket");
+        qputenv("XDG_RUNTIME_DIR", runtime.toUtf8());
+        qputenv("WAYLAND_DISPLAY", "wayland-0");
+        const QString real = runtime + "/wayland-0";
+        qputenv("READSTR_TEST_WAYLAND_CHILD", "wayland-report");
+        qputenv("READSTR_TEST_WAYLAND_REAL", real.toUtf8());
+        // A hard link of the compositor's socket, under a name that would
+        // be kept for PipeWire's.
+        const QString link = runtime + "/pipewire-0";
+        qputenv("READSTR_TEST_WAYLAND_LINK", link.toUtf8());
+        const QString reportPath = root + "/readstr/cache/mpv/cache/wayland-report";
+
+        struct Played {
+            int code = -1;
+            QString err;
+            QByteArray status;
+            QMap<QString, QString> mpv;
+            FakeCompositor::Seen seen;
+            QStringList left;
+        };
+        const auto play = [&](FakeCompositor::Mode mode, const QString &at) {
+            Played played;
+            FakeCompositor compositor(at, mode);
+            if (!compositor.listening() || ::link(QFile::encodeName(at).constData(), QFile::encodeName(link).constData()))
+                return played;
+            const auto unlinked = qScopeGuard([&link] { ::unlink(QFile::encodeName(link).constData()); });
+            qputenv("READSTR_TEST_WAYLAND_REAL", QFile::encodeName(at));
+            QString out;
+            const Reported reported =
+                runReporting({"play", "--", "https://video.example.com/a.m3u8"}, out, played.err);
+            played.code = reported.code;
+            played.status = reported.report;
+            QFile report(reportPath);
+            if (report.open(QIODevice::ReadOnly))
+                for (const QString &line : QString::fromUtf8(report.readAll()).split('\n', Qt::SkipEmptyParts))
+                    played.mpv.insert(line.section(' ', 0, 0), line.section(' ', 1));
+            report.remove();
+            // What mpv connected through the context's socket the compositor
+            // accepts in its own time, and the hangup it sees as it comes.
+            QDeadlineTimer deadline(5000);
+            while (mode == FakeCompositor::Mode::Offers
+                   && (compositor.seen().contextClients == 0 || compositor.seen().hungUpAt == 0)
+                   && !deadline.hasExpired())
+                QTest::qWait(10);
+            played.seen = compositor.seen();
+            played.left = QDir(runtime).entryList({"readstr-wayland-*"}, QDir::AllEntries | QDir::Hidden | QDir::System);
+            return played;
+        };
+        const auto inContext = [&runtime](const QString &path) {
+            return path.startsWith(runtime + "/readstr-wayland-") && path.endsWith("/wayland-0")
+                   && path.count('/') == runtime.count('/') + 2;
+        };
+
+        Played full = play(FakeCompositor::Mode::Offers, real);
+        QCOMPARE(full.code, 0);
+        QCOMPARE(full.err, QString());
+        QCOMPARE(full.status, QByteArray("started full\n"));
+        QVERIFY2(inContext(full.mpv.value("display")), qPrintable(full.mpv.value("display")));
+        QCOMPARE(full.mpv.value("reach"), QString("open"));
+        QCOMPARE(full.mpv.value("real"), QString("missing"));
+        QCOMPARE(full.mpv.value("link"), QString("missing"));
+        QCOMPARE(full.mpv.value("fds"), QString("none"));
+        QVERIFY(full.seen.created && full.seen.committed);
+        QCOMPARE(full.seen.engine, QString("readstr"));
+        QCOMPARE(full.seen.appId, QString("readstr"));
+        QCOMPARE(full.seen.instanceId, QString::number(getpid()));
+        QVERIFY(full.seen.contextClients >= 1);
+        // Hung up after mpv's last moment, not before.
+        QVERIFY(full.seen.hungUpAt > 0);
+        QVERIFY2(full.seen.hungUpAt > full.mpv.value("clock").toLongLong(),
+                 qPrintable(QString("%1 %2").arg(full.seen.hungUpAt).arg(full.mpv.value("clock"))));
+        QCOMPARE(full.left, QStringList());
+
+        // A compositor named by its path, outside the directories hidden,
+        // is covered there, which no client can connect to.
+        const QString elsewhere = root + "/users/home/wayland-elsewhere";
+        qputenv("WAYLAND_DISPLAY", QFile::encodeName(elsewhere));
+        Played outside = play(FakeCompositor::Mode::Offers, elsewhere);
+        qputenv("WAYLAND_DISPLAY", "wayland-0");
+        QCOMPARE(outside.code, 0);
+        QCOMPARE(outside.err, QString());
+        QCOMPARE(outside.status, QByteArray("started full\n"));
+        QVERIFY2(inContext(outside.mpv.value("display")), qPrintable(outside.mpv.value("display")));
+        QCOMPARE(outside.mpv.value("reach"), QString("open"));
+        QCOMPARE(outside.mpv.value("real"), QString("error %1").arg(ECONNREFUSED));
+        QCOMPARE(outside.mpv.value("link"), QString("missing"));
+        QVERIFY(outside.seen.committed && outside.seen.contextClients >= 1);
+        QCOMPARE(outside.left, QStringList());
+
+        static const QString noMounts = "readstr play: note: this system cannot give mpv mounts of its own, so the "
+                                        "D-Bus buses and the other Unix sockets in the file system stay within its "
+                                        "reach\n";
+        VideoPlayer::setIsolationFaultForTests(VideoPlayer::IsolationFault::Mounts);
+        QCOMPARE(VideoPlayer::isolation(), VideoPlayer::Isolation::Network);
+        Played network = play(FakeCompositor::Mode::Offers, real);
+        VideoPlayer::setIsolationFaultForTests(VideoPlayer::IsolationFault::None);
+        QCOMPARE(network.code, 0);
+        QCOMPARE(network.err, noMounts);
+        QCOMPARE(network.status, QByteArray("started network\n"));
+        QVERIFY2(inContext(network.mpv.value("display")), qPrintable(network.mpv.value("display")));
+        QCOMPARE(network.mpv.value("reach"), QString("open"));
+        QCOMPARE(network.mpv.value("real"), QString("open"));
+        QCOMPARE(network.mpv.value("link"), QString("open"));
+        QCOMPARE(network.mpv.value("fds"), QString("none"));
+        QVERIFY(network.seen.committed && network.seen.contextClients >= 1);
+        QVERIFY(network.seen.hungUpAt > network.mpv.value("clock").toLongLong());
+        QCOMPARE(network.left, QStringList());
+
+        Played lacking = play(FakeCompositor::Mode::Lacks, real);
+        QCOMPARE(lacking.code, 0);
+        QCOMPARE(lacking.err, QString("readstr play: note: mpv cannot have a Wayland security context of its own (the "
+                                      "compositor offers none), so it gets the compositor's own socket, with every "
+                                      "protocol the compositor grants its clients\n"));
+        QCOMPARE(lacking.status, QByteArray("started full\n"));
+        QCOMPARE(lacking.mpv.value("display"), QString("wayland-0"));
+        QCOMPARE(lacking.mpv.value("reach"), QString("open"));
+        QCOMPARE(lacking.mpv.value("real"), QString("open"));
+        QCOMPARE(lacking.mpv.value("link"), QString("open"));
+        QCOMPARE(lacking.mpv.value("fds"), QString("none"));
+        QVERIFY(!lacking.seen.created);
+        QCOMPARE(lacking.left, QStringList());
+    }
+
+    // isolate() keeps the context's socket only as the one made for it:
+    // another socket bound at its path since, a symbolic link put there, or
+    // none, and it refuses to start mpv, keeping nothing for Wayland nor
+    // X11 in its stead. The compositor's own socket, refused besides, fits
+    // as the context's does.
+    void isolationRefusesAContextSocketSwappedSinceItWasMade()
+    {
+        if (VideoPlayer::landlockAbi() < 4)
+            QSKIP("this kernel has no Landlock 4 to run mpv confined with");
+        const auto restore = qScopeGuard([] { VideoPlayer::setSystemDirsForTests(std::nullopt); });
+        QTemporaryDir dir;
+        const QString root = QFileInfo(dir.path()).canonicalFilePath();
+        const QString runtime = root + QString("/run/user/%1").arg(geteuid());
+        for (const QString &path : {runtime, root + "/tmp", root + "/home"})
+            QVERIFY(QDir().mkpath(path));
+        VideoPlayer::setSystemDirsForTests(VideoPlayer::SystemDirs{root + "/run", root + "/tmp"});
+        const EnvironmentGuard guard({"READSTR_HOME"});
+        qputenv("READSTR_HOME", (root + "/readstr").toUtf8());
+        FakeCompositor compositor(runtime + "/wayland-0", FakeCompositor::Mode::Offers);
+        QVERIFY(compositor.listening());
+        QProcessEnvironment environment;
+        environment.insert("XDG_RUNTIME_DIR", runtime);
+        environment.insert("WAYLAND_DISPLAY", "wayland-0");
+        environment.insert("HOME", root + "/home");
+        environment.insert("DISPLAY", ":0");
+        VideoPlayer::WaylandContext context;
+        QCOMPARE(context.open(environment), QString());
+        QVERIFY(context.sockets());
+        const QString contextSocket = context.socketPath();
+        const QByteArray socketName = QFile::encodeName(contextSocket);
+        const auto isolated = [&](QString *error) {
+            QProcess child;
+            child.setProcessEnvironment(environment);
+            VideoProxy proxy;
+            return proxy.listen()
+                   && VideoPlayer::isolate(child, proxy, error, {}, VideoPlayer::Isolation::Full, context.sockets());
+        };
+        QString error;
+        QVERIFY2(isolated(&error), qPrintable(error));
+        static const QString notMade = "the socket of its Wayland security context is no longer the one made for it";
+        const auto rebind = [&] {
+            ::unlink(socketName.constData());
+            const int fd = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
+            sockaddr_un address{};
+            address.sun_family = AF_UNIX;
+            std::memcpy(address.sun_path, socketName.constData(), size_t(socketName.size()));
+            const bool done = fd >= 0 && ::bind(fd, reinterpret_cast<const sockaddr *>(&address), sizeof address) == 0;
+            if (fd >= 0)
+                ::close(fd);
+            return done;
+        };
+        QVERIFY(rebind());
+        error.clear();
+        QVERIFY(!isolated(&error));
+        QCOMPARE(error, notMade);
+        QCOMPARE(::unlink(socketName.constData()), 0);
+        QVERIFY(QFile::link(runtime + "/wayland-0", contextSocket));
+        error.clear();
+        QVERIFY(!isolated(&error));
+        QCOMPARE(error, notMade);
+        QCOMPARE(::unlink(socketName.constData()), 0);
+        error.clear();
+        QVERIFY(!isolated(&error));
+        QCOMPARE(error, notMade);
+    }
+
+    // The probe, which runs before any context is made, leaves room for
+    // what one adds, so that what fits it fits isolate() with a context
+    // too: here the compositor's socket, outside the hidden directories,
+    // with as many buses there as /dev/null can cover, which isolate()
+    // could not cover as well, so the mounts are not had. Without a
+    // Wayland compositor (an X11 session) there is nothing to leave room
+    // for.
+    void isolationLeavesRoomForAWaylandContext()
+    {
+        if (VideoPlayer::landlockAbi() < 4)
+            QSKIP("this kernel has no Landlock 4 to run mpv confined with");
+        const EnvironmentGuard guard({"DBUS_SESSION_BUS_ADDRESS", "WAYLAND_DISPLAY", "DISPLAY", "XDG_RUNTIME_DIR",
+                                      "READSTR_HOME"});
+        const auto restore = qScopeGuard([] {
+            VideoPlayer::setIsolationForTests(std::nullopt);
+            VideoPlayer::setSystemDirsForTests(std::nullopt);
+        });
+        VideoPlayer::setIsolationForTests(std::nullopt);
+        int probeError = 0;
+        const VideoPlayer::Isolation level = VideoPlayer::isolation(&probeError);
+        QCOMPARE(probeError, 0);
+        if (level != VideoPlayer::Isolation::Full)
+            QSKIP("this system does not allow unprivileged user, network and mount namespaces and their mounts");
+        QTemporaryDir dir;
+        const QString root = QFileInfo(dir.path()).canonicalFilePath();
+        const QString runtime = root + QString("/run/user/%1").arg(geteuid());
+        QVERIFY(QDir().mkpath(runtime) && QDir(root).mkpath("tmp") && QDir(root).mkpath("h"));
+        std::vector<std::unique_ptr<QLocalServer>> buses;
+        QStringList address;
+        for (int i = 0; i < 8; ++i) {
+            buses.push_back(std::make_unique<QLocalServer>());
+            QVERIFY(buses.back()->listen(root + QString("/h/b%1").arg(i)));
+            address << "unix:path=" + buses.back()->fullServerName();
+        }
+        FakeCompositor compositor(root + "/h/wayland-0", FakeCompositor::Mode::Offers);
+        QVERIFY(compositor.listening());
+        qputenv("DBUS_SESSION_BUS_ADDRESS", address.join(';').toUtf8());
+        qputenv("XDG_RUNTIME_DIR", runtime.toUtf8());
+        qputenv("READSTR_HOME", (root + "/readstr").toUtf8());
+        VideoPlayer::setSystemDirsForTests(VideoPlayer::SystemDirs{root + "/run", root + "/tmp"});
+        qunsetenv("WAYLAND_DISPLAY");
+        qputenv("DISPLAY", ":0");
+        QCOMPARE(VideoPlayer::isolation(&probeError), VideoPlayer::Isolation::Full);
+        QCOMPARE(probeError, 0);
+        qunsetenv("DISPLAY");
+        qputenv("WAYLAND_DISPLAY", QFile::encodeName(root + "/h/wayland-0"));
+        QCOMPARE(VideoPlayer::isolation(&probeError), VideoPlayer::Isolation::Network);
+        QCOMPARE(probeError, 0);
+        // As isolate() would have found, given the context.
+        QProcessEnvironment environment = QProcessEnvironment::systemEnvironment();
+        VideoPlayer::WaylandContext context;
+        QCOMPARE(context.open(environment), QString());
+        QProcess child;
+        child.setProcessEnvironment(environment);
+        VideoProxy proxy;
+        QVERIFY(proxy.listen());
+        QString error;
+        QVERIFY(!VideoPlayer::isolate(child, proxy, &error, {}, VideoPlayer::Isolation::Full, context.sockets()));
+        QCOMPARE(error, QString("there are more directories or files to hide from it or keep than it can take"));
     }
 
     void isolationFallsBackToTheNetworkWhereMountsAreRefused()
@@ -40284,6 +40957,42 @@ fi
     }
 
 private:
+    // An empty runtime directory, in place of the real one for every test.
+    QTemporaryDir m_runtime;
+
+    // How many descriptors this process has open.
+    static int descriptorCount()
+    {
+        return int(QDir("/proc/self/fd").entryList(QDir::AllEntries | QDir::System | QDir::NoDotAndDotDot).size());
+    }
+
+    // This process's resident memory, in bytes.
+    static qint64 residentBytes()
+    {
+        QFile statm("/proc/self/statm");
+        if (!statm.open(QIODevice::ReadOnly))
+            return 0;
+        return QString::fromLatin1(statm.readAll()).section(' ', 1, 1).toLongLong() * sysconf(_SC_PAGESIZE);
+    }
+
+    // This process's descriptors open for writing on the pipe whose inode
+    // is `inode`.
+    static QList<int> writeEndsOfPipe(unsigned long inode)
+    {
+        QList<int> ends;
+        const QByteArray name = "pipe:[" + QByteArray::number(qulonglong(inode)) + "]";
+        for (const QString &entry :
+             QDir("/proc/self/fd").entryList(QDir::AllEntries | QDir::System | QDir::NoDotAndDotDot)) {
+            char target[64];
+            const ssize_t length =
+                ::readlink(QFile::encodeName("/proc/self/fd/" + entry).constData(), target, sizeof target);
+            const int fd = entry.toInt();
+            if (length > 0 && QByteArray(target, length) == name && (fcntl(fd, F_GETFL) & O_ACCMODE) == O_WRONLY)
+                ends << fd;
+        }
+        return ends;
+    }
+
     // What the stand-in for mpv, confinedChild() in this binary, reports
     // when started with `confine` for a proxy that has a listener of the
     // test's on its port at 127.0.0.2 and a Unix socket in the file system
@@ -41693,10 +42402,50 @@ void confinedChild(const char *portText, const char *otherAddress, const char *s
     std::fflush(stdout);
     _exit(0);
 }
+
+// The stand-in for mpv that playGivesMpvAWaylandSecurityContext() runs
+// through `readstr play`, this binary again with READSTR_TEST_WAYLAND_CHILD
+// set, with no Qt in it: it writes, to a file of that name in
+// $XDG_CACHE_HOME, the one directory of its own it may write in, what it was
+// left open past its standard streams, its $WAYLAND_DISPLAY, whether a
+// socket answers where that leads, at READSTR_TEST_WAYLAND_REAL and at
+// READSTR_TEST_WAYLAND_LINK, and, last, the time on CLOCK_MONOTONIC in
+// nanoseconds.
+void waylandChild(const char *name)
+{
+    std::string fds;
+    for (int fd = 3; fd < 1024; ++fd)
+        if (fcntl(fd, F_GETFD) != -1)
+            fds += (fds.empty() ? "" : ",") + std::to_string(fd);
+    const char *display = std::getenv("WAYLAND_DISPLAY");
+    const char *runtime = std::getenv("XDG_RUNTIME_DIR");
+    const char *real = std::getenv("READSTR_TEST_WAYLAND_REAL");
+    const char *link = std::getenv("READSTR_TEST_WAYLAND_LINK");
+    const std::string path = !display        ? std::string()
+                             : display[0] == '/' ? std::string(display)
+                                                 : std::string(runtime ? runtime : "") + "/" + display;
+    std::string report = "fds " + (fds.empty() ? std::string("none") : fds) + "\ndisplay "
+                         + (display ? display : "unset") + "\nreach "
+                         + (display ? reachUnix(path.c_str()) : std::string("none")) + "\nreal "
+                         + (real ? reachUnix(real) : std::string("none")) + "\nlink "
+                         + (link ? reachUnix(link) : std::string("none")) + "\n";
+    const char *cache = std::getenv("XDG_CACHE_HOME");
+    const std::string out = std::string(cache ? cache : "") + "/" + name;
+    const int fd = ::open(out.c_str(), O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
+    timespec now{};
+    clock_gettime(CLOCK_MONOTONIC, &now);
+    report += "clock " + std::to_string(qint64(now.tv_sec) * 1000000000 + now.tv_nsec) + "\n";
+    const bool written = fd >= 0 && ::write(fd, report.data(), report.size()) == ssize_t(report.size());
+    if (fd >= 0)
+        ::close(fd);
+    _exit(written ? 0 : 1);
+}
 }
 
 void ReadstrTests::initMain()
 {
+    if (const char *wayland = std::getenv("READSTR_TEST_WAYLAND_CHILD"))
+        waylandChild(wayland);
     const char *port = std::getenv("READSTR_TEST_CHILD_PORT");
     const char *other = std::getenv("READSTR_TEST_CHILD_OTHER");
     const char *socketPath = std::getenv("READSTR_TEST_CHILD_SOCKET");

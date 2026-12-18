@@ -31,10 +31,13 @@ Everything needed comes with Omarchy (`qmake6`, `make`, a C++ compiler,
 Qt's base, declarative, SVG, and Wayland modules, SQLite 3.43 or later with
 FTS5, which Qt's SQLite driver uses for the library and its search, and `mpv`
 for videos)
-except the packages for Nostr and filters: `sudo pacman -S qt6-websockets
-libsecp256k1 qrencode re2` (`openssl`, whose libcrypto does the NIP-44
+except the packages for Nostr and filters, and for building against
+Wayland's protocols: `sudo pacman -S qt6-websockets libsecp256k1 qrencode re2
+wayland-protocols` (`openssl`, whose libcrypto does the NIP-44
 encryption of a remote signer, is already part of Arch; RE2 matches the
-regular expressions of keyword filters). The open and save dialogs are the desktop's own,
+regular expressions of keyword filters; `wayland`, whose libwayland asks the
+compositor for mpv's security context, below, comes with Qt's Wayland
+module). The open and save dialogs are the desktop's own,
 through `xdg-desktop-portal` over D-Bus.
 
 ```sh
@@ -416,6 +419,41 @@ machine whatever the namespaces and Landlock say, and other families
 io_uring, a new user namespace, and the `TIOCSTI` and `TIOCLINUX` ioctls,
 which would type into your terminal.
 
+Where the compositor offers Wayland security contexts
+(`wp_security_context_manager_v1`), mpv does not get the compositor's own
+Wayland socket. Before mpv starts, `readstr play` asks the compositor for a
+security context, with `readstr` as the sandbox engine and the application
+ID, listening on a socket of its own in a directory made for it in your
+runtime directory (`readstr-wayland-XXXXXX/wayland-0`), and mpv's
+`$WAYLAND_DISPLAY` names that socket instead. The compositor knows each
+connection made through it for a sandboxed one, and withholds from it the
+compositor's privileged protocols, per its security-context policy. Hyprland
+0.57.2 offers such a client 42 of its 76 globals: what showing and playing a
+video takes (surfaces, `xdg_wm_base`, dmabuf, color management, presentation
+timing, the seat and the outputs) stays, while virtual keyboards and
+pointers, input methods and input capture, screen and window capture
+(`zwlr_screencopy_manager_v1`, `ext_image_copy_capture_manager_v1` and
+Hyprland's toplevel export), the clipboard managers' data control, layer
+shell, global shortcuts, other windows' and workspaces' lists, session lock,
+gamma and output control, DRM leases and further security contexts do not.
+With mpv's mounts, that socket is the Wayland socket that comes back in the
+runtime directory, kept only as the very socket made for it (where another
+has been put there since, mpv does not start), and the compositor's own is
+kept from mpv as the D-Bus buses are: hidden with the runtime directory, or
+covered by `/dev/null` where `$WAYLAND_DISPLAY` names it elsewhere, and kept
+under no other name, a hard link's included. Without them, mpv is still told
+the context's socket, but the compositor's own stays within its reach, as
+the other sockets do. mpv gets no `$WAYLAND_SOCKET`, which libwayland would
+take first. The compositor listens on the context's socket until mpv exits,
+when `readstr play` ends the context and removes its socket and directory;
+a directory left by a `readstr play` killed before then (by Ctrl-C, say) is
+removed at the next one's start, once nothing listens on its socket. Where
+the compositor offers no security context (as where readstr itself runs in
+one), refuses it, or does not answer within three seconds, mpv gets the
+compositor's own socket, as before, and `readstr play` notes it on stderr;
+the window is not told, since the start goes as well as it did before. In an
+X11 session there is nothing to ask.
+
 The same Landlock rules keep mpv's files to what video needs. Your home
 directory is kept out of its reach, both `$HOME` and the one your account
 has in the password database, and so are readstr's own directories,
@@ -468,10 +506,11 @@ mpv can still read whatever you can outside your home directory, `/etc`
 among it, and the files in your home directory listed above. A bind mount
 of your home directory elsewhere, or a hard link to a file in it from
 outside, is not kept out. The sockets kept still do what they do: on a
-compositor that grants every client the protocols for input or screen
-capture (the wlroots family among them), mpv gets them too through the
-Wayland socket, or through X11's, where XTEST lets it type into other
-windows, when X11 is kept; and PipeWire's lets it record and play audio.
+compositor that offers no security context and grants every client the
+protocols for input or screen capture (the wlroots family among them), or
+that grants them to a security context's clients too, mpv gets them through
+the Wayland socket, as it would through X11's, where XTEST lets it type into
+other windows, when X11 is kept; and PipeWire's lets it record and play audio.
 Code that took over mpv could still reach your keys by those routes.
 Without the mounts below, the sockets that would be hidden stay
 reachable too, Docker's and the compositor's own (Hyprland's, say) among
@@ -483,7 +522,8 @@ Where unprivileged user namespaces are allowed but their mounts are not (an
 LSM refusing them, or a kernel without the new mount API), or there is more
 to hide or keep than readstr can take, mpv keeps the
 network namespace without the hiding, so every Unix socket in the file
-system, the D-Bus buses among them, stays within its reach, and its
+system, the D-Bus buses and the compositor's own Wayland socket among them,
+stays within its reach, and its
 `/dev/shm` is the system's; `readstr play`
 notes this on stderr, and the window in its status bar. Where the
 namespaces are not allowed (a sysctl, an AppArmor profile, or a container's
