@@ -143,6 +143,8 @@
   "Copy npub": "Copiar npub",
   "Copied %1 to the clipboard": "%1 copiado para a área de transferência",
   "Sync with Nostr…": "Sincronizar com o Nostr…",
+  "Sync with Nostr now": "Sincronizar com o Nostr agora",
+  "Sync now": "Sincronizar agora",
   "Sync with Nostr": "Sincronizar com o Nostr",
   "After every refresh, Readstr reads the subscriptions, read articles, and saved views the Readstr web app publishes for this npub. With the account's signing key, Readstr publishes its own subscriptions in return, and its read articles if you allow it, so a change here shows in the web app. What is published is public.": "Após cada atualização, o Readstr lê as subscrições, os artigos lidos e as vistas guardadas que a aplicação web do Readstr publica para esta npub. Com a chave de assinatura da conta, o Readstr publica em troca as suas próprias subscrições, e os artigos lidos se o permitir, para que uma alteração aqui apareça na aplicação web. O que é publicado é público.",
   "npub or nprofile": "npub ou nprofile",

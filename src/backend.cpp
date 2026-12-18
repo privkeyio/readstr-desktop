@@ -2811,6 +2811,25 @@ void Backend::sync() {
     });
 }
 
+void Backend::syncNow() {
+    if (!m_storeOpen || m_syncAccount.pubkey.isEmpty())
+        return;
+    // The timer runs only for a confirmed account, and the publish pulls
+    // first, so that pull is this one.
+    if (m_publishTimer.isActive() && !m_publishing) {
+        const bool kept = m_refreshStatus.has_value();
+        m_publishTimer.stop();
+        startPublish();
+        if (m_publishing) {
+            // Asked for, the pull says how it went, as one alone does.
+            if (!kept)
+                m_refreshStatus.reset();
+            return;
+        }
+    }
+    sync();
+}
+
 void Backend::syncApplied(const Sync::Outcome &outcome, const QString &pubkey) {
     m_syncing = false;
     emit syncChanged();

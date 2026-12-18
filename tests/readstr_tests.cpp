@@ -4914,6 +4914,310 @@ private slots:
         QVERIFY(sync->property("activeFocus").toBool());
     }
 
+    // Ctrl+Shift+S pulls the sync events now, as "Sync now" in the ⋮ menu
+    // does; pressed again while the pull is out, it asks for one more pull
+    // after it, not another at once. A dialog, where it would come while
+    // typing, and the shortcuts overlay keep it off.
+    void windowSyncNowShortcutPulls()
+    {
+        QTemporaryDir dir;
+        FakeRelay relay;
+        const EnvironmentGuard guard({"READSTR_HOME", "READSTR_RELAYS"});
+        qputenv("READSTR_HOME", dir.path().toUtf8());
+        qputenv("READSTR_RELAYS", relay.url().toUtf8());
+        seedSyncAccount();
+        write(dir.path() + "/language", "en");
+        QTest::failOnWarning(QRegularExpression("Binding loop|qrc:/"));
+        LoadedWindow loaded(dir.path() + "/language");
+        QVERIFY(loaded.window);
+        QVERIFY(QTest::qWaitForWindowExposed(loaded.window));
+        Backend &backend = *loaded.backend;
+        backend.setRelays({relay.url()});
+        QCOMPARE(backend.syncNpub(), syncNpub());
+        QObject *shortcut = loaded.window->findChild<QObject *>("syncNowShortcut");
+        QObject *sync = loaded.window->findChild<QObject *>("syncDialog");
+        QObject *menu = loaded.window->findChild<QObject *>("appMenu");
+        QVERIFY(shortcut && sync && menu);
+        QVERIFY(shortcut->property("enabled").toBool());
+        // A held key is one press, not a pull, and a signing, after another.
+        QVERIFY(!shortcut->property("autoRepeat").toBool());
+        QTest::qWait(200);
+        QVERIFY(relay.requests.isEmpty());
+        QSignalSpy finished(&backend, &Backend::syncFinished);
+        const auto press = [&loaded] {
+            QTest::keyClick(loaded.window, Qt::Key_S, Qt::ControlModifier | Qt::ShiftModifier);
+        };
+
+        press();
+        QVERIFY(backend.syncing());
+        QCOMPARE(backend.status(), QString("Syncing with Nostr…"));
+        QVERIFY(finished.wait(10000));
+        QVERIFY(!backend.syncing());
+        QVERIFY2(backend.status().startsWith("Synced with Nostr"), qPrintable(backend.status()));
+        QVERIFY(!sync->property("visible").toBool());
+        const qsizetype perPull = relay.requests.size();
+        QVERIFY(perPull > 0);
+
+        // Pressed three times while the pull is out: one more after it.
+        relay.delayMs = 300;
+        press();
+        QVERIFY(backend.syncing());
+        press();
+        press();
+        QVERIFY(finished.wait(10000));
+        QCOMPARE(finished.size(), 2);
+        QCOMPARE(relay.requests.size(), 3 * perPull);
+        QTest::qWait(800);
+        QCOMPARE(finished.size(), 2);
+        QCOMPARE(relay.requests.size(), 3 * perPull);
+        relay.delayMs = 0;
+
+        // Off while a dialog has the keyboard.
+        QTest::keyClick(loaded.window, Qt::Key_N, Qt::ControlModifier);
+        QTRY_VERIFY(!loaded.window->property("keysFree").toBool());
+        QTRY_VERIFY(loaded.window->property("editingText").toBool());
+        QVERIFY(!shortcut->property("enabled").toBool());
+        press();
+        QTest::qWait(300);
+        QVERIFY(!backend.syncing());
+        QCOMPARE(relay.requests.size(), 3 * perPull);
+        QTest::keyClick(loaded.window, Qt::Key_Escape);
+        QTRY_VERIFY(loaded.window->property("keysFree").toBool());
+        QVERIFY(shortcut->property("enabled").toBool());
+
+        // And behind the shortcuts overlay.
+        loaded.window->setProperty("helpVisible", true);
+        QVERIFY(!shortcut->property("enabled").toBool());
+        press();
+        QTest::qWait(300);
+        QVERIFY(!backend.syncing());
+        QCOMPARE(relay.requests.size(), 3 * perPull);
+        QTest::keyClick(loaded.window, Qt::Key_Escape);
+        QVERIFY(!loaded.window->property("helpVisible").toBool());
+        QVERIFY(shortcut->property("enabled").toBool());
+
+        // The menu's item does the same.
+        QVERIFY(QMetaObject::invokeMethod(menu, "open"));
+        QTRY_VERIFY(menu->property("opened").toBool());
+        QQuickItem *syncNow = nullptr;
+        for (int i = 0; i < menu->property("count").toInt() && !syncNow; ++i) {
+            QQuickItem *item = nullptr;
+            QVERIFY(QMetaObject::invokeMethod(menu, "itemAt", Q_RETURN_ARG(QQuickItem *, item), Q_ARG(int, i)));
+            if (item && item->property("text").toString() == "Sync now")
+                syncNow = item;
+        }
+        QVERIFY(syncNow && syncNow->isEnabled());
+        QVERIFY(QMetaObject::invokeMethod(syncNow, "triggered"));
+        QVERIFY(QMetaObject::invokeMethod(menu, "close"));
+        QVERIFY(backend.syncing());
+        QVERIFY(!syncNow->isEnabled());
+        QVERIFY(finished.wait(10000));
+        QCOMPARE(relay.requests.size(), 4 * perPull);
+        QVERIFY(syncNow->isEnabled());
+        QVERIFY(!sync->property("visible").toBool());
+    }
+
+    // With no npub set, Ctrl+Shift+S opens the Sync dialog, as "Sync with
+    // Nostr…" does, and asks no relay; "Sync now" stays off in the menu.
+    void windowSyncNowShortcutWithoutAccountOpensTheDialog()
+    {
+        QTemporaryDir dir;
+        FakeRelay relay;
+        const EnvironmentGuard guard({"READSTR_HOME", "READSTR_RELAYS"});
+        qputenv("READSTR_HOME", dir.path().toUtf8());
+        qputenv("READSTR_RELAYS", relay.url().toUtf8());
+        seedLibrary();
+        write(dir.path() + "/language", "en");
+        QTest::failOnWarning(QRegularExpression("Binding loop|qrc:/"));
+        LoadedWindow loaded(dir.path() + "/language");
+        QVERIFY(loaded.window);
+        QVERIFY(QTest::qWaitForWindowExposed(loaded.window));
+        Backend &backend = *loaded.backend;
+        backend.setRelays({relay.url()});
+        QVERIFY(backend.syncNpub().isEmpty());
+        QObject *shortcut = loaded.window->findChild<QObject *>("syncNowShortcut");
+        QObject *sync = loaded.window->findChild<QObject *>("syncDialog");
+        QObject *menu = loaded.window->findChild<QObject *>("appMenu");
+        QVERIFY(shortcut && sync && menu);
+        QVERIFY(shortcut->property("enabled").toBool());
+        const QString status = backend.status();
+
+        // Called on its own, it does nothing.
+        backend.syncNow();
+        QVERIFY(!backend.syncing());
+        QCOMPARE(backend.status(), status);
+
+        QTest::keyClick(loaded.window, Qt::Key_S, Qt::ControlModifier | Qt::ShiftModifier);
+        QTRY_VERIFY(sync->property("opened").toBool());
+        QVERIFY(!backend.syncing());
+        QVERIFY(!backend.articleStarred());
+        QTest::keyClick(loaded.window, Qt::Key_Escape);
+        QTRY_VERIFY(!sync->property("visible").toBool());
+        QTest::qWait(200);
+        QCOMPARE(relay.connections, 0);
+
+        QVERIFY(QMetaObject::invokeMethod(menu, "open"));
+        QTRY_VERIFY(menu->property("opened").toBool());
+        QQuickItem *syncNow = nullptr;
+        for (int i = 0; i < menu->property("count").toInt() && !syncNow; ++i) {
+            QQuickItem *item = nullptr;
+            QVERIFY(QMetaObject::invokeMethod(menu, "itemAt", Q_RETURN_ARG(QQuickItem *, item), Q_ARG(int, i)));
+            if (item && item->property("text").toString() == "Sync now")
+                syncNow = item;
+        }
+        QVERIFY(syncNow && !syncNow->isEnabled());
+        QVERIFY(QMetaObject::invokeMethod(menu, "close"));
+    }
+
+    // Sync now sends with its pull the changes of a confirmed account still
+    // waiting out their delay, and nothing for an account not confirmed
+    // with "Publish now", which it leaves unconfirmed.
+    void backendSyncNowSendsChangesWaitingToPublish_data()
+    {
+        QTest::addColumn<bool>("confirmed");
+        QTest::newRow("confirmed") << true;
+        QTest::newRow("not confirmed") << false;
+    }
+
+    void backendSyncNowSendsChangesWaitingToPublish()
+    {
+        QFETCH(bool, confirmed);
+        QTemporaryDir dir;
+        FakeRelay relay;
+        relay.honourFilters = true;
+        relay.keepPublished = true;
+        const EnvironmentGuard guard({"READSTR_HOME"});
+        qputenv("READSTR_HOME", dir.path().toUtf8());
+        seedSyncAccount(confirmed);
+        const qint64 first = seedLibrary().first;
+        Store store;
+        QVERIFY(store.open());
+        FakeKeyStore keys;
+        keys.keys.insert(syncNpub(), QByteArray(32, '\1'));
+        Backend backend;
+        backend.setRelays({relay.url()});
+        backend.setPublishDelays(60000, 60000);
+        backend.setKeyStore(&keys);
+        QTRY_VERIFY(backend.signingKeyStored());
+        QCOMPARE(backend.publishConfirmed(), confirmed);
+
+        QVERIFY(backend.unsubscribe(first));
+        QTRY_VERIFY(store.syncAccount().publishPending & publishBit(Sync::subscriptionsKind));
+        QTest::qWait(300);
+        QVERIFY(relay.published.isEmpty());
+        QVERIFY(!backend.publishing());
+
+        QSignalSpy finished(&backend, &Backend::syncFinished);
+        backend.syncNow();
+        QVERIFY(backend.syncing());
+        QVERIFY(finished.wait(10000));
+        QTRY_VERIFY_WITH_TIMEOUT(!backend.publishing(), 10000);
+        QTest::qWait(300);
+        QCOMPARE(finished.size(), 1);
+        QCOMPARE(backend.publishConfirmed(), confirmed);
+        // Asked for, the pull says how it went, whether it published or not.
+        QVERIFY2(backend.status().startsWith("Synced with Nostr"), qPrintable(backend.status()));
+        if (confirmed) {
+            QVERIFY2(backend.publishError().isEmpty(), qPrintable(backend.publishError()));
+            QCOMPARE(relay.published.size(), 1);
+            QCOMPARE(relay.published.first().value("kind").toInt(), Sync::subscriptionsKind);
+            QTRY_COMPARE(store.syncAccount().publishPending, 0);
+        } else {
+            QVERIFY(relay.published.isEmpty());
+            QVERIFY(store.syncAccount().publishPending & publishBit(Sync::subscriptionsKind));
+        }
+    }
+
+    // With no key in the keyring, Sync now only pulls, once: the change
+    // waiting to publish stays marked for when a key comes, and no one
+    // asked to publish, so no error is said.
+    void backendSyncNowWithoutKeyOnlyPulls()
+    {
+        QTemporaryDir dir;
+        FakeRelay relay;
+        relay.honourFilters = true;
+        const EnvironmentGuard guard({"READSTR_HOME"});
+        qputenv("READSTR_HOME", dir.path().toUtf8());
+        seedSyncAccount(true);
+        const qint64 first = seedLibrary().first;
+        Store store;
+        QVERIFY(store.open());
+        FakeKeyStore keys;
+        Backend backend;
+        backend.setRelays({relay.url()});
+        backend.setPublishDelays(60000, 60000);
+        backend.setKeyStore(&keys);
+        QTRY_VERIFY(backend.signingKeyChecked() && !backend.signingBusy());
+        QVERIFY(backend.signerMissing());
+        QVERIFY(backend.publishConfirmed());
+
+        QVERIFY(backend.unsubscribe(first));
+        QTRY_VERIFY(store.syncAccount().publishPending & publishBit(Sync::subscriptionsKind));
+        QTest::qWait(300);
+
+        QSignalSpy finished(&backend, &Backend::syncFinished);
+        backend.syncNow();
+        QVERIFY(backend.syncing());
+        QVERIFY(!backend.publishing());
+        QVERIFY(finished.wait(10000));
+        QTest::qWait(500);
+        QCOMPARE(finished.size(), 1);
+        QVERIFY(!backend.syncing());
+        QVERIFY(!backend.publishing());
+        QVERIFY(relay.published.isEmpty());
+        QVERIFY(!relay.log.contains("EVENT"));
+        QVERIFY2(backend.publishError().isEmpty(), qPrintable(backend.publishError()));
+        QVERIFY2(backend.status().startsWith("Synced with Nostr"), qPrintable(backend.status()));
+        QVERIFY(store.syncAccount().publishPending & publishBit(Sync::subscriptionsKind));
+    }
+
+    // Pressed while a publish is out, Sync now pulls and adds no publish: a
+    // change made meanwhile waits out its delay, as it would have.
+    void backendSyncNowWhilePublishingOnlyPulls()
+    {
+        QTemporaryDir dir;
+        FakeRelay relay;
+        relay.honourFilters = true;
+        relay.keepPublished = true;
+        relay.okDelayMs = 2000;
+        const EnvironmentGuard guard({"READSTR_HOME"});
+        qputenv("READSTR_HOME", dir.path().toUtf8());
+        seedSyncAccount(true);
+        const auto [first, second] = seedLibrary();
+        Store store;
+        QVERIFY(store.open());
+        FakeKeyStore keys;
+        keys.keys.insert(syncNpub(), QByteArray(32, '\1'));
+        Backend backend;
+        backend.setRelays({relay.url()});
+        backend.setPublishDelays(60000, 60000);
+        backend.setKeyStore(&keys);
+        QTRY_VERIFY(backend.signingKeyStored());
+
+        QVERIFY(backend.unsubscribe(first));
+        QTRY_VERIFY(store.syncAccount().publishPending & publishBit(Sync::subscriptionsKind));
+        QSignalSpy finished(&backend, &Backend::syncFinished);
+        backend.syncNow();
+        QTRY_COMPARE_WITH_TIMEOUT(relay.published.size(), 1, 10000);
+        QVERIFY(backend.publishing());
+        QCOMPARE(finished.size(), 1);
+
+        // Its delay starts once the library has saved it, as the window
+        // says it is unsubscribed.
+        QVERIFY(backend.unsubscribe(second));
+        QTRY_COMPARE(backend.status(), QString("Unsubscribed from Second"));
+        QVERIFY(backend.publishing());
+        QCOMPARE(relay.published.size(), 1);
+        backend.syncNow();
+        QTRY_VERIFY_WITH_TIMEOUT(!backend.publishing(), 10000);
+        QTRY_COMPARE_WITH_TIMEOUT(finished.size(), 2, 10000);
+        QTest::qWait(500);
+        QCOMPARE(finished.size(), 2);
+        QCOMPARE(relay.published.size(), 1);
+        QVERIFY2(backend.publishError().isEmpty(), qPrintable(backend.publishError()));
+        QVERIFY(store.syncAccount().publishPending & publishBit(Sync::subscriptionsKind));
+    }
+
     // Esc closes the menu and gives the keyboard back to the list that had
     // it, so the single keys work again; so does an item that opens nothing.
     void windowMenuKeyEscapeReturnsFocus()

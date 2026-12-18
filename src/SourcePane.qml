@@ -143,6 +143,7 @@ Rectangle {
                     MenuItem { text: qsTr("Import OPML…"); onTriggered: backend.importOpml() }
                     MenuItem { text: qsTr("Export OPML…"); onTriggered: backend.exportOpml() }
                     MenuItem { text: qsTr("Sync with Nostr…"); onTriggered: pane.syncRequested() }
+                    MenuItem { text: qsTr("Sync now"); enabled: backend.syncNpub !== "" && !backend.syncing; onTriggered: backend.syncNow() }
                     MenuItem { text: qsTr("Filters…"); onTriggered: pane.filtersRequested() }
                     MenuItem { text: qsTr("New view…"); enabled: backend.viewCount < backend.maxViews; onTriggered: pane.newViewRequested() }
                     MenuItem { text: qsTr("Save this source as a view…"); enabled: backend.canSaveSourceAsView && backend.viewCount < backend.maxViews; onTriggered: pane.saveSourceRequested() }
