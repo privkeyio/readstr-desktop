@@ -31754,13 +31754,14 @@ fi
         QVERIFY(compositor.listening());
         write(runtime + "/wayland-file", QByteArray());
         // A socket left by a compositor gone.
-        const int stale = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
-        QVERIFY(stale >= 0);
         sockaddr_un address{};
         if (!unixAddress(QFile::encodeName(runtime + "/wayland-stale"), address))
             QSKIP("the temporary directory's path is too long for a socket's address");
-        QCOMPARE(::bind(stale, reinterpret_cast<const sockaddr *>(&address), sizeof address), 0);
+        const int stale = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
+        QVERIFY(stale >= 0);
+        const int staleBound = ::bind(stale, reinterpret_cast<const sockaddr *>(&address), sizeof address);
         ::close(stale);
+        QCOMPARE(staleBound, 0);
         // A datagram socket, bound and open.
         const int datagram = socket(AF_UNIX, SOCK_DGRAM | SOCK_CLOEXEC, 0);
         QVERIFY(datagram >= 0);
