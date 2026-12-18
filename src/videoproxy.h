@@ -194,8 +194,10 @@ enum class Isolation { None, Network, Full };
 // environment would hide, since a sysctl, an AppArmor profile or a
 // container's seccomp filter can each forbid the namespaces, and an LSM, or
 // a kernel without open_tree() and move_mount(), the mounts. Where there is
-// more to hide or keep than isolate() can take, the mounts are not tried,
-// and the answer is Network, as where they are refused. An answer is kept
+// more to hide or keep than isolate() can take, counting room for covering
+// the Wayland socket a WaylandContext would take mpv's place on (and for
+// keeping the context's), the mounts are not tried, and the answer is
+// Network, as where they are refused. An answer is kept
 // for later calls, except a full namespace or mount limit, which may free
 // up and so is asked again. A failure that may pass (no memory, no
 // descriptors), or one of the mounts that is no refusal, is not, and
@@ -231,6 +233,19 @@ void setSystemDirsForTests(std::optional<SystemDirs> dirs);
 // nullopt, so tests keep the developer's own out of their plans.
 void setAccountHomeForTests(std::optional<QString> home);
 #endif
+// The Wayland sockets of a security context made for mpv (see
+// WaylandContext), each with the file it was when made, by device and
+// inode: the compositor's own, by its path with no symbolic link, which
+// $WAYLAND_DISPLAY no longer names, and the context's, which it does.
+struct WaylandSockets {
+    struct Socket {
+        QString path;
+        quint64 device = 0;
+        quint64 inode = 0;
+    };
+    Socket compositor;
+    Socket context;
+};
 // What confineTcpTo does, and before it moves `process` into user and
 // network namespaces of its own, with no capabilities even as root there,
 // where the only interface is loopback and 127.0.0.1 at the proxy's port a
@@ -263,7 +278,11 @@ void setAccountHomeForTests(std::optional<QString> home);
 // hidden, where there is no Wayland socket but a $DISPLAY and mpv shows
 // video through X11 alone. Each is kept as the very file that was planned
 // (a socket for a socket, never through a symbolic link), and never as the
-// D-Bus sockets themselves under another name. With `level` Network
+// D-Bus sockets themselves under another name. With `wayland`, the
+// compositor's own socket is refused and covered as the D-Bus sockets are,
+// and the context's is kept only as the very socket made for it: where
+// another is there now, nothing is kept for Wayland, and the start is
+// refused (see below). With `level` Network
 // nothing is hidden, and every Unix socket in the file system stays
 // reachable, the D-Bus buses among them.
 //
@@ -275,8 +294,9 @@ void setAccountHomeForTests(std::optional<QString> home);
 //
 // None of it stops what the sockets kept allow: a compositor that grants
 // every client the protocols for input or screen capture grants mpv them
-// too through the Wayland (or X11) socket, and PipeWire's lets it record
-// and play. With Network every Unix socket in the file system stays
+// too through the Wayland (or X11) socket, unless $WAYLAND_DISPLAY names a
+// security context's (see WaylandContext), whose clients the compositor may
+// deny them, and PipeWire's lets it record and play. With Network every Unix socket in the file system stays
 // reachable too, since Landlock checks no connection to one.
 //
 // When the namespaces, the hiding or the confinement fail in the child, so
@@ -285,7 +305,9 @@ void setAccountHomeForTests(std::optional<QString> home);
 // false when this build cannot confine at all, or `level` is None, setting
 // nothing, or, changing nothing of `process`, when the channel for the
 // listener cannot be made, what is to be hidden does not fit, or the files
-// cannot be confined as confineTcpTo says, with the reason in `error`.
+// cannot be confined as confineTcpTo says, or the context's socket is no
+// longer the one made, with the reason in `error`.
 bool isolate(QProcess &process, VideoProxy &proxy, QString *error = nullptr,
-             std::function<void(const QString &reason)> handOffFailed = {}, Isolation level = Isolation::Full);
+             std::function<void(const QString &reason)> handOffFailed = {}, Isolation level = Isolation::Full,
+             const WaylandSockets *wayland = nullptr);
 }

@@ -643,7 +643,7 @@ QStringList mpvArguments(quint16 port, const QUrl &url) {
 QProcessEnvironment mpvEnvironment(quint16 port, QProcessEnvironment base) {
     for (const char *name :
          {"no_proxy", "NO_PROXY", "DBUS_SESSION_BUS_ADDRESS", "DBUS_SYSTEM_BUS_ADDRESS", "SSH_AUTH_SOCK",
-          statusFdVariable})
+          "WAYLAND_SOCKET", statusFdVariable})
         base.remove(QString::fromLatin1(name));
     const QString proxy = QStringLiteral("http://127.0.0.1:%1").arg(port);
     for (const char *name : {"http_proxy", "https_proxy", "HTTP_PROXY", "HTTPS_PROXY"})
@@ -931,6 +931,9 @@ struct Hiding {
         ino_t inode = 0;
         // What a Link points to.
         char target[PATH_MAX] = {};
+        // Whether mpv is not to start without it, as for the context's
+        // socket, which would leave it no Wayland but past the context.
+        bool required = false;
     };
     // Where a D-Bus, SSH agent or PipeWire manager socket is.
     struct Covered {
@@ -1051,8 +1054,14 @@ int x11Display(const QString &display) {
 // of what there is now: the child skips what has gone since, and what comes
 // after it looked stays hidden, as it is in a hidden directory. The D-Bus
 // addresses are read from readstr's own environment too, since mpv's has
-// them no more. Returns why, when it does not fit.
-QString planHiding(Hiding &hiding, const QProcessEnvironment &environment) {
+// them no more. With `sandbox`, the compositor's own Wayland socket is
+// refused as the buses are, and the context's kept only as the socket made
+// for it. With `roomForSandbox` instead, as for the probe, which runs before
+// any context is made, room is left for what a context would add: the
+// compositor's socket covered, and the context's kept besides. Returns why,
+// when it does not fit, or the context's socket is another.
+QString planHiding(Hiding &hiding, const QProcessEnvironment &environment, const WaylandSockets *sandbox = nullptr,
+                   bool roomForSandbox = false) {
     const SystemDirs dirs = systemDirs();
     // /var/run is a symbolic link to /run on the systems this runs on, and
     // so hidden with it; were it a bind mount of /run instead, what is in it
@@ -1150,6 +1159,26 @@ QString planHiding(Hiding &hiding, const QProcessEnvironment &environment) {
         if (const QString problem = coverOutside(at); !problem.isEmpty())
             return problem;
     }
+    // The compositor's own socket, which $WAYLAND_DISPLAY no longer names
+    // where mpv has a security context of its own, would get it past the
+    // context wherever it is still within reach: outside the hidden
+    // directories, or under another name, a hard link's included. So it is
+    // refused as the buses are, by the file it was when the context was
+    // made and by the one there now.
+    if (sandbox) {
+        const QString &at = sandbox->compositor.path;
+        if (const FileId made{dev_t(sandbox->compositor.device), ino_t(sandbox->compositor.inode)};
+            !busIds.contains(made))
+            busIds << made;
+        if (const auto status = at.startsWith(QLatin1Char('/')) ? statusOf(at, true) : std::nullopt;
+            status && S_ISSOCK(status->st_mode)) {
+            if (const FileId id{status->st_dev, status->st_ino}; !busIds.contains(id))
+                busIds << id;
+            refused << at;
+            if (const QString problem = coverOutside(at); !problem.isEmpty())
+                return problem;
+        }
+    }
 
     // Where the program looks for the socket `name`, relative to the
     // runtime directory `directory`, as libwayland and libpipewire do,
@@ -1242,13 +1271,18 @@ QString planHiding(Hiding &hiding, const QProcessEnvironment &environment) {
     if (!runRoot.isEmpty())
         for (const char *name : systemNames)
             systemAt << runRoot + QLatin1String(name);
+    static const QString notMade =
+        QStringLiteral("the socket of its Wayland security context is no longer the one made for it");
     // Puts `path`, if it is of `kind` and in a hidden directory, back where
     // it is, through no symbolic link but its own; one outside them stays
-    // where it is. Returns why, when it does not fit.
-    const auto keep = [&](const QString &path, Hiding::Kind kind) -> QString {
+    // where it is. With `only`, it must be that very file, or nothing is
+    // kept. Returns why, when it does not fit or is not that file.
+    const auto keep = [&](const QString &path, Hiding::Kind kind, const FileId *only = nullptr) -> QString {
         // Looked at once, so that what is kept is what was checked, and
         // what is gone since is skipped.
         const auto status = path.isEmpty() ? std::nullopt : statusOf(path);
+        if (only && (!hasKind(status, kind) || !(FileId{status->st_dev, status->st_ino} == *only)))
+            return notMade;
         if (!hasKind(status, kind))
             return {};
         const QFileInfo info(path);
@@ -1279,6 +1313,7 @@ QString planHiding(Hiding &hiding, const QProcessEnvironment &environment) {
             entry.inode = status->st_ino;
         }
         entry.kind = kind;
+        entry.required = only != nullptr;
         entry.rootLength = int(QFile::encodeName(root).size());
         ++hiding.keptCount;
         kept << at;
@@ -1327,9 +1362,36 @@ QString planHiding(Hiding &hiding, const QProcessEnvironment &environment) {
             || file.endsWith(QLatin1String(".lock")) || file.endsWith(QLatin1String("-manager")))
             wayland.clear();
     }
+    // The context's socket, which $WAYLAND_DISPLAY names, is kept only as
+    // the one made for it: another there now, or none, and nothing is kept
+    // for Wayland, nor X11 instead, and mpv does not start, since what is
+    // there was put by something else of this user's, past the context.
+    if (sandbox) {
+        const FileId made{dev_t(sandbox->context.device), ino_t(sandbox->context.inode)};
+        if (linked || wayland != QDir::cleanPath(sandbox->context.path))
+            return notMade;
+        if (const QString problem = keep(wayland, Hiding::Kind::Socket, &made); !problem.isEmpty())
+            return problem;
+    }
     const bool hasWayland = isKind(wayland, Hiding::Kind::Socket) && !isPulse(wayland);
-    if (hasWayland)
+    if (hasWayland && !sandbox)
         keepSocket(wayland);
+    // The probe, before the context is made, leaves room for it: the
+    // compositor's socket, which $WAYLAND_DISPLAY names there, covered, and
+    // the context's kept, in the runtime directory, where the compositor's
+    // was not. That is wherever WaylandContext::open() would ask for one:
+    // where the name leads to a socket, through any symbolic link and
+    // whatever the socket's own name, even one not kept for mpv here.
+    if (roomForSandbox && problem.isEmpty()) {
+        const QString named = socketPath(waylandName);
+        const auto status = named.isEmpty() ? std::nullopt : statusOf(named, true);
+        const QString at = status && S_ISSOCK(status->st_mode) ? QFileInfo(named).canonicalFilePath() : QString();
+        if (!at.isEmpty()) {
+            problem = coverOutside(at);
+            if (problem.isEmpty() && !kept.contains(at) && hiding.keptCount == Hiding::maxKept - Hiding::ownKept)
+                problem = tooMany;
+        }
+    }
     hiding.wayland = linked && hasWayland ? wayland : movedTo(waylandName, wayland, xdgRuntimeName);
     if (waylandDefault && hasWayland && hiding.wayland.isEmpty())
         hiding.wayland = waylandName;
@@ -1857,9 +1919,10 @@ struct MountAttributes {
 };
 
 // A detached copy of what `kept` names, in `tree`, or -1 there when it is
-// gone or is not the file planned, which then stays hidden; a file or a
-// directory read-only unless Writable, and with no devices or setuid
-// programs. Returns 0, or the errno of what failed.
+// gone or is not the file planned, which then stays hidden, unless it is
+// required, which fails instead (ENOENT, or ESTALE for another file); a
+// file or a directory read-only unless Writable, and with no devices or
+// setuid programs. Returns 0, or the errno of what failed.
 int takeKept(const Hiding::Kept &kept, int *tree) {
     *tree = -1;
     const bool directory = kept.kind == Hiding::Kind::Directory || kept.kind == Hiding::Kind::Writable;
@@ -1868,7 +1931,7 @@ int takeKept(const Hiding::Kept &kept, int *tree) {
         flags |= AT_RECURSIVE;
     const int fd = int(syscall(SYS_open_tree, AT_FDCWD, kept.path, flags));
     if (fd < 0)
-        return errno == ENOENT ? 0 : errno;
+        return errno == ENOENT && !kept.required ? 0 : errno;
     struct stat status{};
     if (fstat(fd, &status) != 0) {
         const int error = errno;
@@ -1877,7 +1940,7 @@ int takeKept(const Hiding::Kept &kept, int *tree) {
     }
     if (status.st_dev != kept.device || status.st_ino != kept.inode) {
         close(fd);
-        return 0;
+        return kept.required ? ESTALE : 0;
     }
     if (kept.kind != Hiding::Kind::Socket) {
         MountAttributes attributes;
@@ -1967,8 +2030,10 @@ int reenterWorkingDirectory() {
 // ptrace-access one outside its domain, and so may not open its
 // /proc/<pid>/root, /proc/<pid>/cwd or descriptors either (which
 // isolatedMpvSeesOnlyTheSocketsVideoNeeds checks). What is gone since the
-// plan was made is skipped. Returns 0, or the errno of what failed: ENOSYS
-// where this build has no open_tree(), move_mount() and mount_setattr().
+// plan was made is skipped, but for the context's socket, which fails the
+// start where it is gone or another. Returns 0, or the errno of what
+// failed: ENOSYS where this build has no open_tree(), move_mount() and
+// mount_setattr().
 int hideUnixSockets(const OwnNetwork &setup) {
 #ifdef READSTR_TESTS
     if (setup.fault == IsolationFault::Mounts)
@@ -2111,7 +2176,8 @@ Probe probeOwnNetwork() {
     Probe probe;
     // What does not fit, the mounts are left untried for, and isolate()
     // could not hide either.
-    setup->hide = probe.planned = planHiding(setup->hiding, QProcessEnvironment::systemEnvironment()).isEmpty();
+    setup->hide = probe.planned =
+        planHiding(setup->hiding, QProcessEnvironment::systemEnvironment(), nullptr, true).isEmpty();
     int report[2];
     if (pipe2(report, O_CLOEXEC) != 0) {
         probe.namespaces = errno;
@@ -2349,7 +2415,8 @@ Isolation isolation(int *error) {
 }
 
 bool isolate(QProcess &process, VideoProxy &proxy, QString *error,
-             std::function<void(const QString &reason)> handOffFailed, Isolation level) {
+             std::function<void(const QString &reason)> handOffFailed, Isolation level,
+             const WaylandSockets *wayland) {
 #ifdef READSTR_LANDLOCK_NET
     if (level == Isolation::None)
         return false;
@@ -2375,7 +2442,7 @@ bool isolate(QProcess &process, VideoProxy &proxy, QString *error,
     setup->hide = level == Isolation::Full;
     QProcessEnvironment environment = environmentOf(process);
     if (setup->hide) {
-        if (const QString problem = planHiding(setup->hiding, environment); !problem.isEmpty()) {
+        if (const QString problem = planHiding(setup->hiding, environment, wayland); !problem.isEmpty()) {
             if (error)
                 *error = problem;
             return false;
@@ -2474,6 +2541,7 @@ bool isolate(QProcess &process, VideoProxy &proxy, QString *error,
     Q_UNUSED(error);
     Q_UNUSED(handOffFailed);
     Q_UNUSED(level);
+    Q_UNUSED(wayland);
     return false;
 #endif
 }
