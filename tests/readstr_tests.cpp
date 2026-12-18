@@ -5102,8 +5102,8 @@ private slots:
         QCOMPARE(backend.publishConfirmed(), confirmed);
 
         QVERIFY(backend.unsubscribe(first));
-        QTRY_VERIFY(store.syncAccount().publishPending & publishBit(Sync::subscriptionsKind));
-        QTest::qWait(300);
+        QTRY_COMPARE(backend.status(), QString("Unsubscribed from First"));
+        QVERIFY(store.syncAccount().publishPending & publishBit(Sync::subscriptionsKind));
         QVERIFY(relay.published.isEmpty());
         QVERIFY(!backend.publishing());
 
@@ -5152,8 +5152,8 @@ private slots:
         QVERIFY(backend.publishConfirmed());
 
         QVERIFY(backend.unsubscribe(first));
-        QTRY_VERIFY(store.syncAccount().publishPending & publishBit(Sync::subscriptionsKind));
-        QTest::qWait(300);
+        QTRY_COMPARE(backend.status(), QString("Unsubscribed from First"));
+        QVERIFY(store.syncAccount().publishPending & publishBit(Sync::subscriptionsKind));
 
         QSignalSpy finished(&backend, &Backend::syncFinished);
         backend.syncNow();
@@ -5195,7 +5195,8 @@ private slots:
         QTRY_VERIFY(backend.signingKeyStored());
 
         QVERIFY(backend.unsubscribe(first));
-        QTRY_VERIFY(store.syncAccount().publishPending & publishBit(Sync::subscriptionsKind));
+        QTRY_COMPARE(backend.status(), QString("Unsubscribed from First"));
+        QVERIFY(store.syncAccount().publishPending & publishBit(Sync::subscriptionsKind));
         QSignalSpy finished(&backend, &Backend::syncFinished);
         backend.syncNow();
         QTRY_COMPARE_WITH_TIMEOUT(relay.published.size(), 1, 10000);
@@ -5209,6 +5210,7 @@ private slots:
         QVERIFY(backend.publishing());
         QCOMPARE(relay.published.size(), 1);
         backend.syncNow();
+        QVERIFY(backend.syncing() && backend.publishing());
         QTRY_VERIFY_WITH_TIMEOUT(!backend.publishing(), 10000);
         QTRY_COMPARE_WITH_TIMEOUT(finished.size(), 2, 10000);
         QTest::qWait(500);
