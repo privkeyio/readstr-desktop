@@ -420,8 +420,11 @@ io_uring, a new user namespace, and the `TIOCSTI` and `TIOCLINUX` ioctls,
 which would type into your terminal.
 
 Where the compositor offers Wayland security contexts
-(`wp_security_context_manager_v1`), mpv does not get the compositor's own
-Wayland socket. Before mpv starts, `readstr play` asks the compositor for a
+(`wp_security_context_manager_v1`), mpv is pointed at a socket of its own
+rather than the compositor's. The compositor's own socket is kept out of
+mpv's reach only where mpv gets mounts of its own, which hide it; with the
+network namespace alone, or Landlock alone, it stays reachable by its path
+(see below). Before mpv starts, `readstr play` asks the compositor for a
 security context, with `readstr` as the sandbox engine and the application
 ID, listening on a socket of its own in a directory made for it in your
 runtime directory (`readstr-wayland-XXXXXX/wayland-0`), and mpv's
@@ -441,9 +444,10 @@ runtime directory, kept only as the very socket made for it (where another
 has been put there since, mpv does not start), and the compositor's own is
 kept from mpv as the D-Bus buses are: hidden with the runtime directory, or
 covered by `/dev/null` where `$WAYLAND_DISPLAY` names it elsewhere, and kept
-under no other name, a hard link's included. Without them, mpv is still told
-the context's socket, but the compositor's own stays within its reach, as
-the other sockets do. mpv gets no `$WAYLAND_SOCKET`, which libwayland would
+under no other name, a hard link's included. Without them (the network
+namespace alone, or Landlock alone), mpv is still told the context's
+socket, but the compositor's own stays within its reach by its path, as the
+other sockets do. mpv gets no `$WAYLAND_SOCKET`, which libwayland would
 take first. The compositor listens on the context's socket until mpv exits,
 when `readstr play` ends the context and removes its socket and directory;
 a directory left by a `readstr play` killed before then (by Ctrl-C, say) is

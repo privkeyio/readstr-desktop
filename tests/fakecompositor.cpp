@@ -25,6 +25,10 @@ struct FakeCompositor::State {
     Mode mode = Mode::Offers;
     QByteArray path;
     int listener = -1;
+    // Whether this one bound the path, which it is then to remove, and
+    // whether it is set up to answer there.
+    bool bound = false;
+    bool ready = false;
     wl_display *display = nullptr;
     wl_global *global = nullptr;
     // A listener with what it is for, which it is the first member of.
@@ -188,9 +192,12 @@ struct FakeCompositor::State {
             if (::poll(&entry, 1, 20) > 0) {
                 if (entry.revents & (POLLHUP | POLLERR))
                     break;
-                if (::send(client, events.constData(), size_t(events.size()), MSG_NOSIGNAL | MSG_DONTWAIT) < 0
-                    && errno != EAGAIN)
+                const ssize_t sent =
+                    ::send(client, events.constData(), size_t(events.size()), MSG_NOSIGNAL | MSG_DONTWAIT);
+                if (sent < 0 && errno != EAGAIN)
                     break;
+                if (sent > 0)
+                    record([sent](Seen &seen) { seen.floodBytes += sent; });
             }
         }
         ::close(client);
@@ -232,8 +239,9 @@ FakeCompositor::FakeCompositor(const QString &socketPath, Mode mode) : d(std::ma
         return;
     std::memcpy(address.sun_path, d->path.constData(), size_t(d->path.size()));
     d->listener = ::socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
-    if (d->listener < 0 || ::bind(d->listener, reinterpret_cast<const sockaddr *>(&address), sizeof address) != 0
-        || ::listen(d->listener, 16) != 0) {
+    if (d->listener >= 0)
+        d->bound = ::bind(d->listener, reinterpret_cast<const sockaddr *>(&address), sizeof address) == 0;
+    if (!d->bound || ::listen(d->listener, 16) != 0) {
         if (d->listener >= 0)
             ::close(std::exchange(d->listener, -1));
         return;
@@ -250,6 +258,8 @@ FakeCompositor::FakeCompositor(const QString &socketPath, Mode mode) : d(std::ma
     d->display = wl_display_create();
     if (!d->display || wl_display_add_socket_fd(d->display, d->listener) != 0) {
         ::close(std::exchange(d->listener, -1));
+        if (d->display)
+            wl_display_destroy(std::exchange(d->display, nullptr));
         return;
     }
     // The display has it now.
@@ -267,6 +277,7 @@ FakeCompositor::FakeCompositor(const QString &socketPath, Mode mode) : d(std::ma
             wl_event_loop_dispatch(loop, 20);
         }
     });
+    d->ready = true;
 }
 
 FakeCompositor::~FakeCompositor() {
@@ -283,11 +294,12 @@ FakeCompositor::~FakeCompositor() {
         ::close(d->listener);
     if (d->closeFd >= 0)
         ::close(d->closeFd);
-    ::unlink(d->path.constData());
+    if (d->bound)
+        ::unlink(d->path.constData());
 }
 
 bool FakeCompositor::listening() const {
-    return d->display || ((d->mode == Mode::Silent || d->mode == Mode::Floods) && d->listener >= 0);
+    return d->ready || ((d->mode == Mode::Silent || d->mode == Mode::Floods) && d->listener >= 0);
 }
 
 FakeCompositor::Seen FakeCompositor::seen() const {

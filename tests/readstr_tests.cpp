@@ -651,6 +651,19 @@ static QByteArray askProxy(const VideoProxy &proxy, const QByteArray &request)
     return client.closed() ? answer : "(left open) " + answer;
 }
 
+// `address` set to the Unix socket at `path`, or false where the path does
+// not fit, with its NUL, in an address's 108 bytes, which bind() and
+// connect() would cut short.
+static bool unixAddress(const QByteArray &path, sockaddr_un &address)
+{
+    address = {};
+    address.sun_family = AF_UNIX;
+    if (size_t(path.size()) >= sizeof address.sun_path)
+        return false;
+    std::memcpy(address.sun_path, path.constData(), size_t(path.size()));
+    return true;
+}
+
 // While it lives, every host a socket goes for is recorded in `hosts` and
 // sent to a proxy on loopback that hangs up, so none is looked up. Qt never
 // proxies a host that starts with "localhost.", so tests check those through
@@ -31699,6 +31712,10 @@ fi
         VideoPlayer::WaylandContext context;
         QCOMPARE(context.open(environment), reason);
         const qint64 took = timer.elapsed();
+        // Sent while readstr waited for its answer, so that the row is no
+        // second Silent one.
+        if (FakeCompositor::Mode(mode) == FakeCompositor::Mode::Floods)
+            QVERIFY(compositor.seen().floodBytes > 0);
         const bool silent = FakeCompositor::Mode(mode) == FakeCompositor::Mode::Silent
                             || FakeCompositor::Mode(mode) == FakeCompositor::Mode::Floods;
         QVERIFY2(took < 2000 && (!silent || took >= 250), qPrintable(QString::number(took)));
@@ -31740,19 +31757,16 @@ fi
         const int stale = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
         QVERIFY(stale >= 0);
         sockaddr_un address{};
-        address.sun_family = AF_UNIX;
-        const QByteArray stalePath = QFile::encodeName(runtime + "/wayland-stale");
-        std::memcpy(address.sun_path, stalePath.constData(), size_t(stalePath.size()));
+        if (!unixAddress(QFile::encodeName(runtime + "/wayland-stale"), address))
+            QSKIP("the temporary directory's path is too long for a socket's address");
         QCOMPARE(::bind(stale, reinterpret_cast<const sockaddr *>(&address), sizeof address), 0);
         ::close(stale);
         // A datagram socket, bound and open.
         const int datagram = socket(AF_UNIX, SOCK_DGRAM | SOCK_CLOEXEC, 0);
         QVERIFY(datagram >= 0);
         const auto closeDatagram = qScopeGuard([datagram] { ::close(datagram); });
-        const QByteArray datagramPath = QFile::encodeName(runtime + "/wayland-datagram");
-        address = {};
-        address.sun_family = AF_UNIX;
-        std::memcpy(address.sun_path, datagramPath.constData(), size_t(datagramPath.size()));
+        if (!unixAddress(QFile::encodeName(runtime + "/wayland-datagram"), address))
+            QSKIP("the temporary directory's path is too long for a socket's address");
         QCOMPARE(::bind(datagram, reinterpret_cast<const sockaddr *>(&address), sizeof address), 0);
         // A socket listened on at a path past the 107 bytes of an address,
         // bound through a descriptor of its directory.
@@ -31874,11 +31888,10 @@ fi
         // A socket at `path`, listened on or left as one whose program is
         // gone leaves it.
         const auto bound = [&held](const QString &path, bool listening) {
+            sockaddr_un address;
+            if (!unixAddress(QFile::encodeName(path), address))
+                return false;
             const int fd = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
-            sockaddr_un address{};
-            address.sun_family = AF_UNIX;
-            const QByteArray name = QFile::encodeName(path);
-            std::memcpy(address.sun_path, name.constData(), size_t(name.size()));
             const bool made = fd >= 0 && ::bind(fd, reinterpret_cast<const sockaddr *>(&address), sizeof address) == 0
                               && (!listening || ::listen(fd, 4) == 0);
             if (fd >= 0 && listening)
@@ -32132,7 +32145,9 @@ fi
     // another socket bound at its path since, a symbolic link put there, or
     // none, and it refuses to start mpv, keeping nothing for Wayland nor
     // X11 in its stead. The compositor's own socket, refused besides, fits
-    // as the context's does.
+    // as the context's does. Gone or another once isolate() has planned,
+    // before mpv starts, it fails the start, where the mounts are had,
+    // rather than leave mpv without it.
     void isolationRefusesAContextSocketSwappedSinceItWasMade()
     {
         if (VideoPlayer::landlockAbi() < 4)
@@ -32170,15 +32185,49 @@ fi
         static const QString notMade = "the socket of its Wayland security context is no longer the one made for it";
         const auto rebind = [&] {
             ::unlink(socketName.constData());
+            sockaddr_un address;
+            if (!unixAddress(socketName, address))
+                return false;
             const int fd = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
-            sockaddr_un address{};
-            address.sun_family = AF_UNIX;
-            std::memcpy(address.sun_path, socketName.constData(), size_t(socketName.size()));
             const bool done = fd >= 0 && ::bind(fd, reinterpret_cast<const sockaddr *>(&address), sizeof address) == 0;
             if (fd >= 0)
                 ::close(fd);
             return done;
         };
+        if (VideoPlayer::isolation() == VideoPlayer::Isolation::Full) {
+            const QByteArray away = socketName + ".away";
+            const auto moveAway = [&] { return ::rename(socketName.constData(), away.constData()) == 0; };
+            const auto moveBack = [&] { return ::rename(away.constData(), socketName.constData()) == 0; };
+            const auto startAfter = [&](const std::function<bool()> &swap) {
+                bool swapped = false;
+                const QMap<QString, QString> report = runConfinedChild(
+                    [&](QProcess &child, VideoProxy &proxy, QString *refusal) {
+                        const bool done = VideoPlayer::isolate(child, proxy, refusal, {},
+                                                               VideoPlayer::Isolation::Full, context.sockets());
+                        swapped = done && swap();
+                        return done;
+                    },
+                    [&](QProcessEnvironment &childEnvironment) {
+                        for (const char *name : {"XDG_RUNTIME_DIR", "WAYLAND_DISPLAY", "DISPLAY"})
+                            childEnvironment.insert(name, environment.value(name));
+                    });
+                QVERIFY(swapped);
+                QVERIFY2(report.value("error").contains("could not hide the Unix sockets mpv is not to reach"),
+                         qPrintable(report.value("error") + report.value("proxy")));
+                QVERIFY(!report.contains("proxy"));
+            };
+            startAfter(moveAway);
+            QVERIFY(moveBack());
+            if (QTest::currentTestFailed())
+                return;
+            startAfter([&] { return moveAway() && rebind(); });
+            QCOMPARE(::unlink(socketName.constData()), 0);
+            QVERIFY(moveBack());
+            if (QTest::currentTestFailed())
+                return;
+            error.clear();
+            QVERIFY2(isolated(&error), qPrintable(error));
+        }
         QVERIFY(rebind());
         error.clear();
         QVERIFY(!isolated(&error));
@@ -32200,13 +32249,18 @@ fi
     // with as many buses there as /dev/null can cover, which isolate()
     // could not cover as well, so the mounts are not had. Without a
     // Wayland compositor (an X11 session) there is nothing to leave room
-    // for.
+    // for. A name leading through a symbolic link to a socket of any name,
+    // which a context is asked of too, is left room for as well.
     void isolationLeavesRoomForAWaylandContext()
     {
         if (VideoPlayer::landlockAbi() < 4)
             QSKIP("this kernel has no Landlock 4 to run mpv confined with");
-        const EnvironmentGuard guard({"DBUS_SESSION_BUS_ADDRESS", "WAYLAND_DISPLAY", "DISPLAY", "XDG_RUNTIME_DIR",
-                                      "READSTR_HOME"});
+        const EnvironmentGuard guard({"DBUS_SESSION_BUS_ADDRESS", "DBUS_SYSTEM_BUS_ADDRESS", "SSH_AUTH_SOCK",
+                                      "WAYLAND_DISPLAY", "DISPLAY", "XDG_RUNTIME_DIR", "READSTR_HOME"});
+        // Read by the plan too, so that an agent's socket inherited would
+        // take one of the covers the buses here are to fill.
+        qunsetenv("DBUS_SYSTEM_BUS_ADDRESS");
+        qunsetenv("SSH_AUTH_SOCK");
         const auto restore = qScopeGuard([] {
             VideoPlayer::setIsolationForTests(std::nullopt);
             VideoPlayer::setSystemDirsForTests(std::nullopt);
@@ -32252,6 +32306,21 @@ fi
         QVERIFY(proxy.listen());
         QString error;
         QVERIFY(!VideoPlayer::isolate(child, proxy, &error, {}, VideoPlayer::Isolation::Full, context.sockets()));
+        QCOMPARE(error, QString("there are more directories or files to hide from it or keep than it can take"));
+
+        FakeCompositor display(root + "/h/display", FakeCompositor::Mode::Offers);
+        QVERIFY(display.listening());
+        QVERIFY(QFile::link(root + "/h/display", runtime + "/wayland-link"));
+        qputenv("WAYLAND_DISPLAY", "wayland-link");
+        QCOMPARE(VideoPlayer::isolation(&probeError), VideoPlayer::Isolation::Network);
+        QCOMPARE(probeError, 0);
+        environment = QProcessEnvironment::systemEnvironment();
+        VideoPlayer::WaylandContext linked;
+        QCOMPARE(linked.open(environment), QString());
+        QProcess linkedChild;
+        linkedChild.setProcessEnvironment(environment);
+        error.clear();
+        QVERIFY(!VideoPlayer::isolate(linkedChild, proxy, &error, {}, VideoPlayer::Isolation::Full, linked.sockets()));
         QCOMPARE(error, QString("there are more directories or files to hide from it or keep than it can take"));
     }
 

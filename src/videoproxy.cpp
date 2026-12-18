@@ -931,6 +931,9 @@ struct Hiding {
         ino_t inode = 0;
         // What a Link points to.
         char target[PATH_MAX] = {};
+        // Whether mpv is not to start without it, as for the context's
+        // socket, which would leave it no Wayland but past the context.
+        bool required = false;
     };
     // Where a D-Bus, SSH agent or PipeWire manager socket is.
     struct Covered {
@@ -1310,6 +1313,7 @@ QString planHiding(Hiding &hiding, const QProcessEnvironment &environment, const
             entry.inode = status->st_ino;
         }
         entry.kind = kind;
+        entry.required = only != nullptr;
         entry.rootLength = int(QFile::encodeName(root).size());
         ++hiding.keptCount;
         kept << at;
@@ -1375,12 +1379,18 @@ QString planHiding(Hiding &hiding, const QProcessEnvironment &environment, const
     // The probe, before the context is made, leaves room for it: the
     // compositor's socket, which $WAYLAND_DISPLAY names there, covered, and
     // the context's kept, in the runtime directory, where the compositor's
-    // was not.
-    if (roomForSandbox && hasWayland && problem.isEmpty()) {
-        const QString at = QFileInfo(wayland).canonicalFilePath();
-        problem = coverOutside(at);
-        if (problem.isEmpty() && !kept.contains(at) && hiding.keptCount == Hiding::maxKept - Hiding::ownKept)
-            problem = tooMany;
+    // was not. That is wherever WaylandContext::open() would ask for one:
+    // where the name leads to a socket, through any symbolic link and
+    // whatever the socket's own name, even one not kept for mpv here.
+    if (roomForSandbox && problem.isEmpty()) {
+        const QString named = socketPath(waylandName);
+        const auto status = named.isEmpty() ? std::nullopt : statusOf(named, true);
+        const QString at = status && S_ISSOCK(status->st_mode) ? QFileInfo(named).canonicalFilePath() : QString();
+        if (!at.isEmpty()) {
+            problem = coverOutside(at);
+            if (problem.isEmpty() && !kept.contains(at) && hiding.keptCount == Hiding::maxKept - Hiding::ownKept)
+                problem = tooMany;
+        }
     }
     hiding.wayland = linked && hasWayland ? wayland : movedTo(waylandName, wayland, xdgRuntimeName);
     if (waylandDefault && hasWayland && hiding.wayland.isEmpty())
@@ -1909,9 +1919,10 @@ struct MountAttributes {
 };
 
 // A detached copy of what `kept` names, in `tree`, or -1 there when it is
-// gone or is not the file planned, which then stays hidden; a file or a
-// directory read-only unless Writable, and with no devices or setuid
-// programs. Returns 0, or the errno of what failed.
+// gone or is not the file planned, which then stays hidden, unless it is
+// required, which fails instead (ENOENT, or ESTALE for another file); a
+// file or a directory read-only unless Writable, and with no devices or
+// setuid programs. Returns 0, or the errno of what failed.
 int takeKept(const Hiding::Kept &kept, int *tree) {
     *tree = -1;
     const bool directory = kept.kind == Hiding::Kind::Directory || kept.kind == Hiding::Kind::Writable;
@@ -1920,7 +1931,7 @@ int takeKept(const Hiding::Kept &kept, int *tree) {
         flags |= AT_RECURSIVE;
     const int fd = int(syscall(SYS_open_tree, AT_FDCWD, kept.path, flags));
     if (fd < 0)
-        return errno == ENOENT ? 0 : errno;
+        return errno == ENOENT && !kept.required ? 0 : errno;
     struct stat status{};
     if (fstat(fd, &status) != 0) {
         const int error = errno;
@@ -1929,7 +1940,7 @@ int takeKept(const Hiding::Kept &kept, int *tree) {
     }
     if (status.st_dev != kept.device || status.st_ino != kept.inode) {
         close(fd);
-        return 0;
+        return kept.required ? ESTALE : 0;
     }
     if (kept.kind != Hiding::Kind::Socket) {
         MountAttributes attributes;
@@ -2019,8 +2030,10 @@ int reenterWorkingDirectory() {
 // ptrace-access one outside its domain, and so may not open its
 // /proc/<pid>/root, /proc/<pid>/cwd or descriptors either (which
 // isolatedMpvSeesOnlyTheSocketsVideoNeeds checks). What is gone since the
-// plan was made is skipped. Returns 0, or the errno of what failed: ENOSYS
-// where this build has no open_tree(), move_mount() and mount_setattr().
+// plan was made is skipped, but for the context's socket, which fails the
+// start where it is gone or another. Returns 0, or the errno of what
+// failed: ENOSYS where this build has no open_tree(), move_mount() and
+// mount_setattr().
 int hideUnixSockets(const OwnNetwork &setup) {
 #ifdef READSTR_TESTS
     if (setup.fault == IsolationFault::Mounts)

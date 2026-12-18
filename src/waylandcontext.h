@@ -49,9 +49,10 @@ public:
     //
     // First it removes what a `readstr play` killed before its end left in
     // the runtime directory: a directory named as the context's are, of
-    // this user's alone, holding nothing, or nothing but a wayland-0 socket
-    // nothing listens on any more, and not locked by the run that made it,
-    // which holds its lock until it is done with it.
+    // this user's alone, holding nothing but a wayland-0 socket nothing
+    // listens on any more, and not locked by the run that made it, which
+    // holds its lock until it is done with it. An empty one stays, as a run
+    // makes its directory before it locks it.
     QString open(QProcessEnvironment &environment);
     // The socket mpv is to connect to, or nothing before open() made one.
     QString socketPath() const { return m_socket; }

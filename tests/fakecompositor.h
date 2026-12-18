@@ -46,6 +46,8 @@ public:
         // connected and not gone.
         int ownClients = 0;
         int ownClientsOpen = 0;
+        // The bytes of events Floods got sent to its client.
+        qint64 floodBytes = 0;
     };
 
     FakeCompositor(const QString &socketPath, Mode mode);
