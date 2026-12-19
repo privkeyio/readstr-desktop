@@ -571,8 +571,10 @@ when its read-sync setting is on, and then only its most recent reads), and
 the saved views (kind 30406). Pulling needs only the public key: the web
 app publishes these events in cleartext, so anyone can read them. The window pulls right after you log in
 and after every refresh of all feeds, so read marks find the articles it
-brought; `readstr sync` pulls now. A pull that fails says so in the status
-bar (and on stderr), or on stderr with exit code 1 from the command line.
+brought; `Ctrl+Shift+S` or "Sync now" in the `⋮` menu pulls now, as does
+`readstr sync` (with no npub set, `Ctrl+Shift+S` opens "Sync with Nostr…"
+instead). A pull that fails says so in the status bar (and on stderr), or
+on stderr with exit code 1 from the command line.
 
 A pull also fetches your NIP-65 relay list (kind 10002, the newest one your
 npub signed), which your other Nostr clients publish (the web app does not),
@@ -776,13 +778,17 @@ as on the web, for a pull every connected relay answered; any kind whose
 event the relays hold in a form Readstr cannot read is not replaced. An
 event is published once at least one relay accepts it (each relay gets 10
 seconds to say OK); refusals are logged on stderr. "Publish now" pulls and
-publishes at once. The dialog shows when Readstr last published and why it
-could not: a kind that failed is tried again after the next refresh or
-change, and one that could not be signed (no key, a locked or dismissed
-keyring) only after the next change, "Publish now", or a new key, so a
-locked keyring does not prompt at every refresh. A change not published
-yet, failed or still waiting when Readstr quits, is remembered and goes out
-after the first pull of the next launch. A subscription list applied by a
+publishes at once. "Sync now" (`Ctrl+Shift+S`) sends with its pull the
+changes still waiting out the delays above, once "Publish now" has confirmed
+the npub (unless a publish is already going out, when they keep waiting),
+and, as a refresh does, those that failed to go out; it publishes nothing
+else. The dialog shows when Readstr last published and why it could
+not: a kind that failed is tried again after the next refresh, "Sync now" or
+change, and one that could not be signed (no key, a locked
+or dismissed keyring) only after the next change, "Publish now", or a new
+key, so a locked keyring does not prompt at every refresh. A change not
+published yet, failed or still waiting when Readstr quits, is remembered and
+goes out after the first pull of the next launch. A subscription list applied by a
 Readstr from before publishing is not replaced until a pull has brought it
 again, so what only the web app keeps in it is not lost. The command line
 does not publish; a change made there goes out with the window's next
@@ -1100,6 +1106,7 @@ field.
 | `P` | Play the video in mpv |
 | `I` | Load images for this article |
 | `Ctrl+R` | Refresh all feeds |
+| `Ctrl+Shift+S` | Sync with Nostr now (pulls, and sends changes waiting to be published; with no npub set, opens "Sync with Nostr…") |
 | `Ctrl+N` | Add a feed (its address, a site's, or a Nostr npub) |
 | `Ctrl+Shift+A` | Mark everything in the view read |
 | `V`, `Shift+V` | Next or previous saved view |

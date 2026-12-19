@@ -336,6 +336,12 @@ public:
     // (syncNpubDropsViews()) make it fail unless `dropViews`, which deletes
     // them.
     Q_INVOKABLE bool setSyncNpub(const QString &text, bool dropViews = false);
+    // Pulls the sync events now, and sends at once the changes of a
+    // confirmed account still waiting out their delay before they publish,
+    // unless a publish is already out, when they keep waiting; as after a
+    // refresh, the pull also sends again those that failed to go out.
+    // Nothing else is published, and nothing without an account.
+    Q_INVOKABLE void syncNow();
     // Whether syncing with `text` would delete saved views pulled or edited
     // under another account, even one no longer set, with their mute words
     // and edits not published yet, or changes to the categories and tags

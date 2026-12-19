@@ -135,6 +135,8 @@
   "Copy npub": "Kopiér npub",
   "Copied %1 to the clipboard": "Kopierede %1 til udklipsholderen",
   "Sync with Nostr…": "Synkronisér med Nostr…",
+  "Sync with Nostr now": "Synkronisér med Nostr nu",
+  "Sync now": "Synkronisér nu",
   "Sync with Nostr": "Synkronisér med Nostr",
   "After every refresh, Readstr reads the subscriptions, read articles, and saved views the Readstr web app publishes for this npub. With the account's signing key, Readstr publishes its own subscriptions in return, and its read articles if you allow it, so a change here shows in the web app. What is published is public.": "Efter hver opdatering læser Readstr de abonnementer, læste artikler og gemte visninger, som Readstr-webappen offentliggør for denne npub. Med kontoens signeringsnøgle offentliggør Readstr til gengæld sine egne abonnementer, og sine læste artikler, hvis du tillader det, så en ændring her ses i webappen. Det offentliggjorte er offentligt.",
   "npub or nprofile": "npub eller nprofile",

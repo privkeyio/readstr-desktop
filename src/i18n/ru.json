@@ -151,6 +151,8 @@
   "Copy npub": "Копировать npub",
   "Copied %1 to the clipboard": "%1 скопирован в буфер обмена",
   "Sync with Nostr…": "Синхронизация с Nostr…",
+  "Sync with Nostr now": "Синхронизировать с Nostr сейчас",
+  "Sync now": "Синхронизировать сейчас",
   "Sync with Nostr": "Синхронизация с Nostr",
   "After every refresh, Readstr reads the subscriptions, read articles, and saved views the Readstr web app publishes for this npub. With the account's signing key, Readstr publishes its own subscriptions in return, and its read articles if you allow it, so a change here shows in the web app. What is published is public.": "После каждого обновления Readstr читает подписки, прочитанные статьи и сохранённые подборки, которые веб-приложение Readstr публикует для этого npub. С ключом подписи аккаунта Readstr в ответ публикует свои подписки, а также прочитанные статьи, если вы разрешите, чтобы изменения здесь появлялись в веб-приложении. Всё опубликованное общедоступно.",
   "npub or nprofile": "npub или nprofile",

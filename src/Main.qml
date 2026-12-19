@@ -55,6 +55,7 @@ ApplicationWindow {
         { keys: "P", action: qsTr("Play the video in mpv") },
         { keys: "I", action: qsTr("Load images for this article") },
         { keys: "Ctrl+R", action: qsTr("Refresh all feeds") },
+        { keys: "Ctrl+Shift+S", action: qsTr("Sync with Nostr now") },
         { keys: "Ctrl+N", action: qsTr("Add a feed") },
         { keys: "Ctrl+Shift+A", action: qsTr("Mark everything in the view read") },
         { keys: "V, Shift+V", action: qsTr("Next or previous saved view") },
@@ -132,6 +133,7 @@ ApplicationWindow {
     // The button above the article takes no focus, so this is how the keyboard loads its images.
     Shortcut { sequence: "I"; context: Qt.ApplicationShortcut; enabled: win.keysFree && backend.articleHasImages && !backend.articleImagesShown; onActivated: backend.loadArticleImages() }
     Shortcut { sequence: "Ctrl+R"; context: Qt.ApplicationShortcut; enabled: win.keysFree; onActivated: backend.refreshAll() }
+    Shortcut { objectName: "syncNowShortcut"; sequence: "Ctrl+Shift+S"; context: Qt.ApplicationShortcut; autoRepeat: false; enabled: win.keysFree; onActivated: backend.syncNpub !== "" ? backend.syncNow() : syncDialog.open() }
     Shortcut { sequence: "Ctrl+N"; context: Qt.ApplicationShortcut; enabled: win.keysFree; onActivated: addDialog.open() }
     Shortcut { sequence: "Ctrl+Shift+A"; context: Qt.ApplicationShortcut; enabled: win.keysFree; onActivated: backend.markViewRead() }
     // Spelled out, as StandardKey.Redo is Ctrl+Y on some platforms and not others.
