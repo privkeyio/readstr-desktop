@@ -5179,7 +5179,7 @@ private slots:
         FakeRelay relay;
         relay.honourFilters = true;
         relay.keepPublished = true;
-        relay.okDelayMs = 2000;
+        relay.holdOks = true;
         const EnvironmentGuard guard({"READSTR_HOME"});
         qputenv("READSTR_HOME", dir.path().toUtf8());
         seedSyncAccount(true);
@@ -5211,6 +5211,8 @@ private slots:
         QCOMPARE(relay.published.size(), 1);
         backend.syncNow();
         QVERIFY(backend.syncing() && backend.publishing());
+        relay.holdOks = false;
+        relay.releaseOks();
         QTRY_VERIFY_WITH_TIMEOUT(!backend.publishing(), 10000);
         QTRY_COMPARE_WITH_TIMEOUT(finished.size(), 2, 10000);
         QTest::qWait(500);

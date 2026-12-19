@@ -14,6 +14,7 @@
 #include <algorithm>
 #include <functional>
 #include <optional>
+#include <utility>
 
 // A Nostr relay on 127.0.0.1 for tests. Every REQ gets the same stored
 // events (whatever the filter says, as a careless relay would), then EOSE,
@@ -72,12 +73,15 @@ public:
     bool ignoreEvents = false;
     // Sends each OK this long after the EVENT, to keep a publish out.
     int okDelayMs = 0;
+    // Keeps each OK back until releaseOks(), to keep a publish out for as
+    // long as a test needs; okDelayMs is then ignored.
+    bool holdOks = false;
     // Events accepted join `events`, so later REQs return them.
     bool keepPublished = false;
     // The type of every message received, in order.
     QStringList log;
-    // Called with each EVENT received, after its OK, as a fake remote
-    // signer listens for requests.
+    // Called with each EVENT received, after its OK unless it is held, as
+    // a fake remote signer listens for requests.
     std::function<void(const QJsonObject &)> onEvent;
 
     // Sends `event` to every subscription still open whose filter has its
@@ -94,6 +98,12 @@ public:
             if (live.socket)
                 live.socket->sendTextMessage(text);
     }
+    // Sends the OKs held back, to the connections still open.
+    void releaseOks() {
+        for (const Held &held : std::exchange(m_held, {}))
+            if (held.socket)
+                send(held.socket, held.ok);
+    }
     // Closes every connection, as a relay that restarts.
     void dropAll() {
         for (QWebSocket *socket : findChildren<QWebSocket *>())
@@ -108,6 +118,11 @@ private:
         QJsonArray filters;
     };
     QList<Live> m_live;
+    struct Held {
+        QPointer<QWebSocket> socket;
+        QJsonArray ok;
+    };
+    QList<Held> m_held;
 
     static bool matches(const QJsonArray &filters, const QJsonObject &event) {
         for (const QJsonValue &value : filters) {
@@ -141,7 +156,9 @@ private:
                 return;
             const bool accepted = rejectWith.isEmpty();
             const QJsonArray ok{"OK", event.value(QStringLiteral("id")), accepted, rejectWith};
-            if (okDelayMs > 0)
+            if (holdOks)
+                m_held << Held{socket, ok};
+            else if (okDelayMs > 0)
                 QTimer::singleShot(okDelayMs, this, [socket = QPointer<QWebSocket>(socket), ok] {
                     if (socket)
                         send(socket, ok);
