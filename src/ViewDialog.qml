@@ -2,6 +2,7 @@ import QtQuick
 import QtQuick.Controls
 import QtQuick.Controls.Material
 import QtQuick.Layouts
+import "ToggleKeys.js" as ToggleKeys
 
 // Creates a saved view, or edits one: its name and icon, what it lists (all
 // articles, starred ones, or the feeds of tags), which of them and in which
@@ -278,7 +279,10 @@ Dialog {
                 elide: Text.ElideRight
             }
 
-            // Up and Down move in the tags, and Space ticks the one at hand.
+            // Up and Down move in the tags, and Space ticks the one at hand:
+            // once for a held key, and only with no Ctrl, Shift or Alt. The
+            // list takes Space while it has the keyboard itself, the row at
+            // hand while the list gave it the keyboard.
             ListView {
                 id: tagList
                 objectName: "viewTags"
@@ -292,8 +296,9 @@ Dialog {
                 boundsBehavior: Flickable.StopAtBounds
                 ScrollBar.vertical: ScrollBar {}
                 Accessible.name: qsTr("Tags")
-                Keys.onSpacePressed: {
-                    if (currentIndex >= 0 && currentIndex < dialog.tags.length)
+                Keys.onSpacePressed: event => {
+                    if (!event.isAutoRepeat && ToggleKeys.plain(event)
+                            && currentIndex >= 0 && currentIndex < dialog.tags.length)
                         dialog.toggleTag(dialog.tags[currentIndex])
                 }
 
@@ -308,6 +313,11 @@ Dialog {
                     checked: dialog.picked.indexOf(modelData) >= 0
                     focusPolicy: Qt.NoFocus
                     highlighted: tagList.activeFocus && tagList.currentIndex === index
+                    // The list gives the row at hand the keyboard, and Space
+                    // clicks it: once for a held key, and only with no Ctrl,
+                    // Shift or Alt.
+                    Keys.onPressed: event => event.accepted = ToggleKeys.keepsPress(event)
+                    Keys.onReleased: event => event.accepted = ToggleKeys.keepsRelease(tagRow, event)
                     onClicked: {
                         tagList.currentIndex = index
                         dialog.toggleTag(modelData)

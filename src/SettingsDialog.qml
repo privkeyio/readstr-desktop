@@ -2,6 +2,7 @@ import QtQuick
 import QtQuick.Controls
 import QtQuick.Controls.Material
 import QtQuick.Layouts
+import "ToggleKeys.js" as ToggleKeys
 
 // The settings kept in settings.json. Each change is saved at once.
 Dialog {
@@ -61,15 +62,8 @@ Dialog {
             onToggled: backend.settings.loadRemoteImages = checked
             // Once for a held key, and only with no Ctrl, Shift or Alt: the
             // Return that picked Settings… in the menu may still be held.
-            Keys.onReturnPressed: event => toggleOnce(event)
-            Keys.onEnterPressed: event => toggleOnce(event)
-
-            function toggleOnce(event) {
-                if ((event.modifiers & ~Qt.KeypadModifier) === Qt.NoModifier && !event.isAutoRepeat) {
-                    toggle()
-                    toggled()
-                }
-            }
+            Keys.onPressed: event => ToggleKeys.press(remoteImages, event)
+            Keys.onReleased: event => ToggleKeys.release(remoteImages, event)
         }
 
         Label {

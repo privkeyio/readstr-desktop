@@ -2,6 +2,7 @@ import QtQuick
 import QtQuick.Controls
 import QtQuick.Controls.Material
 import QtQuick.Layouts
+import "ToggleKeys.js" as ToggleKeys
 
 // Sets or clears the npub whose subscriptions, read articles, and saved
 // views are synced with the Readstr web app. The events are public, so
@@ -49,11 +50,6 @@ Dialog {
     // whatever field it handed the keyboard to.
     function isHeldReturn(event) {
         return event.isAutoRepeat && (event.key === Qt.Key_Return || event.key === Qt.Key_Enter)
-    }
-
-    // With no Ctrl, Shift or Alt; the keypad's Enter counts.
-    function plain(event) {
-        return (event.modifiers & ~Qt.KeypadModifier) === Qt.NoModifier
     }
 
     function keepViews() {
@@ -519,6 +515,7 @@ Dialog {
                     }
 
                     CheckBox {
+                        id: publishReadsBox
                         objectName: "publishReadsBox"
                         Layout.fillWidth: true
                         text: qsTr("Also publish my read articles (public)")
@@ -529,27 +526,9 @@ Dialog {
                         property bool skipsHandOff: true
                         // Once for a held key, as each toggle publishes or
                         // stops publishing, and only with no Ctrl, Shift or
-                        // Alt: Return and Enter toggle here, and are kept from
-                        // the box with or without a modifier. Space's repeats,
-                        // and a modified Space, are kept from the box, which
-                        // toggles on each release; a release that ends a plain
-                        // press still lets it go. Select, which a platform may
-                        // have press the box too, is kept from it.
-                        Keys.onPressed: event => {
-                            if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter) {
-                                event.accepted = true
-                                if (dialog.plain(event) && !event.isAutoRepeat) {
-                                    toggle()
-                                    toggled()
-                                }
-                            } else {
-                                event.accepted = event.key === Qt.Key_Select
-                                                 || (event.key === Qt.Key_Space && (event.isAutoRepeat || !dialog.plain(event)))
-                            }
-                        }
-                        Keys.onReleased: event => event.accepted = event.key === Qt.Key_Return || event.key === Qt.Key_Enter
-                                                   || event.key === Qt.Key_Select
-                                                   || (event.key === Qt.Key_Space && (event.isAutoRepeat || (!dialog.plain(event) && !pressed)))
+                        // Alt.
+                        Keys.onPressed: event => ToggleKeys.press(publishReadsBox, event)
+                        Keys.onReleased: event => ToggleKeys.release(publishReadsBox, event)
                         onToggled: {
                             backend.setPublishReads(checked)
                             // Toggling broke the binding; the box shows what is stored.
@@ -624,7 +603,7 @@ Dialog {
                 Keys.onEnterPressed: event => confirmation.removeOnKey(event)
 
                 function removeOnKey(event) {
-                    if (!event.isAutoRepeat && dialog.plain(event))
+                    if (!event.isAutoRepeat && ToggleKeys.plain(event))
                         dialog.stopSyncing(true)
                 }
 

@@ -2,6 +2,7 @@ import QtQuick
 import QtQuick.Controls
 import QtQuick.Controls.Material
 import QtQuick.Layouts
+import "ToggleKeys.js" as ToggleKeys
 
 // The keyword filter rules: a list to turn on and off, reorder, edit, and
 // delete, and a form below it that adds a rule or saves the one being
@@ -207,6 +208,16 @@ Dialog {
     // it again.
     component KeyButton: DialogButton { focusPolicy: Qt.StrongFocus }
 
+    // Toggled once for a held key, and only with no Ctrl, Shift or Alt. A
+    // button's hand-off never lands on one, where the next fresh key would
+    // toggle a rule.
+    component KeyCheckBox: CheckBox {
+        id: keyBox
+        property bool skipsHandOff: true
+        Keys.onPressed: event => ToggleKeys.press(keyBox, event)
+        Keys.onReleased: event => ToggleKeys.release(keyBox, event)
+    }
+
     contentItem: ColumnLayout {
         id: content
         spacing: 8
@@ -272,13 +283,11 @@ Dialog {
                     anchors.fill: parent
                     spacing: 4
 
-                    CheckBox {
+                    KeyCheckBox {
                         objectName: "filterEnabled" + row.index
                         checked: row.modelData.enabled
                         Accessible.name: qsTr("Use this rule")
                         onToggled: dialog.setEnabled(row.index, checked)
-                        Keys.onReturnPressed: { toggle(); toggled() }
-                        Keys.onEnterPressed: { toggle(); toggled() }
                     }
 
                     ColumnLayout {
@@ -405,12 +414,10 @@ Dialog {
             Layout.fillWidth: true
             spacing: 8
 
-            CheckBox {
+            KeyCheckBox {
                 id: caseBox
                 objectName: "filterCaseSensitive"
                 text: qsTr("Case sensitive")
-                Keys.onReturnPressed: toggle()
-                Keys.onEnterPressed: toggle()
             }
 
             Item { Layout.fillWidth: true }

@@ -28008,72 +28008,159 @@ private slots:
             QTest::keyClick(window, Qt::Key_Tab);
         QCOMPARE(window->activeFocusItem(), box);
         QSignalSpy toggled(box, SIGNAL(toggled()));
+        checkTogglesOnceAPress(
+            window, [box] { return box; }, [&backend] { return backend.publishReads(); },
+            [&toggled] { return int(toggled.count()); });
+    }
 
-        bool publish = backend.publishReads();
-        int presses = 0;
-        const auto pressed = [&](Qt::Key key, Qt::KeyboardModifiers modifiers, int repeats) {
-            if (repeats)
-                holdKey(window, key, repeats, modifiers);
-            else
-                QTest::keyClick(window, key, modifiers);
-            publish = !publish;
-            ++presses;
-            QTRY_COMPARE(backend.publishReads(), publish);
-            QTest::qWait(20);
-            QCOMPARE(toggled.count(), presses);
-            QCOMPARE(backend.publishReads(), publish);
-            QCOMPARE(box->property("checked").toBool(), publish);
+    // "Load remote images" turns once a press, held or not, and only with
+    // no Ctrl, Shift or Alt.
+    void settingsDialogTogglesRemoteImagesOnceAPress()
+    {
+        QTemporaryDir dir;
+        const EnvironmentGuard guard({"READSTR_HOME"});
+        qputenv("READSTR_HOME", dir.path().toUtf8());
+        QTest::failOnWarning(QRegularExpression("Binding loop|qrc:/"));
+        Backend backend;
+        QQmlEngine engine;
+        std::unique_ptr<QObject> root = dialogProbe(engine, backend, "SettingsDialog");
+        QVERIFY(root);
+        auto *window = qobject_cast<QQuickWindow *>(root.get());
+        QObject *dialog = root->property("dialog").value<QObject *>();
+        QQuickItem *box = root->findChild<QQuickItem *>("loadRemoteImages");
+        QVERIFY(dialog && box);
+        QVERIFY(QMetaObject::invokeMethod(dialog, "open"));
+        QTRY_VERIFY(dialog->property("opened").toBool());
+        Settings *settings = backend.settings();
+        QSignalSpy changed(settings, &Settings::loadRemoteImagesChanged);
+        checkTogglesOnceAPress(
+            window, [box] { return box; }, [settings] { return settings->loadRemoteImages(); },
+            [&changed] { return int(changed.count()); });
+        QVERIFY(dialog->property("opened").toBool());
+    }
+
+    // A rule's box, and "Case sensitive", toggle once a press, held or not,
+    // and only with no Ctrl, Shift or Alt.
+    void filtersDialogTogglesItsBoxesOnceAPress()
+    {
+        QTemporaryDir dir;
+        const EnvironmentGuard guard({"READSTR_HOME"});
+        qputenv("READSTR_HOME", dir.path().toUtf8());
+        QTest::failOnWarning(QRegularExpression("Binding loop|qrc:/"));
+        Backend backend;
+        QVERIFY(backend.saveFilterRule(-1, {{"pattern", "spam"}, {"target", "any"}, {"type", "contains"},
+                                           {"action", "hide"}}));
+        QQmlEngine engine;
+        std::unique_ptr<QObject> root = dialogProbe(engine, backend, "FiltersDialog");
+        QVERIFY(root);
+        auto *window = qobject_cast<QQuickWindow *>(root.get());
+        QObject *dialog = root->property("dialog").value<QObject *>();
+        QVERIFY(dialog);
+        QVERIFY(QMetaObject::invokeMethod(dialog, "open"));
+        QTRY_VERIFY(dialog->property("opened").toBool());
+        // The rows are only in the item tree, and each change builds them anew.
+        const auto find = [window](const QString &name) -> QQuickItem * {
+            QList<QQuickItem *> items{window->contentItem()};
+            while (!items.isEmpty()) {
+                QQuickItem *item = items.takeLast();
+                if (item->objectName() == name)
+                    return item;
+                items << item->childItems();
+            }
+            return nullptr;
         };
-        pressed(Qt::Key_Return, {}, 0);
-        pressed(Qt::Key_Return, {}, 4);
-        pressed(Qt::Key_Enter, Qt::KeypadModifier, 4);
-        pressed(Qt::Key_Space, {}, 0);
-        pressed(Qt::Key_Space, {}, 4);
-        pressed(Qt::Key_Space, {}, 3);
+        const auto enabled = [&backend] { return backend.filterRules().value(0).toMap().value("enabled").toBool(); };
+        QVERIFY(enabled());
+        int flips = 0;
+        bool last = enabled();
+        const QMetaObject::Connection watch = connect(&backend, &Backend::filtersChanged, this, [&] {
+            if (enabled() != last) {
+                last = enabled();
+                ++flips;
+            }
+        });
+        QTRY_VERIFY(find("filterEnabled0"));
+        checkTogglesOnceAPress(
+            window, [&find] { return find("filterEnabled0"); }, enabled, [&flips] { return flips; },
+            false);
+        disconnect(watch);
+        if (QTest::currentTestFailed())
+            return;
 
-        for (const auto &[key, modifiers] :
-             {std::pair{Qt::Key_Return, Qt::KeyboardModifiers(Qt::ControlModifier)},
-              {Qt::Key_Return, Qt::KeyboardModifiers(Qt::ShiftModifier)},
-              {Qt::Key_Return, Qt::KeyboardModifiers(Qt::AltModifier)},
-              {Qt::Key_Enter, Qt::KeyboardModifiers(Qt::ControlModifier | Qt::KeypadModifier)},
-              {Qt::Key_Space, Qt::KeyboardModifiers(Qt::ShiftModifier)}}) {
-            QTest::keyClick(window, key, modifiers);
-            QTest::qWait(20);
-            QCOMPARE(toggled.count(), presses);
-            QCOMPARE(backend.publishReads(), publish);
-            QCOMPARE(box->property("checked").toBool(), publish);
-        }
-        QCOMPARE(window->activeFocusItem(), box);
-        pressed(Qt::Key_Return, {}, 0);
-        pressed(Qt::Key_Enter, Qt::KeypadModifier, 0);
-        pressed(Qt::Key_Space, {}, 0);
+        QQuickItem *caseBox = find("filterCaseSensitive");
+        QVERIFY(caseBox);
+        QSignalSpy toggled(caseBox, SIGNAL(toggled()));
+        checkTogglesOnceAPress(
+            window, [caseBox] { return caseBox; }, [caseBox] { return caseBox->property("checked").toBool(); },
+            [&toggled] { return int(toggled.count()); });
+        QCOMPARE(backend.filterRules().size(), 1);
+    }
 
-        // A plain Space let go with Shift held toggles once and leaves the
-        // box unpressed; a Shift+Space let go plainly toggles nothing.
-        qt_handleKeyEvent(window, QEvent::KeyPress, Qt::Key_Space, Qt::NoModifier, " ", false);
-        qt_handleKeyEvent(window, QEvent::KeyRelease, Qt::Key_Space, Qt::ShiftModifier, " ", false);
-        publish = !publish;
-        ++presses;
-        QTRY_COMPARE(backend.publishReads(), publish);
+    // Space ticks the tag at hand in a view's form once a press, held or
+    // not, and only with no Ctrl, Shift or Alt.
+    void viewDialogTicksATagOnceASpace()
+    {
+        QTemporaryDir dir;
+        const EnvironmentGuard guard({"READSTR_HOME"});
+        qputenv("READSTR_HOME", dir.path().toUtf8());
+        QTest::failOnWarning(QRegularExpression("Binding loop|qrc:/"));
+        Backend backend;
+        QQmlEngine engine;
+        std::unique_ptr<QObject> root = dialogProbe(engine, backend, "ViewDialog");
+        QVERIFY(root);
+        auto *window = qobject_cast<QQuickWindow *>(root.get());
+        QObject *dialog = root->property("dialog").value<QObject *>();
+        QVERIFY(dialog);
+        QVERIFY(QMetaObject::invokeMethod(dialog, "create"));
+        QTRY_VERIFY(dialog->property("opened").toBool());
+        dialog->setProperty("tags", QStringList{"tech"});
+        QObject *source = root->findChild<QObject *>("viewSource");
+        auto *tags = root->findChild<QQuickItem *>("viewTags");
+        QVERIFY(source && tags);
+        source->setProperty("currentIndex", 2);
+        QTRY_VERIFY(tags->isVisible());
+        tags->setProperty("currentIndex", 0);
+        tags->forceActiveFocus(Qt::TabFocusReason);
+        QTRY_VERIFY(tags->hasActiveFocus());
+        const auto picked = [dialog] {
+            const QVariant value = dialog->property("picked");
+            return value.metaType() == QMetaType::fromType<QJSValue>()
+                       ? value.value<QJSValue>().toVariant().toStringList()
+                       : value.toStringList();
+        };
+        QCOMPARE(picked(), QStringList{});
+
+        // The row at hand has the keyboard, and Space clicks it.
+        QQuickItem *row = tags->property("currentItem").value<QQuickItem *>();
+        QVERIFY(row);
+        QCOMPARE(window->activeFocusItem(), row);
+        // Count every change: wrong ticks could cancel out.
+        QSignalSpy pickedChanged(dialog, SIGNAL(pickedChanged()));
+        QVERIFY(pickedChanged.isValid());
+        holdKey(window, Qt::Key_Space, 3);
+        QTRY_COMPARE(picked(), QStringList{"tech"});
         QTest::qWait(20);
-        QCOMPARE(toggled.count(), presses);
-        QVERIFY(!box->property("pressed").toBool());
-        qt_handleKeyEvent(window, QEvent::KeyPress, Qt::Key_Space, Qt::ShiftModifier, " ", false);
+        QCOMPARE(pickedChanged.count(), 1);
+        pickedChanged.clear();
+        for (const Qt::KeyboardModifiers modifiers :
+             {Qt::KeyboardModifiers(Qt::ShiftModifier), Qt::KeyboardModifiers(Qt::ControlModifier),
+              Qt::KeyboardModifiers(Qt::AltModifier)}) {
+            QTest::keyClick(window, Qt::Key_Space, modifiers);
+            holdKey(window, Qt::Key_Space, 3, modifiers);
+        }
+        // A held Space from before the list had the keyboard ticks nothing.
+        for (int i = 0; i < 3; ++i) {
+            qt_handleKeyEvent(window, QEvent::KeyRelease, Qt::Key_Space, Qt::NoModifier, " ", true);
+            qt_handleKeyEvent(window, QEvent::KeyPress, Qt::Key_Space, Qt::NoModifier, " ", true);
+        }
         qt_handleKeyEvent(window, QEvent::KeyRelease, Qt::Key_Space, Qt::NoModifier, " ", false);
         QTest::qWait(20);
-        QCOMPARE(toggled.count(), presses);
-        QCOMPARE(backend.publishReads(), publish);
-        QVERIFY(!box->property("pressed").toBool());
-
-        // Select, which a platform theme may have press the box, does not.
-        QTest::keyClick(window, Qt::Key_Select);
-        QTest::keyClick(window, Qt::Key_Select, Qt::ShiftModifier);
-        holdKey(window, Qt::Key_Select, 3);
-        QTest::qWait(20);
-        QCOMPARE(toggled.count(), presses);
-        QCOMPARE(backend.publishReads(), publish);
-        QVERIFY(!box->property("pressed").toBool());
-        QCOMPARE(window->activeFocusItem(), box);
+        QCOMPARE(pickedChanged.count(), 0);
+        QCOMPARE(picked(), QStringList{"tech"});
+        QVERIFY(tags->hasActiveFocus());
+        QTest::keyClick(window, Qt::Key_Space);
+        QCOMPARE(picked(), QStringList{});
+        QVERIFY(dialog->property("opened").toBool());
     }
 
     // A key forgotten while a read of it waits on an unlock prompt stays
@@ -41486,6 +41573,161 @@ private:
             QTest::qWait(5);
         }
         qt_handleKeyEvent(window, QEvent::KeyRelease, key, modifiers, text, false);
+    }
+
+    // Return, Enter and Space toggle the box `box` finds (anew, as a list
+    // may rebuild it) once a press, held or not, and only with no Ctrl, Shift
+    // or Alt; Select never does. `stored` reads what it toggles, and
+    // `changes` counts its changes. A box that `keepsFocus` still has the
+    // keyboard after a toggle; one a list rebuilds on each change may not.
+    static void checkTogglesOnceAPress(QQuickWindow *window, const std::function<QQuickItem *()> &box,
+                                       const std::function<bool()> &stored, const std::function<int()> &changes,
+                                       bool keepsFocus = true)
+    {
+        struct Press {
+            Qt::Key key;
+            Qt::KeyboardModifiers modifiers;
+            int repeats;
+            bool toggles;
+        };
+        const Qt::KeyboardModifiers none, keypad(Qt::KeypadModifier);
+        const QList<Press> presses{
+            {Qt::Key_Return, none, 0, true},
+            {Qt::Key_Return, none, 4, true},
+            {Qt::Key_Enter, keypad, 0, true},
+            {Qt::Key_Enter, keypad, 4, true},
+            {Qt::Key_Space, none, 0, true},
+            {Qt::Key_Space, none, 4, true},
+            {Qt::Key_Space, none, 3, true},
+            {Qt::Key_Return, Qt::ControlModifier, 0, false},
+            {Qt::Key_Return, Qt::ShiftModifier, 0, false},
+            {Qt::Key_Return, Qt::AltModifier, 3, false},
+            {Qt::Key_Enter, Qt::ControlModifier | Qt::KeypadModifier, 0, false},
+            {Qt::Key_Space, Qt::ShiftModifier, 0, false},
+            {Qt::Key_Space, Qt::ControlModifier, 3, false},
+            {Qt::Key_Space, Qt::AltModifier, 0, false},
+            {Qt::Key_Select, none, 0, false},
+            {Qt::Key_Select, Qt::ShiftModifier, 0, false},
+            {Qt::Key_Select, none, 3, false},
+            {Qt::Key_Return, none, 0, true},
+        };
+        bool on = stored();
+        int count = changes();
+        const auto focus = [&] {
+            QQuickItem *item = nullptr;
+            QTRY_VERIFY((item = box()));
+            item->forceActiveFocus(Qt::TabFocusReason);
+            QTRY_COMPARE(window->activeFocusItem(), item);
+        };
+        const auto settled = [&](const char *what) {
+            QTest::qWait(20);
+            QVERIFY2(changes() == count, what);
+            QVERIFY2(stored() == on, what);
+            QQuickItem *item = nullptr;
+            QTRY_VERIFY((item = box()));
+            QVERIFY2(item->property("checked").toBool() == on, what);
+            QVERIFY2(!item->property("pressed").toBool(), what);
+        };
+        for (const Press &press : presses) {
+            const QByteArray what = QKeySequence(press.key | press.modifiers).toString().toUtf8() + " x"
+                                    + QByteArray::number(press.repeats + 1);
+            focus();
+            if (QTest::currentTestFailed())
+                return;
+            if (press.repeats)
+                holdKey(window, press.key, press.repeats, press.modifiers);
+            else
+                QTest::keyClick(window, press.key, press.modifiers);
+            if (press.toggles) {
+                on = !on;
+                ++count;
+                QTRY_VERIFY2(stored() == on, what.constData());
+            }
+            settled(what.constData());
+            if (QTest::currentTestFailed())
+                return;
+            if (keepsFocus || !press.toggles)
+                QVERIFY2(window->activeFocusItem() == box(), what.constData());
+        }
+
+        // A plain Space let go with Shift held toggles once and leaves the
+        // box unpressed; a Shift+Space let go plainly toggles nothing.
+        focus();
+        if (QTest::currentTestFailed())
+            return;
+        qt_handleKeyEvent(window, QEvent::KeyPress, Qt::Key_Space, Qt::NoModifier, " ", false);
+        qt_handleKeyEvent(window, QEvent::KeyRelease, Qt::Key_Space, Qt::ShiftModifier, " ", false);
+        on = !on;
+        ++count;
+        QTRY_VERIFY(stored() == on);
+        settled("Space let go with Shift");
+        if (QTest::currentTestFailed())
+            return;
+        if (keepsFocus)
+            QCOMPARE(window->activeFocusItem(), box());
+        focus();
+        if (QTest::currentTestFailed())
+            return;
+        qt_handleKeyEvent(window, QEvent::KeyPress, Qt::Key_Space, Qt::ShiftModifier, " ", false);
+        qt_handleKeyEvent(window, QEvent::KeyRelease, Qt::Key_Space, Qt::NoModifier, " ", false);
+        settled("Shift+Space let go plainly");
+        if (QTest::currentTestFailed())
+            return;
+
+        // Return pressed while Space holds the box down leaves the toggle to
+        // Space's release: once in all.
+        focus();
+        if (QTest::currentTestFailed())
+            return;
+        qt_handleKeyEvent(window, QEvent::KeyPress, Qt::Key_Space, Qt::NoModifier, " ", false);
+        qt_handleKeyEvent(window, QEvent::KeyPress, Qt::Key_Return, Qt::NoModifier, "\r", false);
+        qt_handleKeyEvent(window, QEvent::KeyRelease, Qt::Key_Space, Qt::NoModifier, " ", false);
+        qt_handleKeyEvent(window, QEvent::KeyRelease, Qt::Key_Return, Qt::NoModifier, "\r", false);
+        on = !on;
+        ++count;
+        QTRY_VERIFY(stored() == on);
+        settled("Return inside a Space");
+        if (QTest::currentTestFailed())
+            return;
+        if (keepsFocus)
+            QCOMPARE(window->activeFocusItem(), box());
+
+        // Space let go after Tab took the keyboard away toggles nothing, and
+        // does not click what Tab moved to.
+        focus();
+        if (QTest::currentTestFailed())
+            return;
+        qt_handleKeyEvent(window, QEvent::KeyPress, Qt::Key_Space, Qt::NoModifier, " ", false);
+        QTest::keyClick(window, Qt::Key_Tab);
+        QQuickItem *next = window->activeFocusItem();
+        QVERIFY(next && next != box());
+        std::unique_ptr<QSignalSpy> clicked;
+        if (next->metaObject()->indexOfSignal("clicked()") >= 0)
+            clicked = std::make_unique<QSignalSpy>(next, SIGNAL(clicked()));
+        qt_handleKeyEvent(window, QEvent::KeyRelease, Qt::Key_Space, Qt::NoModifier, " ", false);
+        settled("Space let go after Tab");
+        if (QTest::currentTestFailed())
+            return;
+        QVERIFY(!clicked || clicked->isEmpty());
+        QVERIFY(!next->property("pressed").toBool());
+
+        // Keys pressed before the box had the keyboard, whose repeats and
+        // release reach it with no press of their own, toggle nothing.
+        for (const auto &[key, text] : {std::pair{Qt::Key_Return, "\r"}, {Qt::Key_Enter, "\r"}, {Qt::Key_Space, " "}}) {
+            const Qt::KeyboardModifiers modifiers = key == Qt::Key_Enter ? keypad : none;
+            focus();
+            if (QTest::currentTestFailed())
+                return;
+            for (int i = 0; i < 3; ++i) {
+                qt_handleKeyEvent(window, QEvent::KeyRelease, key, modifiers, text, true);
+                qt_handleKeyEvent(window, QEvent::KeyPress, key, modifiers, text, true);
+            }
+            qt_handleKeyEvent(window, QEvent::KeyRelease, key, modifiers, text, false);
+            settled("a held key from before");
+            if (QTest::currentTestFailed())
+                return;
+            QCOMPARE(window->activeFocusItem(), box());
+        }
     }
 
     // The ring a dialog button shows while it has the keyboard.
