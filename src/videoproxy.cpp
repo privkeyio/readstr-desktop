@@ -174,7 +174,9 @@ int authorityPort(const QByteArray &authority) {
     const qsizetype bracket = authority.startsWith('[') ? authority.indexOf(']') : 0;
     if (bracket < 0)
         return -1;
-    const qsizetype colon = authority.indexOf(':', bracket);
+    // bracket is inside authority unless it is empty, when it has no colon
+    // either. Saying so lets GCC see the search's bound is not negative.
+    const qsizetype colon = bracket < authority.size() ? authority.indexOf(':', bracket) : -1;
     if (colon < 0)
         return bracket > 0 && bracket != authority.size() - 1 ? -1 : 0;
     const QByteArray digits = authority.mid(colon + 1);
