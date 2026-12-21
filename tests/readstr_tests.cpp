@@ -28136,6 +28136,9 @@ private slots:
         QCOMPARE(window->activeFocusItem(), row);
         holdKey(window, Qt::Key_Space, 3);
         QTRY_COMPARE(picked(), QStringList{"tech"});
+        // Two wrong ticks would cancel out, so count every change.
+        QSignalSpy pickedChanged(dialog, SIGNAL(pickedChanged()));
+        QVERIFY(pickedChanged.isValid());
         for (const Qt::KeyboardModifiers modifiers :
              {Qt::KeyboardModifiers(Qt::ShiftModifier), Qt::KeyboardModifiers(Qt::ControlModifier),
               Qt::KeyboardModifiers(Qt::AltModifier)}) {
@@ -28149,6 +28152,7 @@ private slots:
         }
         qt_handleKeyEvent(window, QEvent::KeyRelease, Qt::Key_Space, Qt::NoModifier, " ", false);
         QTest::qWait(20);
+        QCOMPARE(pickedChanged.count(), 0);
         QCOMPARE(picked(), QStringList{"tech"});
         QVERIFY(tags->hasActiveFocus());
         QTest::keyClick(window, Qt::Key_Space);
