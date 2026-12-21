@@ -30349,6 +30349,11 @@ if [ -n "$READSTR_PLAY_STATUS_FD" ]; then printf 'started full\n' >&"$READSTR_PL
             {"CONNECT [2001:db8::1] HTTP/1.1\r\n\r\n", 400},
             {"CONNECT [2001:db8::1]443 HTTP/1.1\r\n\r\n", 400},
             {"CONNECT 2001:db8::1:443 HTTP/1.1\r\n\r\n", 400},
+            {"CONNECT [2001:db8::1]: HTTP/1.1\r\n\r\n", 400},
+            // An address whose bracket is not closed, or no host at all.
+            {"CONNECT [2001:db8::1:443 HTTP/1.1\r\n\r\n", 400},
+            {"CONNECT :443 HTTP/1.1\r\n\r\n", 400},
+            {"GET http:///a HTTP/1.1\r\n\r\n", 400},
             {"GET http://video.example.invalid:0/a HTTP/1.1\r\n\r\n", 400},
             {"GET http://video.example.invalid:65536/a HTTP/1.1\r\n\r\n", 400},
             {"GET http://video.example.invalid:080/a HTTP/1.1\r\n\r\n", 400},
