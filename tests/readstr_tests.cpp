@@ -28134,11 +28134,14 @@ private slots:
         QQuickItem *row = tags->property("currentItem").value<QQuickItem *>();
         QVERIFY(row);
         QCOMPARE(window->activeFocusItem(), row);
-        holdKey(window, Qt::Key_Space, 3);
-        QTRY_COMPARE(picked(), QStringList{"tech"});
-        // Two wrong ticks would cancel out, so count every change.
+        // Count every change: wrong ticks could cancel out.
         QSignalSpy pickedChanged(dialog, SIGNAL(pickedChanged()));
         QVERIFY(pickedChanged.isValid());
+        holdKey(window, Qt::Key_Space, 3);
+        QTRY_COMPARE(picked(), QStringList{"tech"});
+        QTest::qWait(20);
+        QCOMPARE(pickedChanged.count(), 1);
+        pickedChanged.clear();
         for (const Qt::KeyboardModifiers modifiers :
              {Qt::KeyboardModifiers(Qt::ShiftModifier), Qt::KeyboardModifiers(Qt::ControlModifier),
               Qt::KeyboardModifiers(Qt::AltModifier)}) {
