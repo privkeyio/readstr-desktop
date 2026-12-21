@@ -1,6 +1,7 @@
 import QtQuick
 import QtQuick.Controls
 import QtQuick.Controls.Material
+import "ToggleKeys.js" as ToggleKeys
 
 // A dialog's flat button. Tab reaches it but a click does not focus it, so
 // clicking leaves the keyboard where it was, in a field say. Space, Return
@@ -21,10 +22,6 @@ Button {
     property bool startsRemoval: false
     property bool skipsHandOff: startsRemoval
     readonly property bool takesKeys: visible && enabled
-
-    function plain(event) {
-        return (event.modifiers & ~Qt.KeypadModifier) === Qt.NoModifier
-    }
 
     // Only while the dialog around it shows: one closing gives the keyboard
     // back itself.
@@ -68,7 +65,7 @@ Button {
     onTakesKeysChanged: handOnFocus()
     onActiveFocusChanged: if (!activeFocus) Qt.callLater(handOnLostFocus)
 
-    Keys.onShortcutOverride: event => event.accepted = takesKeys && plain(event)
+    Keys.onShortcutOverride: event => event.accepted = takesKeys && ToggleKeys.plain(event)
                              && (event.key === Qt.Key_Return || event.key === Qt.Key_Enter || event.key === Qt.Key_Space)
     // Return and Enter click here, and are kept from the button itself with
     // or without a modifier, as a platform theme may have them press it too,
@@ -77,10 +74,10 @@ Button {
     Keys.onPressed: event => {
         if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter) {
             event.accepted = true
-            if (plain(event) && !event.isAutoRepeat && takesKeys)
+            if (ToggleKeys.plain(event) && !event.isAutoRepeat && takesKeys)
                 clicked()
         } else if (event.key === Qt.Key_Space) {
-            event.accepted = !plain(event) || event.isAutoRepeat || !takesKeys
+            event.accepted = !ToggleKeys.plain(event) || event.isAutoRepeat || !takesKeys
         } else {
             event.accepted = event.key === Qt.Key_Select
         }
