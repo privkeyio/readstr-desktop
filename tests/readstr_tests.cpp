@@ -21999,6 +21999,66 @@ private slots:
         QCOMPARE(Sanitizer::plainToRichText(lone), QString(u"<p>x\uFFFD\uFFFDy</p>"));
     }
 
+    // A summary's long runs break where the sanitizer breaks the same text,
+    // or Qt takes seconds to lay a large one out, and only there: what the
+    // reader copies, and what the search index reads, stay as they were.
+    void plainToRichTextBreaksLongRuns()
+    {
+        const QUrl base("https://blog.example.com/");
+        const QString family = QString::fromUtf8("\xF0\x9F\x91\xA9\xE2\x80\x8D\xF0\x9F\x91\xA7\xEF\xB8\x8F");
+        const QString wideMark = QString::fromUcs4(U"\U0001D167");
+        const QStringList texts{QString(500, 'x'),
+                                QString(500, QChar(0xFFFD)),
+                                QString(80, QChar(0x0E01)) + QChar(0x0E31) + QString(10, QChar(0x0E01)),
+                                family.repeated(40),
+                                "a" + QString(1000, QChar(0x0301)),
+                                "a" + wideMark.repeated(500),
+                                QString::fromUcs4(U"\U0001F600").repeated(300),
+                                QString(200, '<') + "&\"" + QString(200, '>'),
+                                QString(79, 'y') + " " + QString(79, 'y'),
+                                QString(80, 'x')};
+        for (const QString &text : texts) {
+            const QString out = Sanitizer::plainToRichText(text);
+            QCOMPARE(out, "<p>" + Sanitizer::toRichText(text.toHtmlEscaped(), base) + "</p>");
+            QCOMPARE(QString(out).remove(QChar(0x200B)), "<p>" + text.toHtmlEscaped() + "</p>");
+            for (const QString &part : out.split(QChar(0x200B)))
+                QVERIFY(!part.isEmpty() && !part.front().isLowSurrogate() && !part.back().isHighSurrogate()
+                        && part.lastIndexOf('&') <= part.lastIndexOf(';'));
+        }
+        QCOMPARE(Sanitizer::plainToRichText(QString(500, 'x')).count(QChar(0x200B)), 6);
+        QCOMPARE(Sanitizer::plainToRichText(QString(500, 'x')).indexOf(QChar(0x200B)), 3 + 80);
+        QVERIFY(!Sanitizer::plainToRichText(QString(80, 'x')).contains(QChar(0x200B)));
+        QVERIFY(!Sanitizer::plainToRichText(QString(79, 'y') + " " + QString(79, 'y')).contains(QChar(0x200B)));
+
+        for (const QChar fill : {QChar('a'), QChar(0xFFFD)}) {
+            const QString summary(Sanitizer::maxInputLength, fill);
+            QElapsedTimer timer;
+            timer.start();
+            QTextDocument document;
+            document.setTextWidth(800);
+            document.setHtml(Sanitizer::plainToRichText(summary));
+            document.documentLayout()->documentSize();
+            QVERIFY2(timer.elapsed() < 2000, qPrintable(QString("%1 ms").arg(timer.elapsed())));
+            QTextCursor cursor(&document);
+            cursor.select(QTextCursor::Document);
+            QCOMPARE(Backend::copyableText(cursor.selectedText()), summary);
+        }
+
+        QTemporaryDir dir;
+        Store store;
+        QVERIFY2(store.open(dir.path() + "/readstr.db"), qPrintable(store.lastError()));
+        const qint64 feed = store.addFeed("https://a.example.com/feed", "A");
+        ParsedItem item;
+        item.guid = "one";
+        item.url = "https://a.example.com/one";
+        item.title = "Long word";
+        item.summary = "long" + QString(150, 'x') + " tail";
+        QCOMPARE(store.saveItems(feed, {item}), 1);
+        QCOMPARE(searchTitles(store, "long" + QString(150, 'x')), QStringList{"Long word"});
+        QCOMPARE(searchTitles(store, "tail"), QStringList{"Long word"});
+        QVERIFY(searchTitles(store, QString(70, 'x')).isEmpty());
+    }
+
     // A feed that splits a word with a control character, as "cry&#1;pto"
     // or "cry&#x81;pto", has the reader show two words, and the rules, the
     // search, and saved views read two words too, in the title and in the
