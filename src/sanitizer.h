@@ -83,7 +83,8 @@ struct Options {
 
 QString toRichText(const QString &html, const QUrl &base, const Options &options = {});
 // Plain text (a summary) as rich text: escaped, in one paragraph, without
-// the direction overrides and embeddings.
+// the direction overrides and embeddings, and with a zero-width space in a
+// long run, as toRichText() puts one.
 QString plainToRichText(const QString &text);
 // Plain text with line breaks as rich text: the same, a paragraph per run
 // of text between blank lines and its single line breaks kept.

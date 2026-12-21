@@ -153,6 +153,49 @@ bool joinsPrevious(const QString &text, qsizetype at) {
     return character.isMark();
 }
 
+// Where a run without a line break opportunity stands, which goes on from
+// one piece of text to the next: its length, the character before the next
+// piece, and the blanks in a row inside a pre.
+struct Run {
+    int length = 0;
+    QChar last;
+    int blanks = 0;
+};
+
+// `text` with a zero-width space wherever a run gets too long. The reader
+// wraps a pre's text, blanks and all, and Qt's line layout never finishes
+// on 65,536 blanks in a row there, so in one (`preformatted`) a long run of
+// them breaks too. Elsewhere Qt collapses them.
+QString withLongRunsBroken(const QString &text, Run &run, bool preformatted) {
+    QString broken;
+    broken.reserve(text.size());
+    for (qsizetype k = 0; k < text.size(); ++k) {
+        const QChar character = text.at(k);
+        const bool blank = preformatted && breaksLines(character) && character != '\n';
+        if (blank && run.blanks >= maxRunLength) {
+            broken += QChar(0x200B);
+            run.blanks = 0;
+        }
+        run.blanks = blank ? run.blanks + 1 : 0;
+        // Once the run is long enough the space goes before the next
+        // character that starts a cluster of its own, never inside one
+        // unless the run is far too long, and never inside a surrogate pair.
+        const QChar previous = k > 0 ? text.at(k - 1) : run.last;
+        const bool startsCluster = !joinsPrevious(text, k) && previous != QChar(0x200D);
+        if (!breaksLines(character)
+            && ((run.length >= maxRunLength && startsCluster)
+                || (run.length >= maxClusterRunLength && !character.isLowSurrogate()))) {
+            broken += QChar(0x200B);
+            run.length = 0;
+        }
+        broken += character;
+        run.length = breaksLines(character) ? 0 : run.length + 1;
+    }
+    if (!text.isEmpty())
+        run.last = text.back();
+    return broken;
+}
+
 bool isAsciiLetter(QChar character) {
     return (character >= 'a' && character <= 'z') || (character >= 'A' && character <= 'Z');
 }
@@ -358,36 +401,7 @@ public:
         const bool shown = loose && word != points.cend();
         if (shown)
             keepLooseText();
-        // The reader wraps a pre's text, blanks and all, and Qt's line
-        // layout never finishes on 65,536 blanks in a row there, so a long
-        // run of them breaks too. Elsewhere Qt collapses them.
-        QString broken;
-        broken.reserve(decoded.size());
-        for (qsizetype k = 0; k < decoded.size(); ++k) {
-            const QChar character = decoded.at(k);
-            const bool blank = code && breaksLines(character) && character != '\n';
-            if (blank && m_blankRun >= maxRunLength) {
-                broken += QChar(0x200B);
-                m_blankRun = 0;
-            }
-            m_blankRun = blank ? m_blankRun + 1 : 0;
-            // Once the run is long enough the space goes before the next
-            // character that starts a cluster of its own, never inside one
-            // unless the run is far too long, and never inside a surrogate
-            // pair.
-            const QChar previous = k > 0 ? decoded.at(k - 1) : m_last;
-            const bool startsCluster = !joinsPrevious(decoded, k) && previous != QChar(0x200D);
-            if (!breaksLines(character)
-                && ((m_run >= maxRunLength && startsCluster)
-                    || (m_run >= maxClusterRunLength && !character.isLowSurrogate()))) {
-                broken += QChar(0x200B);
-                m_run = 0;
-            }
-            broken += character;
-            m_run = breaksLines(character) ? 0 : m_run + 1;
-        }
-        if (!decoded.isEmpty())
-            m_last = decoded.back();
+        QString broken = withLongRunsBroken(decoded, m_run, code);
         QString escaped = broken.toHtmlEscaped();
         const qsizetype room = Sanitizer::maxOutputLength - m_out.size();
         if (escaped.size() > room) {
@@ -497,8 +511,8 @@ private:
         m_imageGap = false;
         m_boundary = true;
         m_qtText = m_qtLine = false;
-        m_run = 0;
-        m_blankRun = 0;
+        m_run.length = 0;
+        m_run.blanks = 0;
     }
 
     // Qt starts no block for a list, a table, or a row: what stands in one
@@ -1128,11 +1142,7 @@ private:
     bool m_qtText = false;
     bool m_qtLine = false;
     bool m_full = false;
-    // Characters since the last line break opportunity, and the last one.
-    int m_run = 0;
-    QChar m_last;
-    // Blanks in a row inside a pre.
-    int m_blankRun = 0;
+    Run m_run;
     // The table parts opened inside the open table, which are shown flat;
     // rows of the open table, and cells of its open row.
     QStringList m_flatOpen;
@@ -1279,7 +1289,9 @@ QString plainToRichText(const QString &text) {
     clean.removeIf(isDirectionOverride);
     if (clean.isEmpty())
         return {};
-    return QLatin1String("<p>") + clean.toHtmlEscaped() + QLatin1String("</p>");
+    // A summary stored before FeedParser capped them can be one long word.
+    Run run;
+    return QLatin1String("<p>") + withLongRunsBroken(clean, run, false).toHtmlEscaped() + QLatin1String("</p>");
 }
 
 QString linesToRichText(const QString &text) {
