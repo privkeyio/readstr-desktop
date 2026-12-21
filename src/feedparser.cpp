@@ -7,6 +7,7 @@
 #include <QJsonObject>
 #include <QRegularExpression>
 #include <QSet>
+#include <QTextBoundaryFinder>
 #include <QTimeZone>
 #include <QXmlStreamReader>
 #include <QXmlStreamWriter>
@@ -67,10 +68,17 @@ using FeedParser::summarize;
 void finishItem(ParsedItem &item) {
     if (item.guid.isEmpty())
         item.guid = item.url;
-    if (item.guid.isEmpty())
+    const bool keyedByTitle = item.guid.isEmpty();
+    if (keyedByTitle)
         item.guid = FeedParser::fallbackGuid(item.title, item.content);
     if (item.title.isEmpty())
         item.title = QStringLiteral("Untitled");
+    // Only after the key is made, which hashes the whole title: an item saved
+    // before titles were cut keeps its row.
+    if (keyedByTitle && item.title.size() > FeedParser::maxTitleLength)
+        item.keyTitle = item.title;
+    item.title = FeedParser::limited(item.title, FeedParser::maxTitleLength);
+    item.author = FeedParser::limited(item.author, FeedParser::maxAuthorLength);
 }
 
 QString escapeHtml(const QString &text) { return text.toHtmlEscaped(); }
@@ -910,7 +918,10 @@ std::optional<ParsedFeed> parse(const QByteArray &data, const QUrl &base, QStrin
         fail(error, QStringLiteral("empty feed"));
         return std::nullopt;
     }
-    return data.at(start) == '{' ? parseJson(data, base, error) : parseXml(data, base, error);
+    auto feed = data.at(start) == '{' ? parseJson(data, base, error) : parseXml(data, base, error);
+    if (feed)
+        feed->title = limited(feed->title, maxTitleLength);
+    return feed;
 }
 
 QDateTime parseDate(const QString &text) {
@@ -1041,6 +1052,27 @@ QString summarize(QString text) {
     if (space > maxSummaryLength / 2)
         text.truncate(space);
     return text + QChar(0x2026);
+}
+
+QString limited(const QString &text, int maxLength) {
+    if (text.size() <= maxLength)
+        return text;
+    // The character after the cut tells whether the one before it goes on.
+    const QString start = text.left(maxLength + 2);
+    QTextBoundaryFinder finder(QTextBoundaryFinder::Grapheme, start);
+    finder.setPosition(maxLength);
+    qsizetype end = finder.isAtBoundary() ? maxLength : finder.toPreviousBoundary();
+    if (end < maxLength / 2)
+        end = maxLength;
+    // The finder has boundaries inside a pair when the text holds some
+    // scripts, such as Devanagari or Thai.
+    if (end > 0 && text.at(end - 1).isHighSurrogate() && text.at(end).isLowSurrogate())
+        --end;
+    return text.left(end).trimmed();
+}
+
+QString shownTitle(const QString &text) {
+    return limited(cleanText(limited(text, 2 * maxTitleLength)), maxTitleLength);
 }
 
 // Control characters would make exported OPML invalid XML and garble the

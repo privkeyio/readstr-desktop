@@ -243,9 +243,11 @@ public:
     int articleIndex() const { return m_articleIndex; }
     bool hasArticle() const { return m_article.id != 0; }
     qint64 articleId() const { return m_article.id; }
-    QString articleTitle() const { return m_article.title; }
-    QString articleFeed() const { return Nip19::shortNpub(FeedParser::cleanText(m_article.feedTitle), m_article.feedUrl); }
-    QString articleAuthor() const { return m_article.author; }
+    // Cut as ArticleModel cuts them, as the library can hold longer ones.
+    QString articleTitle() const { return FeedParser::limited(m_article.title, FeedParser::maxTitleLength); }
+    QString articleFeed() const { return Nip19::shortNpub(FeedParser::shownTitle(m_article.feedTitle), m_article.feedUrl); }
+    QString articleAuthor() const { return FeedParser::limited(m_article.author, FeedParser::maxAuthorLength); }
+    // As shown: without credentials, and a long one without its middle.
     QString articleUrl() const;
     QVariant articlePublished() const;
     QString articleHtml() const { return m_articleHtml; }
@@ -445,6 +447,8 @@ public:
     // The names of the categories the feeds are in, as the library keeps
     // them, in the order the sources show them.
     Q_INVOKABLE QStringList categoryNames() const;
+    // Such a name as it shows (FeedParser::shownTitle()).
+    Q_INVOKABLE QString shownCategory(const QString &name) const { return FeedParser::shownTitle(name); }
     // The feed's category, as the library keeps it, and its tags as a
     // comma-separated list (Sync::formatTagList()), as the dialogs edit
     // them; empty for none.

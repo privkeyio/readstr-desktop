@@ -5678,6 +5678,243 @@ private slots:
 
     // Feed parser
 
+    // A title with no break in it takes Qt time that grows with its square to
+    // lay out, so titles and authors are cut as a feed is read.
+    void limitedCutsBetweenCharacters()
+    {
+        const QString emoji = QString::fromUcs4(U"\U0001F600");
+        const QString family = QString::fromUtf8("\xF0\x9F\x91\xA9\xE2\x80\x8D\xF0\x9F\x91\xA7");
+        QCOMPARE(FeedParser::limited("short", 10), QString("short"));
+        QCOMPARE(FeedParser::limited(QString(10, 'x'), 10), QString(10, 'x'));
+        QCOMPARE(FeedParser::limited(QString(11, 'x'), 10), QString(10, 'x'));
+        QCOMPARE(FeedParser::limited(QString(8, 'x') + emoji, 10), QString(8, 'x') + emoji);
+        QCOMPARE(FeedParser::limited(QString(8, 'x') + emoji + "y", 10), QString(8, 'x') + emoji);
+        QCOMPARE(FeedParser::limited(QString(9, 'x') + emoji, 10), QString(9, 'x'));
+        QCOMPARE(FeedParser::limited(QString(7, 'x') + family + "y", 10), QString(7, 'x'));
+        QCOMPARE(FeedParser::limited(QString(9, 'x') + "e" + QChar(0x0301), 10), QString(9, 'x'));
+        QCOMPARE(FeedParser::limited(QString(9, 'x') + " yy", 10), QString(9, 'x'));
+        // One character longer than the limit is cut through, but never
+        // through a surrogate pair.
+        QCOMPARE(FeedParser::limited("a" + QString(50, QChar(0x0301)), 10), "a" + QString(9, QChar(0x0301)));
+        const QString marks = QString::fromUcs4(U"\U0001D167").repeated(50);
+        QCOMPARE(FeedParser::limited("a" + marks, 10), "a" + marks.left(8));
+        // Qt finds a boundary inside the pair after these letters.
+        for (const char16_t letter : {u'\u0915', u'\u0995', u'\u0B95', u'\u0E01', u'\u0F40', u'\u1000', u'\u1780'}) {
+            const QString ka{QChar(letter)};
+            QCOMPARE(FeedParser::limited(ka + emoji, 2), ka);
+            QCOMPARE(FeedParser::limited(ka + emoji + "y", 3), ka + emoji);
+            const QString title = ka.repeated(FeedParser::maxTitleLength - 1);
+            QCOMPARE(FeedParser::limited(title + emoji, FeedParser::maxTitleLength), title);
+        }
+    }
+
+    void shownTitleIsCleanedAndCut()
+    {
+        QCOMPARE(FeedParser::shownTitle(QString("  a\n\tb") + QChar(0x202E) + "c "), QString("a bc"));
+        QCOMPARE(FeedParser::shownTitle(QString("a  ").repeated(1000)), QString("a ").repeated(500).trimmed());
+        QCOMPARE(FeedParser::shownTitle(QString(100000, 'x')), QString(FeedParser::maxTitleLength, 'x'));
+    }
+
+    // The keys an older readstr gave an item with no guid, id, or link are
+    // worked out from its whole title, so its row is found though it is cut.
+    void longTitlesKeepTheirOlderKeys()
+    {
+        const QString tail(FeedParser::maxTitleLength, 'x');
+        const auto parsed = FeedParser::parse(
+            ("<rss><channel><item><title>Caf&amp;amp;eacute; " + tail + "</title><description>x</description></item>"
+             "<item><title>" + tail + " it&#146;s</title><description>x</description></item></channel></rss>").toUtf8(),
+            QUrl("https://a.example.com/feed"));
+        QVERIFY(parsed);
+        QCOMPARE(parsed->items.size(), 2);
+        QCOMPARE(parsed->items.at(0).title.size(), FeedParser::maxTitleLength);
+        QCOMPARE(parsed->items.at(1).title, tail);
+        QTemporaryDir dir;
+        const QString path = dir.path() + "/readstr.db";
+        qint64 feed = 0;
+        {
+            Store store;
+            QVERIFY2(store.open(path), qPrintable(store.lastError()));
+            feed = store.addFeed("https://a.example.com/feed", "A");
+            QList<ParsedItem> older;
+            for (const QString &title : {QString(u"Café ") + tail, tail + " it s"}) {
+                ParsedItem item;
+                item.guid = FeedParser::fallbackGuid(title, "x");
+                item.title = title;
+                item.content = "x";
+                older << item;
+            }
+            QCOMPARE(store.saveItems(feed, older), 2);
+        }
+        QCOMPARE(rawExec(path, "PRAGMA user_version = 18"), QString());
+        Store store;
+        QVERIFY2(store.open(path), qPrintable(store.lastError()));
+        QCOMPARE(store.saveItems(feed, parsed->items), 0);
+        QCOMPARE(rawCount(path, "SELECT COUNT(*) FROM items"), 2);
+        for (const ParsedItem &item : parsed->items)
+            QCOMPARE(rawCount(path, QString("SELECT COUNT(*) FROM items WHERE guid = '%1' AND title = '%2'")
+                                        .arg(item.guid, item.title)),
+                     1);
+    }
+
+    void longTitlesAndAuthorsAreCut_data()
+    {
+        QTest::addColumn<QByteArray>("document");
+        QTest::newRow("RSS") << QByteArray(
+            "<rss version=\"2.0\"><channel><title>%T</title><item><title>%T</title><author>%A</author>"
+            "<description>c</description></item><item><title>Short</title><author>Ada</author></item></channel></rss>");
+        QTest::newRow("Atom") << QByteArray(
+            "<feed xmlns=\"http://www.w3.org/2005/Atom\"><title>%T</title><entry><title>%T</title>"
+            "<author><name>%A</name></author><content>c</content></entry><entry><title>Short</title>"
+            "<author><name>Ada</name></author></entry></feed>");
+        QTest::newRow("JSON Feed") << QByteArray(
+            "{\"version\": \"https://jsonfeed.org/version/1.1\", \"title\": \"%T\", \"items\": [{\"title\": \"%T\","
+            " \"authors\": [{\"name\": \"%A\"}], \"content_html\": \"c\"},"
+            " {\"title\": \"Short\", \"authors\": [{\"name\": \"Ada\"}]}]}");
+    }
+
+    void longTitlesAndAuthorsAreCut()
+    {
+        QFETCH(QByteArray, document);
+        const QString emoji = QString::fromUcs4(U"\U0001F600");
+        // The cut falls between the halves of the first emoji.
+        const QString shownTitle(FeedParser::maxTitleLength - 1, 'x');
+        const QString shownAuthor(FeedParser::maxAuthorLength - 1, 'y');
+        const QString title = shownTitle + emoji.repeated(50000);
+        const QString author = shownAuthor + emoji.repeated(50000);
+        const auto parsed = FeedParser::parse(
+            QByteArray(document).replace("%T", title.toUtf8()).replace("%A", author.toUtf8()), QUrl("https://a.example/"));
+        QVERIFY(parsed);
+        QCOMPARE(parsed->title, shownTitle);
+        QCOMPARE(parsed->items.size(), 2);
+        const ParsedItem &cut = parsed->items.at(0);
+        QCOMPARE(cut.title, shownTitle);
+        QCOMPARE(cut.author, shownAuthor);
+        QCOMPARE(parsed->items.at(1).title, QString("Short"));
+        QCOMPARE(parsed->items.at(1).author, QString("Ada"));
+        // Keyed by the whole title, as before titles were cut.
+        QCOMPARE(cut.guid, FeedParser::fallbackGuid(title, "c"));
+
+        QTemporaryDir dir;
+        Store store;
+        QVERIFY2(store.open(dir.path() + "/readstr.db"), qPrintable(store.lastError()));
+        const qint64 feed = store.addFeed("https://a.example/feed", "A");
+        ParsedItem whole = cut;
+        whole.title = title;
+        whole.author = author;
+        QCOMPARE(store.saveItems(feed, {whole}), 1);
+        const Article before = store.articles({}).value(0);
+        QCOMPARE(before.title, title);
+        QVERIFY(store.setRead(before.id, true));
+        QCOMPARE(store.saveItems(feed, {cut}), 0);
+        const QList<Article> after = store.articles({});
+        QCOMPARE(after.size(), 1);
+        QCOMPARE(after.at(0).id, before.id);
+        QCOMPARE(after.at(0).title, shownTitle);
+        QVERIFY(after.at(0).read);
+    }
+
+    void longNostrTitlesAreCutBetweenCharacters()
+    {
+        const QString emoji = QString::fromUcs4(U"\U0001F600");
+        const QString shown(FeedParser::maxTitleLength - 1, 'x');
+        NostrEvent article;
+        article.id = QString(64, '1');
+        article.pubkey = QString(64, 'a');
+        article.kind = NostrSource::longFormKind;
+        article.tags = {{"d", "one"}, {"title", shown + emoji}};
+        NostrEvent video = article;
+        video.kind = NostrSource::videoKind;
+        QCOMPARE(NostrSource::longForm({article}, "Ada").value(0).title, shown);
+        QCOMPARE(NostrSource::videos({video}, "Ada").value(0).title, shown);
+        NostrEvent profile = article;
+        profile.kind = NostrSource::profileKind;
+        profile.content = "{\"name\": \"" + QString(199, 'n') + emoji + "\"}";
+        const auto read = NostrSource::profile({profile}, profile.pubkey);
+        QVERIFY(read);
+        QCOMPARE(read->feed.title, QString(199, 'n'));
+
+        // The author of a Nostr feed's articles is the feed's title, which
+        // can come from OPML.
+        QTemporaryDir dir;
+        Store store;
+        QVERIFY2(store.open(dir.path() + "/readstr.db"), qPrintable(store.lastError()));
+        const QString author(FeedParser::maxAuthorLength - 1, 'y');
+        const qint64 feed = store.addFeed(Nip19::npub(article.pubkey), author + emoji.repeated(50000));
+        NostrResult answered;
+        answered.relays = answered.answered = 1;
+        answered.startedAt = QDateTime::currentDateTimeUtc();
+        NostrResult articles = answered;
+        articles.events = {article};
+        QCOMPARE(Library::applyNostr(store, *store.feed(feed), articles, answered).status, QString("updated"));
+        QCOMPARE(store.articles({}).size(), 1);
+        QCOMPARE(store.articles({}).at(0).author, author);
+    }
+
+    // A link is one line with its middle elided, so a long one shows without
+    // its middle, and opens and is kept whole.
+    void longArticleUrlsShowWithoutTheirMiddle()
+    {
+        QTemporaryDir dir;
+        const EnvironmentGuard guard({"READSTR_HOME"});
+        qputenv("READSTR_HOME", dir.path().toUtf8());
+        const QString url = "https://a.example.com/" + QString(100000, 'x') + "/end";
+        {
+            Store store;
+            QVERIFY(store.open());
+            ParsedItem item;
+            item.guid = "a";
+            item.title = "A";
+            item.url = url;
+            QCOMPARE(store.saveItems(store.addFeed("https://a.example.com/feed", "A"), {item}), 1);
+        }
+        Backend backend;
+        backend.selectArticle(0);
+        const QString shown = backend.articleUrl();
+        QCOMPARE(shown, url.left(FeedParser::maxTitleLength) + QChar(0x2026) + url.right(FeedParser::maxTitleLength));
+        QCOMPARE(backend.articles()->data(backend.articles()->index(0), ArticleModel::UrlRole).toString(), url);
+    }
+
+    // The library can hold titles saved before they were cut, or brought in
+    // by OPML. They are cut where they show, and stay whole in the library,
+    // so the search and the rules still read all of them.
+    void longStoredTitlesAreCutWhereTheyShow()
+    {
+        QTemporaryDir dir;
+        const EnvironmentGuard guard({"READSTR_HOME"});
+        qputenv("READSTR_HOME", dir.path().toUtf8());
+        const QString title = QString(512 * 1024, 'x') + " tailword";
+        const QString shown(FeedParser::maxTitleLength, 'x');
+        {
+            Store store;
+            QVERIFY(store.open());
+            const qint64 feed = store.addFeed("https://a.example.com/feed", title);
+            ParsedItem item;
+            item.guid = "a";
+            item.title = title;
+            item.author = title;
+            QCOMPARE(store.saveItems(feed, {item}), 1);
+        }
+        {
+            Backend backend;
+            ArticleModel *articles = backend.articles();
+            QCOMPARE(articles->count(), 1);
+            const auto data = [articles](int role) { return articles->data(articles->index(0), role).toString(); };
+            QCOMPARE(data(ArticleModel::TitleRole), shown);
+            QCOMPARE(data(ArticleModel::FeedTitleRole), shown);
+            QCOMPARE(data(ArticleModel::AuthorRole), QString(FeedParser::maxAuthorLength, 'x'));
+            backend.selectArticle(0);
+            QCOMPARE(backend.articleTitle(), shown);
+            QCOMPARE(backend.articleFeed(), shown);
+            QCOMPARE(backend.articleAuthor(), QString(FeedParser::maxAuthorLength, 'x'));
+            backend.selectSource(backend.sources()->rowOf(SourceModel::Kind::Feed, 1));
+            QCOMPARE(backend.sourceTitle(), shown);
+        }
+        Store store;
+        QVERIFY(store.open());
+        QCOMPARE(searchTitles(store, "tailword"), QStringList{title});
+        QCOMPARE(store.feeds().value(0).title, title);
+    }
+
     void parsesRss()
     {
         QString error;
@@ -29612,6 +29849,29 @@ private slots:
         QVERIFY2(backend.status().contains("local network"), qPrintable(backend.status()));
     }
 
+    void backendCutsALongVideoTitleInItsStatus()
+    {
+        QTemporaryDir dir;
+        const EnvironmentGuard guard({"READSTR_HOME"});
+        qputenv("READSTR_HOME", dir.path().toUtf8());
+        {
+            Store store;
+            QVERIFY(store.open());
+            ParsedItem item;
+            item.guid = "long";
+            item.title = QString(100000, 'x');
+            item.mediaUrl = "https://cdn.example.com/a.mp4";
+            QCOMPARE(store.saveItems(store.addFeed(Nip19::npub(QString(64, 'a')), "Ada"), {item}), 1);
+        }
+        const auto restore = qScopeGuard([] { VideoPlayer::setConfinementForTests(std::nullopt); });
+        VideoPlayer::setConfinementForTests(true);
+        Backend backend;
+        backend.setLauncher([](const QString &, const QStringList &, int) { return Backend::Launch::Started; });
+        backend.selectArticle(0);
+        backend.playVideo();
+        QCOMPARE(backend.status(), "Starting " + QString(FeedParser::maxTitleLength, 'x') + QString(u" in mpv…"));
+    }
+
     void backendPlaysVideosInMpv()
     {
         QTemporaryDir dir;
@@ -40936,6 +41196,89 @@ fi
         QTest::keyClick(loaded.window, Qt::Key_Escape);
         QTRY_VERIFY(!tagsDialog->property("visible").toBool());
         QCOMPARE(store.feed(first)->tags, QStringList{"tech"});
+    }
+
+    // A category from OPML can have a name of any length. It shows cut, and
+    // is renamed, moved to, and deleted by its whole name.
+    void windowCutsLongCategoryNames()
+    {
+        QTemporaryDir dir;
+        const EnvironmentGuard guard({"READSTR_HOME"});
+        qputenv("READSTR_HOME", dir.path().toUtf8());
+        const QString category = QString(100000, 'x') + " tail";
+        const QString shown(FeedParser::maxTitleLength, 'x');
+        qint64 first = 0, second = 0;
+        {
+            Store store;
+            QVERIFY(store.open());
+            first = store.addFeed("https://a.example.com/feed", "First", category);
+            second = store.addFeed("https://b.example.com/feed", "Second", "Tech");
+        }
+        write(dir.path() + "/language", "en");
+        QTest::failOnWarning(QRegularExpression("Binding loop|qrc:/"));
+        LoadedWindow loaded(dir.path() + "/language");
+        QVERIFY(loaded.window);
+        QVERIFY(QTest::qWaitForWindowExposed(loaded.window));
+        Backend &backend = *loaded.backend;
+        Store store;
+        QVERIFY(store.open());
+        const auto categoryOf = [&store](qint64 id) { return store.feed(id).value_or(Feed{}).category; };
+        const auto find = [&loaded](const char *name) { return loaded.window->findChild<QObject *>(name); };
+        QObject *dialog = find("categoryDialog");
+        QObject *name = find("categoryName");
+        QObject *save = find("categorySave");
+        QObject *choice = find("categoryChoice");
+        QObject *ask = find("deleteCategoryDialog");
+        QVERIFY(dialog && name && save && choice && ask);
+        const auto select = [&] { backend.selectSource(backend.sources()->rowOfCategory(category)); };
+        select();
+        QCOMPARE(backend.selectedCategory(), category);
+        QCOMPARE(backend.sourceTitle(), shown);
+
+        // The field holds less than the name, and saving it as it is there
+        // renames nothing.
+        QTest::keyClick(loaded.window, Qt::Key_F2);
+        QTRY_VERIFY(dialog->property("opened").toBool());
+        QCOMPARE(dialog->property("title").toString(), "Rename the category " + shown);
+        QCOMPARE(name->property("text").toString(), category.left(Sync::maxCategoryNameLength));
+        QCOMPARE(dialog->property("chosenName").toString(), category);
+        QVERIFY(QMetaObject::invokeMethod(save, "clicked"));
+        QTRY_VERIFY(!dialog->property("visible").toBool());
+        QTest::qWait(50);
+        QCOMPARE(categoryOf(first), category);
+        QVERIFY(backend.status().isEmpty());
+
+        QTest::keyClick(loaded.window, Qt::Key_F2);
+        QTRY_VERIFY(dialog->property("opened").toBool());
+        name->setProperty("text", "Short");
+        QVERIFY(QMetaObject::invokeMethod(save, "clicked"));
+        QTRY_COMPARE(backend.status(), "Renamed the category " + shown + " to Short");
+        QTRY_VERIFY(!dialog->property("visible").toBool());
+        QCOMPARE(categoryOf(first), QString("Short"));
+        QTest::keyClick(loaded.window, Qt::Key_Z, Qt::ControlModifier);
+        QTRY_COMPARE(backend.status(), "Undid: renamed the category " + shown + " to Short");
+        QCOMPARE(categoryOf(first), category);
+
+        QVERIFY(QMetaObject::invokeMethod(dialog, "moveFeed", Q_ARG(QVariant, second), Q_ARG(QVariant, "Second")));
+        QTRY_VERIFY(dialog->property("opened").toBool());
+        const int row = int(backend.categoryNames().indexOf(category)) + 1;
+        QVERIFY(row > 0);
+        choice->setProperty("currentIndex", row);
+        QCOMPARE(choice->property("displayText").toString(), shown);
+        QVERIFY(QMetaObject::invokeMethod(save, "clicked"));
+        QTRY_COMPARE(backend.status(), "Moved Second to " + shown);
+        QTRY_VERIFY(!dialog->property("visible").toBool());
+        QCOMPARE(categoryOf(second), category);
+
+        select();
+        QTest::keyClick(loaded.window, Qt::Key_Delete);
+        QTRY_VERIFY(ask->property("opened").toBool());
+        QCOMPARE(ask->property("message").toString(),
+                 shown + " will be deleted, and its 2 feeds left without a category.");
+        QTest::keyClick(loaded.window, Qt::Key_Return);
+        QTRY_COMPARE(backend.status(), "Deleted the category " + shown + " (2 feeds left without one)");
+        QVERIFY(categoryOf(first).isEmpty());
+        QVERIFY(categoryOf(second).isEmpty());
     }
 
     void windowEditsCategoriesAndTags()

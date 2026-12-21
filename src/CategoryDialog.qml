@@ -21,6 +21,11 @@ Dialog {
     // it, and as it shows.
     property string category: ""
     property string categoryTitle: ""
+    // What the name field kept of the name a rename starts from, which is cut
+    // when longer than a name typed here can be, as one from OPML may be.
+    property string prefilled: ""
+    // Such a name left as the field has it is no new name.
+    readonly property bool untouched: mode === "rename" && prefilled !== category && nameField.text === prefilled
     // The choices of a move: no category, each category, or a new one.
     property var choices: []
     // An empty name is only an error once the user tried to save.
@@ -40,12 +45,14 @@ Dialog {
     // category there already when it differs from it only in case, as the
     // headings show in capitals; a rename may change the case of its own.
     readonly property string chosenName: {
+        if (untouched)
+            return category
         if (typing)
             return backend.typedCategory(nameField.text, mode === "rename" ? category : "")
         const choice = choices[choiceBox.currentIndex]
         return choice && choice.kind === "name" ? choice.name : ""
     }
-    readonly property string problem: typing ? backend.categoryProblem(nameField.text) : ""
+    readonly property string problem: typing && !untouched ? backend.categoryProblem(nameField.text) : ""
     // A rename onto a category there already merges the two.
     readonly property bool merges: mode === "rename" && chosenName !== category
                                    && backend.categoryNames().indexOf(chosenName) >= 0
@@ -64,7 +71,7 @@ Dialog {
         for (let i = 0; i < names.length; ++i) {
             if (names[i] === category)
                 current = list.length
-            list.push({ kind: "name", name: names[i], text: names[i] })
+            list.push({ kind: "name", name: names[i], text: backend.shownCategory(names[i]) })
         }
         list.push({ kind: "new", name: "", text: qsTr("New category…") })
         choices = list
@@ -81,6 +88,7 @@ Dialog {
         categoryTitle = title
         choices = []
         nameField.text = name
+        prefilled = nameField.text
         fill()
     }
 

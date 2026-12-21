@@ -169,7 +169,7 @@ void SourceModel::setLibrary(const QList<Feed> &feeds, const LibraryCounts &coun
     // shortened. A refresh error says more than a note that the refresh
     // missed something, so it takes the note's place.
     auto add = [&rows](const Feed &feed) {
-        QString title = FeedParser::cleanText(feed.title);
+        QString title = FeedParser::shownTitle(feed.title);
         if (title.isEmpty())
             title = FeedParser::cleanText(QUrl(feed.url).adjusted(QUrl::RemoveUserInfo).toString());
         const bool nostr = Library::isNostrFeed(feed);
@@ -193,9 +193,9 @@ void SourceModel::setLibrary(const QList<Feed> &feeds, const LibraryCounts &coun
         int unread = 0;
         for (const Feed &feed : members)
             unread += feed.unread;
-        // Shown cleaned, and known by the name the library keeps, which
+        // Shown cleaned and cut, and known by the name the library keeps, which
         // selects its articles and names it to rename or delete it.
-        Row heading{Kind::Category, 0, FeedParser::cleanText(category), {}, category, {}, unread};
+        Row heading{Kind::Category, 0, FeedParser::shownTitle(category), {}, category, {}, unread};
         for (const Feed &feed : members)
             heading.feedIds << feed.id;
         std::sort(heading.feedIds.begin(), heading.feedIds.end());

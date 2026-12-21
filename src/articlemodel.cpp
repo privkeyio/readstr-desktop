@@ -25,10 +25,12 @@ QVariant ArticleModel::data(const QModelIndex &index, int role) const {
     case FeedIdRole: return article.feedId;
     // A feed name from OPML is stored as the file had it, and a Nostr
     // author's npub, their name until the profile comes, is long.
-    case FeedTitleRole: return Nip19::shortNpub(FeedParser::cleanText(article.feedTitle), article.feedUrl);
-    case TitleRole: return article.title;
+    case FeedTitleRole: return Nip19::shortNpub(FeedParser::shownTitle(article.feedTitle), article.feedUrl);
+    // An article saved before the parser cut titles and authors, and not
+    // fetched since, has them whole.
+    case TitleRole: return FeedParser::limited(article.title, FeedParser::maxTitleLength);
     case UrlRole: return article.url;
-    case AuthorRole: return article.author;
+    case AuthorRole: return FeedParser::limited(article.author, FeedParser::maxAuthorLength);
     case SummaryRole: return article.summary;
     // An unknown date reaches QML as null rather than an invalid Date.
     case PublishedRole: return article.published.isValid() ? QVariant(article.published) : QVariant();
