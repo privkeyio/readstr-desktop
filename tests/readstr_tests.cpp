@@ -35035,6 +35035,7 @@ fi
         Thumbnails::Limits limits;
         limits.publicHostsOnly = false;
         backend.setThumbnailLimits(limits);
+        backend.settings()->setLoadRemoteImages(true);
         QVERIFY(server.requests.isEmpty());
         QVERIFY(!backend.articleThumbnail().isValid());
 
@@ -35092,6 +35093,225 @@ fi
         QTRY_COMPARE(backend.articleThumbnail(),
                      QUrl::fromLocalFile(Thumbnails::cachePath(server.url("/missing.png"))));
         QCOMPARE(server.requests.size(), asked + 2);
+    }
+
+    // A video's thumbnail is held to the same choices as an article's
+    // images: with them off nothing is asked, nor shown from the cache,
+    // until this video's is loaded, and a change takes effect at once.
+    void backendFetchesThumbnailsOnlyWithImages()
+    {
+        QTemporaryDir dir;
+        const EnvironmentGuard guard({"READSTR_HOME"});
+        qputenv("READSTR_HOME", dir.path().toUtf8());
+        FakeHttpServer server;
+        server.route("/slow.png", [](const FakeHttpServer::Request &) {
+            FakeHttpServer::Response response{200, {{"Content-Type", "image/png"}}, png(40, 20)};
+            response.delayMs = 600;
+            return response;
+        });
+        server.serve("/fast.png", png(20, 40), "image/png");
+        seedVideos(server.url("/slow.png"), server.url("/fast.png"));
+        const QString feed = Nip19::npub(QString(64, 'a'));
+        Backend backend;
+        Thumbnails::Limits limits;
+        limits.publicHostsOnly = false;
+        backend.setThumbnailLimits(limits);
+        Settings *settings = backend.settings();
+        QVERIFY(!settings->loadRemoteImages());
+        const QUrl fast = QUrl::fromLocalFile(Thumbnails::cachePath(server.url("/fast.png")));
+        const QUrl slow = QUrl::fromLocalFile(Thumbnails::cachePath(server.url("/slow.png")));
+
+        // Off, or never for this feed: nothing is asked.
+        backend.selectArticle(0);
+        backend.selectArticle(1);
+        QVERIFY(backend.articleHasImages());
+        QVERIFY(!backend.articleImagesShown());
+        settings->setFeedRemoteImages(feed, false);
+        settings->setLoadRemoteImages(true);
+        backend.selectArticle(0);
+        backend.selectArticle(1);
+        // Nor by a reload with the video open.
+        backend.setSearchQuery("fast");
+        backend.setSearchQuery(QString());
+        QCOMPARE(backend.articleTitle(), QString("Fast"));
+        QTest::qWait(300);
+        QVERIFY(server.requests.isEmpty());
+
+        // Loaded for this video alone, and kept across a reload.
+        backend.loadArticleImages();
+        QVERIFY(backend.articleImagesShown());
+        QTRY_COMPARE(backend.articleThumbnail(), fast);
+        QCOMPARE(server.requests.size(), 1);
+        backend.setSearchQuery("fast");
+        backend.setSearchQuery(QString());
+        QVERIFY(backend.articleImagesShown());
+        QCOMPARE(backend.articleThumbnail(), fast);
+        QTest::qWait(100);
+        QCOMPARE(server.requests.size(), 1);
+        backend.selectArticle(2);
+        QVERIFY(!backend.articleHasImages());
+        // Opened again, not even the cached one shows until asked for.
+        backend.selectArticle(1);
+        QVERIFY(!backend.articleImagesShown());
+        QVERIFY(!backend.articleThumbnail().isValid());
+        backend.loadArticleImages();
+        QCOMPARE(backend.articleThumbnail(), fast);
+        QCOMPARE(server.requests.size(), 1);
+
+        // Always for this feed, whatever the setting: fetched for the open
+        // video at once, and dropped on its way when that is taken back.
+        settings->setLoadRemoteImages(false);
+        backend.selectArticle(0);
+        QTest::qWait(100);
+        QCOMPARE(server.requests.size(), 1);
+        settings->setFeedRemoteImages(feed, true);
+        QTRY_COMPARE(server.requests.size(), 2);
+        settings->setFeedRemoteImages(feed, false);
+        QTest::qWait(900);
+        QVERIFY(!backend.articleThumbnail().isValid());
+        QVERIFY(!Thumbnails::cached(server.url("/slow.png")).isValid());
+
+        // Likewise the setting, which the feed follows again.
+        settings->clearFeedRemoteImages(feed);
+        settings->setLoadRemoteImages(true);
+        QTRY_COMPARE(backend.articleThumbnail(), slow);
+        QCOMPARE(server.requests.size(), 3);
+        settings->setLoadRemoteImages(false);
+        QVERIFY(!backend.articleThumbnail().isValid());
+        QCOMPARE(server.requests.size(), 3);
+    }
+
+    // `readstr unsubscribe` removes the feed and then its Never, which an
+    // open window sees before it knows the feed is gone: nothing is asked
+    // for, neither then nor while the library cannot be read, which leaves
+    // the reader as it is.
+    void backendFetchesNoImagesOfARemovedFeed_data()
+    {
+        QTest::addColumn<int>("row");
+        QTest::newRow("a video's thumbnail") << 0;
+        QTest::newRow("an article's images") << 3;
+    }
+
+    void backendFetchesNoImagesOfARemovedFeed()
+    {
+        QFETCH(int, row);
+        QTemporaryDir dir;
+        const EnvironmentGuard guard({"READSTR_HOME"});
+        qputenv("READSTR_HOME", dir.path().toUtf8());
+        FakeHttpServer server;
+        server.serve("/a.png", png(40, 20), "image/png");
+        seedVideos(server.url("/a.png"), server.url("/a.png"));
+        const QString feed = Nip19::npub(QString(64, 'a'));
+        Store store;
+        QVERIFY(store.open());
+        const qint64 id = store.feeds().first().id;
+        ParsedItem item;
+        item.guid = "images";
+        item.title = "Images";
+        item.content = "<p><img src=\"" + server.url("/a.png").toString() + "\"></p>";
+        item.published = QDateTime(QDate(2025, 1, 1), QTime(12, 0), QTimeZone::UTC);
+        QCOMPARE(store.saveItems(id, {item}), 1);
+        {
+            Settings settings;
+            settings.setLoadRemoteImages(true);
+            settings.setFeedRemoteImages(feed, false);
+        }
+        Backend backend;
+        Thumbnails::Limits limits;
+        limits.publicHostsOnly = false;
+        backend.setThumbnailLimits(limits);
+        limits = Backend::imageLimits();
+        limits.publicHostsOnly = false;
+        backend.setImageLimits(limits);
+        backend.selectArticle(row);
+        QVERIFY(backend.articleHasImages());
+        QVERIFY(!backend.articleImagesShown());
+        const QString title = backend.articleTitle();
+        const QString path = Paths::databaseFile();
+        // Marked read before the library is broken, as a failed write reads
+        // the article again.
+        QTRY_COMPARE(rawCount(path, "SELECT COUNT(*) FROM items WHERE is_read = 1"), 1);
+        QTest::qWait(100);
+
+        QCOMPARE(rawExec(path, "ALTER TABLE items RENAME TO items_gone"), QString());
+        Settings().clearFeedRemoteImages(feed);
+        QTRY_VERIFY(backend.settings()->loadRemoteImagesFor(feed));
+        QTest::qWait(300);
+        QVERIFY(server.requests.isEmpty());
+        QCOMPARE(backend.articleTitle(), title);
+        QCOMPARE(rawExec(path, "ALTER TABLE items_gone RENAME TO items"), QString());
+        Settings().setFeedRemoteImages(feed, false);
+        QTRY_VERIFY(!backend.settings()->loadRemoteImagesFor(feed));
+        QCOMPARE(backend.articleTitle(), title);
+
+        QVERIFY2(store.removeFeed(id), qPrintable(store.lastError()));
+        Settings().clearFeedRemoteImages(feed);
+        QTRY_VERIFY(backend.settings()->loadRemoteImagesFor(feed));
+        QTest::qWait(300);
+        QVERIFY(server.requests.isEmpty());
+        QVERIFY(!backend.hasArticle());
+        QCOMPARE(backend.articles()->count(), 0);
+    }
+
+    // The reader offers to load a video's thumbnail as it does an article's
+    // images, with the button and with I, and P plays without it.
+    void readerLoadsAVideosThumbnail()
+    {
+        QTemporaryDir dir;
+        const EnvironmentGuard guard({"READSTR_HOME"});
+        qputenv("READSTR_HOME", dir.path().toUtf8());
+        FakeHttpServer server;
+        server.serve("/a.png", png(1200, 600), "image/png");
+        server.serve("/b.png", png(60, 30), "image/png");
+        seedVideos(server.url("/a.png"), server.url("/b.png"));
+        write(dir.path() + "/language", "en");
+        QTest::failOnWarning(QRegularExpression("Binding loop|qrc:/|QQuickPixmap"));
+        const auto restore = qScopeGuard([] { VideoPlayer::setConfinementForTests(std::nullopt); });
+        VideoPlayer::setConfinementForTests(true);
+        LoadedWindow loaded(dir.path() + "/language");
+        QVERIFY(loaded.window);
+        QVERIFY(QTest::qWaitForWindowExposed(loaded.window));
+        Thumbnails::Limits limits;
+        limits.publicHostsOnly = false;
+        loaded.backend->setThumbnailLimits(limits);
+        int launched = 0;
+        loaded.backend->setLauncher([&launched](const QString &, const QStringList &, int) {
+            ++launched;
+            return Backend::Launch::Started;
+        });
+        QQuickItem *button = loaded.window->findChild<QQuickItem *>("loadImages");
+        QVERIFY(button);
+        QQuickItem *thumbnail = loaded.window->findChild<QQuickItem *>("videoThumbnail");
+        QVERIFY(thumbnail);
+        // A held key loads one article's, not the next one's too.
+        QObject *shortcut = loaded.window->findChild<QObject *>("loadImagesShortcut");
+        QVERIFY(shortcut);
+        QVERIFY(!shortcut->property("autoRepeat").toBool());
+
+        loaded.backend->selectArticle(0);
+        QTRY_VERIFY(button->isVisible());
+        QVERIFY(!thumbnail->isVisible());
+        QTest::keyClick(loaded.window, Qt::Key_P);
+        QCOMPARE(launched, 1);
+        QTest::qWait(300);
+        QVERIFY(server.requests.isEmpty());
+        QVERIFY(QMetaObject::invokeMethod(button, "clicked"));
+        QTRY_VERIFY(thumbnail->isVisible());
+        QVERIFY(!button->isVisible());
+        QCOMPARE(server.requests.size(), 1);
+
+        loaded.backend->selectArticle(1);
+        QTRY_VERIFY(button->isVisible());
+        QTRY_VERIFY(!thumbnail->isVisible());
+        QTest::keyClick(loaded.window, Qt::Key_I);
+        QTRY_VERIFY(thumbnail->isVisible());
+        QVERIFY(!button->isVisible());
+        QCOMPARE(server.requests.size(), 2);
+
+        // Not on an article with neither.
+        loaded.backend->selectArticle(2);
+        QTRY_VERIFY(!thumbnail->isVisible());
+        QVERIFY(!button->isVisible());
     }
 
     // Article images

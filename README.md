@@ -98,7 +98,9 @@ link's address rather than the image's. `O` opens the whole article there.
 
 **Load images for this article** (or `I`), above an article that has
 images, fetches that article's images and shows them inline, this once: the
-next article, or this one opened again, shows links again. **Load remote images** (in
+next article, or this one opened again, shows links again. A Nostr video's
+thumbnail counts as one of its images, and does not show until they are
+loaded. **Load remote images** (in
 **Settings…** on the ⋮ menu) does the same for every article you open.
 **Remote images** on a feed's right-click menu overrides that for the
 feed's articles: **Always** or **Never** load them, or **Default** to
@@ -338,8 +340,11 @@ never as markup. A `nostr:` link to a valid `npub`, `nprofile`, `note`,
 or https are dropped and keep their text.
 
 A video shows its description as plain text, its length, and its thumbnail,
-which is fetched only when you open that video (never from the list), from
-the public internet only, and kept in the cache directory. `P` (or the Play
+which is an image like an article's (see above): by default it is not
+fetched, and **Load images for this article** (or `I`) or the settings for
+remote images load it. It is fetched only for the video you open (never from
+the list), from the public internet only, and kept in the cache directory;
+the video plays with or without it. `P` (or the Play
 button, or a click on the thumbnail) plays it in `mpv`, through `readstr play`,
 which is started on its own with the video's address and no shell and keeps
 playing after the window closes. It tells the window, over a pipe, how its

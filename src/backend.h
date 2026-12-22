@@ -93,16 +93,17 @@ class Backend : public QObject {
     // The article's text as rich text. Its images are links unless images
     // are shown, when each becomes its local copy once that is fetched.
     Q_PROPERTY(QString articleHtml READ articleHtml NOTIFY articleHtmlChanged)
-    // Whether the article has images, and whether they are shown: always
-    // when its feed loads remote images (Settings::loadRemoteImagesFor()),
-    // else once loadArticleImages() asks.
+    // Whether the article has images, a video's thumbnail being one, and
+    // whether they are shown: always when its feed loads remote images
+    // (Settings::loadRemoteImagesFor()), else once loadArticleImages() asks.
     Q_PROPERTY(bool articleHasImages READ articleHasImages NOTIFY articleHtmlChanged)
     Q_PROPERTY(bool articleImagesShown READ articleImagesShown NOTIFY articleHtmlChanged)
     Q_PROPERTY(bool articleRead READ articleRead NOTIFY articleChanged)
     Q_PROPERTY(bool articleStarred READ articleStarred NOTIFY articleChanged)
     // A Nostr video's: whether there is one to play, its length in seconds
     // (negative when unknown), and its thumbnail as a local file, empty
-    // until it is fetched and cached or when there is none.
+    // until it is fetched and cached, when images are not shown, or when
+    // there is none.
     Q_PROPERTY(bool articleIsVideo READ articleIsVideo NOTIFY articleChanged)
     Q_PROPERTY(double articleDuration READ articleDuration NOTIFY articleChanged)
     Q_PROPERTY(QUrl articleThumbnail READ articleThumbnail NOTIFY thumbnailChanged)
@@ -254,7 +255,7 @@ public:
     bool articleRead() const { return m_article.read; }
     bool articleStarred() const { return m_article.starred; }
     bool articleIsVideo() const { return !m_article.mediaUrl.isEmpty(); }
-    bool articleHasImages() const { return !m_articleImages.isEmpty(); }
+    bool articleHasImages() const;
     bool articleImagesShown() const;
     Settings *settings() { return &m_settings; }
     double articleDuration() const { return articleIsVideo() ? m_article.duration : -1; }
@@ -319,8 +320,8 @@ public:
     Q_INVOKABLE void playVideo();
     // Opens a link from an article, but only an http(s) one.
     Q_INVOKABLE bool openLink(const QString &link);
-    // Fetches and shows the open article's images, this once, with Load
-    // remote images off.
+    // Fetches and shows the open article's images, or video's thumbnail,
+    // this once, with Load remote images off.
     Q_INVOKABLE void loadArticleImages();
     // Lays out each paragraph of a shown article in the direction of its
     // own first strong character, as dir="auto" would on the web; the text
@@ -811,7 +812,7 @@ private:
     ArticleFilter currentFilter() const;
     void showArticle(const Article &article);
     // Shows the open video's thumbnail, from the cache or once it is
-    // fetched, when it is not the one already shown.
+    // fetched, when images are shown and it is not the one already shown.
     void updateThumbnail();
     void setThumbnail(const QUrl &file);
     // The article as rich text, with the images fetched so far, and the

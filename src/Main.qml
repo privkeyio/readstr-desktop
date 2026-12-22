@@ -131,7 +131,7 @@ ApplicationWindow {
     Shortcut { sequence: "O"; context: Qt.ApplicationShortcut; enabled: win.keysFree; onActivated: backend.openOriginal() }
     Shortcut { sequence: "P"; context: Qt.ApplicationShortcut; enabled: win.keysFree; onActivated: backend.playVideo() }
     // The button above the article takes no focus, so this is how the keyboard loads its images.
-    Shortcut { sequence: "I"; context: Qt.ApplicationShortcut; enabled: win.keysFree && backend.articleHasImages && !backend.articleImagesShown; onActivated: backend.loadArticleImages() }
+    Shortcut { objectName: "loadImagesShortcut"; sequence: "I"; context: Qt.ApplicationShortcut; autoRepeat: false; enabled: win.keysFree && backend.articleHasImages && !backend.articleImagesShown; onActivated: backend.loadArticleImages() }
     Shortcut { sequence: "Ctrl+R"; context: Qt.ApplicationShortcut; enabled: win.keysFree; onActivated: backend.refreshAll() }
     Shortcut { objectName: "syncNowShortcut"; sequence: "Ctrl+Shift+S"; context: Qt.ApplicationShortcut; autoRepeat: false; enabled: win.keysFree; onActivated: backend.syncNpub !== "" ? backend.syncNow() : syncDialog.open() }
     Shortcut { sequence: "Ctrl+N"; context: Qt.ApplicationShortcut; enabled: win.keysFree; onActivated: addDialog.open() }
