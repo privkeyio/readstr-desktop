@@ -463,6 +463,11 @@ const QList<QStringList> migrations = {
         "INSERT OR REPLACE INTO latin1_rekey (id, last_item) SELECT 1, COALESCE(MAX(id), 0) FROM items",
         "CREATE TABLE IF NOT EXISTS latin1_rekeyed (id INTEGER PRIMARY KEY)",
     },
+    {
+        // No change to the schema: migrate() has the filter flags and the
+        // index of each article that may have lost its blocks to the
+        // sanitizer's limits worked out again (closedEarlyVersion).
+    },
 };
 
 // Whether any feed or category is marked as changed here and not published
@@ -538,6 +543,42 @@ static_assert(searchIndexVersion < libraryUpdateVersion && windows1252ReferenceV
 // published has as they are here, or all of them with no copy of that list
 // held (Store::forgetViewsAsListed()).
 constexpr int viewsEditedVersion = 22;
+
+// The migration after which the articles whose markup may have met one of the
+// sanitizer's limits (mayPassLimits()) are filtered and indexed again: both
+// counted the tags Qt had closed already, so past 64 unclosed paragraphs or
+// list items, or 8 descriptions in no list, every later one ran on in the
+// last ("w63w64w65").
+constexpr int closedEarlyVersion = 25;
+static_assert(windows1252ReferenceVersion < closedEarlyVersion && libraryUpdateVersion < closedEarlyVersion,
+              "a later migration's work is added to what library_update holds");
+
+// The articles each kind of work in library_update is owed for. Every one
+// wins over the few, so work left from an earlier migration stays whole.
+enum Owed { OwedNone = 0, OwedEvery = 1, OwedPastLimits = 2 };
+
+// Whether the sanitizer may have met its depth or its indent limit in an
+// article, which takes minTagsPastDepth start tags or more of the indenting
+// ones than maxIndentDepth; only one that did reads differently since
+// closedEarlyVersion. The tags of a Nostr article (one with an address) are
+// those its Markdown renders to, so each of those may have.
+bool mayPassLimits(const QString &content, const QString &address) {
+    if (!address.isEmpty())
+        return true;
+    int tags = 0, indenting = 0;
+    for (qsizetype at = content.indexOf(QLatin1Char('<')); at >= 0; at = content.indexOf(QLatin1Char('<'), at + 1)) {
+        const QStringView rest = QStringView(content).mid(at + 1);
+        for (const char *name : {"blockquote", "ul", "ol", "dd"}) {
+            if (rest.startsWith(QLatin1String(name), Qt::CaseInsensitive)) {
+                ++indenting;
+                break;
+            }
+        }
+        if (++tags >= Sanitizer::minTagsPastDepth || indenting > Sanitizer::maxIndentDepth)
+            return true;
+    }
+    return false;
+}
 
 // Whether every article is indexed again after the migration to `version`.
 // The index is filled with INSERT OR REPLACE, so filling it again over what
@@ -1159,6 +1200,7 @@ bool Store::migrate() {
     // only recorded here, with the schema version, and done by
     // updateLibrary().
     int refiltered = 0;
+    bool pastLimits = false;
     for (int version = current; version < migrations.size(); ++version) {
         for (const QString &statement : migrations.at(version)) {
             if (!query.exec(statement)) {
@@ -1197,17 +1239,21 @@ bool Store::migrate() {
             refiltered = version + 1;
         if (!indexed && reindexesSearch(version + 1))
             indexed = version + 1;
+        pastLimits |= version + 1 == closedEarlyVersion;
     }
     // Recorded in the transaction that writes user_version, so the library
     // is never at this version without the work it is owed. Work still left
     // from an earlier migration starts again from the first article, as this
     // readstr reads each one differently; the two kinds of work add up, as
     // one pass over the articles does both. An empty library is owed none.
-    if (refiltered || indexed) {
+    if (refiltered || indexed || pastLimits) {
+        const int few = pastLimits ? OwedPastLimits : OwedNone;
         const auto failed = [&](const QSqlError &error) {
             const QString message = error.text();
             rollback();
-            return fail(QStringLiteral("migration %1 failed: %2").arg(refiltered ? refiltered : indexed).arg(message));
+            return fail(QStringLiteral("migration %1 failed: %2")
+                            .arg(refiltered ? refiltered : indexed ? indexed : closedEarlyVersion)
+                            .arg(message));
         };
         if (!query.exec(QStringLiteral("SELECT MAX(id) FROM items")) || !query.next())
             return failed(query.lastError());
@@ -1216,11 +1262,14 @@ bool Store::migrate() {
         if (!newest.isNull()) {
             query.prepare(QStringLiteral(
                 "INSERT INTO library_update (id, refilter, reindex, after, last_item) VALUES (1, ?, ?, 0, ?)"
-                " ON CONFLICT(id) DO UPDATE SET refilter = MAX(refilter, excluded.refilter),"
-                " reindex = MAX(reindex, excluded.reindex), after = 0,"
-                " last_item = MAX(last_item, excluded.last_item)"));
-            query.addBindValue(refiltered ? 1 : 0);
-            query.addBindValue(indexed ? 1 : 0);
+                " ON CONFLICT(id) DO UPDATE SET"
+                " refilter = CASE WHEN 1 IN (refilter, excluded.refilter) THEN 1"
+                " ELSE MAX(refilter, excluded.refilter) END,"
+                " reindex = CASE WHEN 1 IN (reindex, excluded.reindex) THEN 1"
+                " ELSE MAX(reindex, excluded.reindex) END,"
+                " after = 0, last_item = MAX(last_item, excluded.last_item)"));
+            query.addBindValue(refiltered ? OwedEvery : few);
+            query.addBindValue(indexed ? OwedEvery : few);
             query.addBindValue(newest);
             if (!query.exec())
                 return failed(query.lastError());
@@ -4837,14 +4886,16 @@ bool Store::updateLibrary(const std::function<bool()> &stopped, int batches, Lib
     // those, and more ways for content to write each as an entity, than a
     // test in SQL keeps right, and this runs once. The searchBody() of each,
     // which runs it through the sanitizer, is what it costs per article,
-    // made once for both the index and the rules. Like applyFilterRules(),
+    // made once for both the index and the rules; where only the articles
+    // mayPassLimits() names are owed the work (OwedPastLimits), the others are
+    // read and passed over without it. Like applyFilterRules(),
     // this writes only the flags and never the read state.
     // filter_state.applied is left as it is: the rules are the same, and
     // the flags this writes are the ones a pass for them would.
     const auto stop = [&stopped] { return stopped && stopped(); };
     struct Place {
-        bool refilter = false;
-        bool reindex = false;
+        int refilter = OwedNone;
+        int reindex = OwedNone;
         qint64 after = 0;
         qint64 last = 0;
         bool operator==(const Place &other) const {
@@ -4859,7 +4910,7 @@ bool Store::updateLibrary(const std::function<bool()> &stopped, int batches, Lib
             return fail(query.lastError().text());
         *place = std::nullopt;
         if (query.next())
-            *place = Place{query.value(0).toBool(), query.value(1).toBool(), query.value(2).toLongLong(),
+            *place = Place{query.value(0).toInt(), query.value(1).toInt(), query.value(2).toLongLong(),
                            query.value(3).toLongLong()};
         return !query.lastError().isValid() || fail(query.lastError().text());
     };
@@ -4889,6 +4940,7 @@ bool Store::updateLibrary(const std::function<bool()> &stopped, int batches, Lib
         QVariantList text;
         int flags = 0;
         QString title, author, body;
+        bool refilter = false, reindex = false;
     };
     for (int batch = 0; batches <= 0 || batch < batches; ++batch) {
         if (stop())
@@ -4924,7 +4976,7 @@ bool Store::updateLibrary(const std::function<bool()> &stopped, int batches, Lib
         // stopped first, or by one now skipped, a word or phrase of invisible
         // characters only, say (KeywordFilter::matchingPattern()). Only flags
         // that change are written.
-        const bool refilter = place->refilter;
+        const bool refilter = place->refilter != OwedNone;
         // Read and worked out with no transaction open, so other
         // connections write meanwhile. A batch holds what it read until it
         // is written, so it ends early past libraryUpdateBytes of stored
@@ -4932,34 +4984,46 @@ bool Store::updateLibrary(const std::function<bool()> &stopped, int batches, Lib
         // articles near their size limit at once.
         QList<Row> rows;
         qsizetype bytes = 0;
+        int count = 0;
+        qint64 last = 0;
         read.addBindValue(place->after);
         read.addBindValue(place->last);
         read.addBindValue(refilterBatch);
         if (!read.exec())
             return fail(read.lastError().text());
         while (bytes < batchBytes && read.next()) {
+            ++count;
+            last = read.value(0).toLongLong();
+            const QString content = read.value(4).toString(), address = read.value(5).toString();
+            const bool pastLimits = mayPassLimits(content, address);
+            const auto owed = [pastLimits](int work) {
+                return work == OwedEvery || (work == OwedPastLimits && pastLimits);
+            };
             Row row;
-            row.id = read.value(0).toLongLong();
+            row.id = last;
+            row.refilter = owed(place->refilter);
+            row.reindex = owed(place->reindex);
+            if (!row.refilter && !row.reindex)
+                continue;
             for (int column = 7; column <= 12; ++column) {
                 const QVariant stored = storedText(read.value(column));
                 bytes += stored.toByteArray().size();
                 row.text << stored;
             }
             const QString title = read.value(1).toString(), author = read.value(2).toString(),
-                          summary = read.value(3).toString(), content = read.value(4).toString(),
-                          address = read.value(5).toString(), url = read.value(6).toString();
-            if (place->reindex) {
+                          summary = read.value(3).toString(), url = read.value(6).toString();
+            if (row.reindex) {
                 row.title = indexedWords(title);
                 row.author = indexedWords(author);
                 row.body = searchBody(summary, content, address, url);
             }
             // filterBody() is searchBody() but for a Nostr article.
             const auto body = [&] {
-                return place->reindex && address.isEmpty() ? row.body : filterBody(summary, content, address, url);
+                return row.reindex && address.isEmpty() ? row.body : filterBody(summary, content, address, url);
             };
-            if (refilter && !compiled.isEmpty())
+            if (row.refilter && !compiled.isEmpty())
                 row.flags = compiled.evaluateLazily(title, body, author).flags();
-            if (place->reindex)
+            if (row.reindex)
                 row.body = indexedWords(row.body);
             rows << std::move(row);
         }
@@ -4968,7 +5032,7 @@ bool Store::updateLibrary(const std::function<bool()> &stopped, int batches, Lib
         read.finish();
         // Only a read that ran out of articles is the last; one ended by
         // the bytes goes on after the last article it holds.
-        const bool done = bytes < batchBytes && rows.size() < refilterBatch;
+        const bool done = bytes < batchBytes && count < refilterBatch;
         if (stop())
             break;
 #ifdef READSTR_TESTS
@@ -5016,13 +5080,13 @@ bool Store::updateLibrary(const std::function<bool()> &stopped, int batches, Lib
                     continue;
                 const int stored = check.value(0).toInt();
                 check.finish();
-                if (refilter && row.flags != stored) {
+                if (row.refilter && row.flags != stored) {
                     update.addBindValue(row.flags);
                     update.addBindValue(row.id);
                     if (!update.exec())
                         return fail(update.lastError().text());
                 }
-                if (place->reindex) {
+                if (row.reindex) {
                     index.addBindValue(row.id);
                     index.addBindValue(row.title);
                     index.addBindValue(row.author);
@@ -5038,7 +5102,7 @@ bool Store::updateLibrary(const std::function<bool()> &stopped, int batches, Lib
                 return true;
             }
             advance.prepare(QStringLiteral("UPDATE library_update SET after = ? WHERE id = 1"));
-            advance.addBindValue(rows.last().id);
+            advance.addBindValue(last);
             return advance.exec() || fail(advance.lastError().text());
         }();
         if (!written || moved) {

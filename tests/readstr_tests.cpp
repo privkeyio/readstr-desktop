@@ -1268,12 +1268,12 @@ private slots:
         {
             Store store;
             QVERIFY2(store.open(path), qPrintable(store.lastError()));
-            QCOMPARE(store.schemaVersion(), 24);
+            QCOMPARE(store.schemaVersion(), 25);
             QVERIFY(store.addFeed("https://a.example.com/feed", "A"));
         }
         Store again;
         QVERIFY2(again.open(path), qPrintable(again.lastError()));
-        QCOMPARE(again.schemaVersion(), 24);
+        QCOMPARE(again.schemaVersion(), 25);
         QCOMPARE(again.feeds().size(), 1);
 
         QSqlDatabase raw = QSqlDatabase::addDatabase("QSQLITE", "raw");
@@ -1377,7 +1377,7 @@ private slots:
         }
         Store store;
         QVERIFY2(store.open(path), qPrintable(store.lastError()));
-        QCOMPARE(store.schemaVersion(), 24);
+        QCOMPARE(store.schemaVersion(), 25);
         QVERIFY2(store.updateLibrary(), qPrintable(store.lastError()));
         QCOMPARE(searchTitles(store, "engine"), QStringList{"Kept title"});
         QCOMPARE(searchTitles(store, "lovelace"), QStringList{"Kept title"});
@@ -1424,7 +1424,7 @@ private slots:
 
         Store store;
         QVERIFY2(store.open(path), qPrintable(store.lastError()));
-        QCOMPARE(store.schemaVersion(), 24);
+        QCOMPARE(store.schemaVersion(), 25);
         QVERIFY2(store.updateLibrary(), qPrintable(store.lastError()));
         QCOMPARE(searchTitles(store, "cooperate"), QStringList{title});
         QCOMPARE(searchTitles(store, "café"), QStringList{title});
@@ -1471,7 +1471,7 @@ private slots:
 
         Store store;
         QVERIFY2(store.open(path), qPrintable(store.lastError()));
-        QCOMPARE(store.schemaVersion(), 24);
+        QCOMPARE(store.schemaVersion(), 25);
         QVERIFY2(store.updateLibrary(), qPrintable(store.lastError()));
         const auto row = [&path](const char *guid, const QString &column) {
             QString value;
@@ -1556,7 +1556,7 @@ private slots:
 
         Store store;
         QVERIFY2(store.open(path), qPrintable(store.lastError()));
-        QCOMPARE(store.schemaVersion(), 24);
+        QCOMPARE(store.schemaVersion(), 25);
         QCOMPARE(rawCount(path, QString("SELECT COUNT(*) FROM items WHERE guid = '%1' AND title = 'Crème'"
                                         " AND is_read = 1").arg(creme.guid)),
                  1);
@@ -1600,7 +1600,7 @@ private slots:
 
         Store store;
         QVERIFY2(store.open(path), qPrintable(store.lastError()));
-        QCOMPARE(store.schemaVersion(), 24);
+        QCOMPARE(store.schemaVersion(), 25);
         QCOMPARE(rawCount(path, QString("SELECT COUNT(*) FROM items WHERE guid = '%1' AND title = 'Café notes'")
                                     .arg(decoded)),
                  1);
@@ -1687,7 +1687,7 @@ private slots:
 
         Store store;
         QVERIFY2(store.open(path), qPrintable(store.lastError()));
-        QCOMPARE(store.schemaVersion(), 24);
+        QCOMPARE(store.schemaVersion(), 25);
         QCOMPARE(rawCount(path, "SELECT COUNT(*) FROM items WHERE title = 'éé'"), 2);
         QCOMPARE(rawCount(path, QString("SELECT COUNT(*) FROM items WHERE guid = '%1'").arg(decoded)), 1);
         QCOMPARE(rawCount(path, QString("SELECT COUNT(*) FROM items WHERE guid IN ('%1', '%2')").arg(first, second)),
@@ -1713,7 +1713,7 @@ private slots:
 
         Store store;
         QVERIFY2(store.open(path), qPrintable(store.lastError()));
-        QCOMPARE(store.schemaVersion(), 24);
+        QCOMPARE(store.schemaVersion(), 25);
         QCOMPARE(rawCount(path, QString("SELECT COUNT(*) FROM feeds WHERE title = '%1' AND url = '%1'"
                                         " AND description = 'Café'")
                                     .arg(url)),
@@ -1754,7 +1754,7 @@ private slots:
 
         Store store;
         QVERIFY2(store.open(path), qPrintable(store.lastError()));
-        QCOMPARE(store.schemaVersion(), 24);
+        QCOMPARE(store.schemaVersion(), 25);
         QCOMPARE(store.articles({}).size(), 1);
         QCOMPARE(store.articles({}).first().title, QString("Tea notes"));
         const auto counts = store.counts();
@@ -1820,7 +1820,7 @@ private slots:
 
             Store store;
             QVERIFY2(store.open(path), qPrintable(store.lastError()));
-            QCOMPARE(store.schemaVersion(), 24);
+            QCOMPARE(store.schemaVersion(), 25);
             QVERIFY2(store.updateLibrary(), qPrintable(store.lastError()));
             const QString flags = "SELECT filter_flags FROM items WHERE guid = '%1'";
             QCOMPARE(rawCount(path, flags.arg("content")), 1);
@@ -1867,7 +1867,7 @@ private slots:
 
             Store store;
             QVERIFY2(store.open(path), qPrintable(store.lastError()));
-            QCOMPARE(store.schemaVersion(), 24);
+            QCOMPARE(store.schemaVersion(), 25);
             QVERIFY2(store.updateLibrary(), qPrintable(store.lastError()));
             QCOMPARE(rawCount(path, "SELECT filter_flags FROM items"), 0);
             QCOMPARE(store.articles({}).size(), 1);
@@ -1921,7 +1921,7 @@ private slots:
 
         Store store;
         QVERIFY2(store.open(path), qPrintable(store.lastError()));
-        QCOMPARE(store.schemaVersion(), 24);
+        QCOMPARE(store.schemaVersion(), 25);
         QVERIFY2(store.updateLibrary(), qPrintable(store.lastError()));
         const QStringList guids{"hex", "padded", "upper", "markdown", "title"};
         const auto flags = [&path, &guids] {
@@ -1993,7 +1993,7 @@ private slots:
 
         Store store;
         QVERIFY2(store.open(path), qPrintable(store.lastError()));
-        QCOMPARE(store.schemaVersion(), 24);
+        QCOMPARE(store.schemaVersion(), 25);
         QVERIFY2(store.updateLibrary(), qPrintable(store.lastError()));
         const QStringList guids{"content", "hex", "title", "summary", "author", "highlight", "plain"};
         const auto flags = [&path, &guids] {
@@ -2054,7 +2054,7 @@ private slots:
 
                 Store store;
                 QVERIFY2(store.open(path), qPrintable(store.lastError()));
-                QCOMPARE(store.schemaVersion(), 24);
+                QCOMPARE(store.schemaVersion(), 25);
                 QVERIFY2(store.updateLibrary(), qPrintable(store.lastError()));
                 QCOMPARE(rawCount(path, "SELECT filter_flags FROM items"), 0);
                 QCOMPARE(store.articles({}).size(), 1);
@@ -2088,7 +2088,7 @@ private slots:
         QCOMPARE(rawExec(path, "PRAGMA user_version = 16"), QString());
         Store store;
         QVERIFY2(store.open(path), qPrintable(store.lastError()));
-        QCOMPARE(store.schemaVersion(), 24);
+        QCOMPARE(store.schemaVersion(), 25);
         QCOMPARE(rawCount(path, "SELECT filter_flags FROM items"), 2);
         QVERIFY2(store.updateLibrary(), qPrintable(store.lastError()));
         QCOMPARE(rawCount(path, "SELECT filter_flags FROM items"), 0);
@@ -2119,7 +2119,7 @@ private slots:
 
         Store store;
         QVERIFY2(store.open(path), qPrintable(store.lastError()));
-        QCOMPARE(store.schemaVersion(), 24);
+        QCOMPARE(store.schemaVersion(), 25);
         QCOMPARE(rawCount(path, "SELECT refilter FROM library_update"), 1);
         // The window closes as the rule is removed, which stops the pass.
         bool saved = false;
@@ -2176,7 +2176,7 @@ private slots:
             QVERIFY(!store.updateLibrary());
             QVERIFY2(store.lastError().contains("refused"), qPrintable(store.lastError()));
         }
-        QCOMPARE(rawCount(path, "PRAGMA user_version"), 24);
+        QCOMPARE(rawCount(path, "PRAGMA user_version"), 25);
         QCOMPARE(rawCount(path, "SELECT count(*) FROM library_update WHERE refilter = 1 AND reindex = 1 AND after = 0"),
                  1);
         QCOMPARE(rawCount(path, "SELECT count(*) FROM items WHERE filter_flags != 0"), 0);
@@ -2186,7 +2186,7 @@ private slots:
         QCOMPARE(rawExec(path, "DROP TRIGGER refuse"), QString());
         Store store;
         QVERIFY2(store.open(path), qPrintable(store.lastError()));
-        QCOMPARE(store.schemaVersion(), 24);
+        QCOMPARE(store.schemaVersion(), 25);
         QVERIFY2(store.updateLibrary(), qPrintable(store.lastError()));
         QCOMPARE(rawCount(path, "SELECT count(*) FROM library_update"), 0);
         QCOMPARE(rawCount(path, "SELECT count(*) FROM items WHERE filter_flags = 1"), 2);
@@ -2251,7 +2251,7 @@ private slots:
 
         Store store;
         QVERIFY2(store.open(path), qPrintable(store.lastError()));
-        QCOMPARE(store.schemaVersion(), 24);
+        QCOMPARE(store.schemaVersion(), 25);
         QVERIFY2(store.updateLibrary(), qPrintable(store.lastError()));
         const QStringList guids{"fullwidth", "nbsp", "ligature", "decomposed", "author", "highlight", "plain"};
         const auto flags = [&path, &guids] {
@@ -2315,7 +2315,7 @@ private slots:
             QVERIFY(!store.updateLibrary());
             QVERIFY2(store.lastError().contains("refused"), qPrintable(store.lastError()));
         }
-        QCOMPARE(rawCount(path, "PRAGMA user_version"), 24);
+        QCOMPARE(rawCount(path, "PRAGMA user_version"), 25);
         QCOMPARE(rawCount(path, "SELECT count(*) FROM library_update WHERE after = 0"), 1);
         QCOMPARE(rawCount(path, "SELECT count(*) FROM items WHERE filter_flags != 0"), 0);
         QCOMPARE(indexed(path, "profit"), 0);
@@ -2323,7 +2323,7 @@ private slots:
         QCOMPARE(rawExec(path, "DROP TRIGGER refuse"), QString());
         Store store;
         QVERIFY2(store.open(path), qPrintable(store.lastError()));
-        QCOMPARE(store.schemaVersion(), 24);
+        QCOMPARE(store.schemaVersion(), 25);
         QVERIFY2(store.updateLibrary(), qPrintable(store.lastError()));
         QCOMPARE(rawCount(path, "SELECT count(*) FROM items WHERE filter_flags = 1"), 2);
         QCOMPARE(indexed(path, "profit"), 2);
@@ -2368,7 +2368,7 @@ private slots:
             QVERIFY(!store.updateLibrary());
             QVERIFY2(store.lastError().contains("CHECK"), qPrintable(store.lastError()));
         }
-        QCOMPARE(rawCount(path, "PRAGMA user_version"), 24);
+        QCOMPARE(rawCount(path, "PRAGMA user_version"), 25);
         QCOMPARE(rawCount(path, "SELECT count(*) FROM library_update WHERE after = 0"), 1);
         QCOMPARE(rawCount(path, "SELECT count(*) FROM items WHERE filter_flags != 0"), 0);
         QCOMPARE(rawCount(path, "SELECT count(*) FROM items_fts"), 2);
@@ -2385,7 +2385,7 @@ private slots:
             QCOMPARE(rawExec(path, statement), QString());
         Store store;
         QVERIFY2(store.open(path), qPrintable(store.lastError()));
-        QCOMPARE(store.schemaVersion(), 24);
+        QCOMPARE(store.schemaVersion(), 25);
         QVERIFY2(store.updateLibrary(), qPrintable(store.lastError()));
         QCOMPARE(rawCount(path, "SELECT count(*) FROM items WHERE filter_flags = 1"), 2);
         QCOMPARE(indexed(path, "profit"), 2);
@@ -2446,7 +2446,7 @@ private slots:
         {
             Store store;
             QVERIFY2(store.open(path), qPrintable(store.lastError()));
-            QCOMPARE(store.schemaVersion(), 24);
+            QCOMPARE(store.schemaVersion(), 25);
             QCOMPARE(rawCount(path, "SELECT count(*) FROM items WHERE filter_flags <> 0"), 0);
             QCOMPARE(indexed(path, "stale"), count);
             const std::optional<LibraryUpdate> left = store.libraryUpdate();
@@ -2617,7 +2617,7 @@ private slots:
 
         Store store;
         QVERIFY2(store.open(path), qPrintable(store.lastError()));
-        QCOMPARE(store.schemaVersion(), 24);
+        QCOMPARE(store.schemaVersion(), 25);
         QVERIFY2(store.updateLibrary(), qPrintable(store.lastError()));
         QCOMPARE(rawCount(path, "SELECT count(*) FROM library_update"), 0);
         QCOMPARE(rawCount(path, "SELECT filter_flags FROM items WHERE guid = 'surrogate'"), 1);
@@ -2722,7 +2722,7 @@ private slots:
 
         Store store;
         QVERIFY2(store.open(path), qPrintable(store.lastError()));
-        QCOMPARE(store.schemaVersion(), 24);
+        QCOMPARE(store.schemaVersion(), 25);
         QCOMPARE(rawCount(path, "SELECT count(*) FROM library_update"), 1);
         QCOMPARE(rawCount(path, "SELECT after FROM library_update"), 0);
         QCOMPARE(rawCount(path, "SELECT last_item FROM library_update"), newest);
@@ -2771,7 +2771,7 @@ private slots:
         QCOMPARE(rawExec(path, "DROP TRIGGER refuse"), QString());
         Store store;
         QVERIFY2(store.open(path), qPrintable(store.lastError()));
-        QCOMPARE(store.schemaVersion(), 24);
+        QCOMPARE(store.schemaVersion(), 25);
         QCOMPARE(rawCount(path, "SELECT count(*) FROM library_update WHERE refilter = 1 AND reindex = 1"), 1);
         QVERIFY2(store.updateLibrary(), qPrintable(store.lastError()));
         QCOMPARE(rawCount(path, "SELECT count(*) FROM items WHERE filter_flags = 1"), 1);
@@ -2977,7 +2977,7 @@ private slots:
 
         Store store;
         QVERIFY2(store.open(path), qPrintable(store.lastError()));
-        QCOMPARE(store.schemaVersion(), 24);
+        QCOMPARE(store.schemaVersion(), 25);
         QVERIFY2(store.updateLibrary(), qPrintable(store.lastError()));
         const QString column = "SELECT %1 FROM items WHERE guid = '%2'";
         const auto text = [&path](const QString &sql) {
@@ -3067,7 +3067,7 @@ private slots:
         QVERIFY(feed > 0);
         Store store;
         QVERIFY2(store.open(path), qPrintable(store.lastError()));
-        QCOMPARE(store.schemaVersion(), 24);
+        QCOMPARE(store.schemaVersion(), 25);
         for (const auto &[older, newer] : pairs) {
             const ParsedItem live = item(older, content);
             QCOMPARE(store.saveItems(feed, {item(newer, content), live}), 1);
@@ -3607,7 +3607,7 @@ private slots:
             QCOMPARE(rawExec(path, statement), QString());
         Store store;
         QVERIFY2(store.open(path), qPrintable(store.lastError()));
-        QCOMPARE(store.schemaVersion(), 24);
+        QCOMPARE(store.schemaVersion(), 25);
         QCOMPARE(rawCount(path, "SELECT last_item FROM windows1252_rekey"), 0);
         for (int fetch = 0; fetch < 2; ++fetch) {
             QCOMPARE(store.saveItems(feed, parsed->items), 0);
@@ -3673,6 +3673,156 @@ private slots:
         QCOMPARE(other->items.at(0).olderGuid, parsed->items.at(0).guid);
         QCOMPARE(store.saveItems(feed, other->items), 1);
         QCOMPARE(rawCount(path, row), 1);
+    }
+
+    // An article past one of the sanitizer's limits was filtered and indexed
+    // with its last paragraphs run together, so it is again after migration
+    // 25, and only such an article is: the others keep the flags and the
+    // words they have. Nothing is marked read or loses its star.
+    void closedEarlyMigrationUpdatesOnlyArticlesPastTheLimit()
+    {
+        QString paragraphs;
+        for (int i = 0; i < 100; ++i)
+            paragraphs += QString("<p>w%1").arg(i);
+        QTemporaryDir dir;
+        const QString path = dir.path() + "/readstr.db";
+        {
+            Store store;
+            QVERIFY2(store.open(path), qPrintable(store.lastError()));
+            const qint64 feed = store.addFeed("https://a.example/feed", "A");
+            QList<ParsedItem> items;
+            for (const auto &[guid, content] :
+                 {std::pair{"short", QString("<p>w80")}, std::pair{"long", paragraphs},
+                  std::pair{"starred", paragraphs + "<p>starred"}, std::pair{"marked", paragraphs + "<p>marked"}}) {
+                ParsedItem item;
+                item.guid = guid;
+                item.title = guid;
+                item.content = content;
+                items << item;
+            }
+            QCOMPARE(store.saveItems(feed, items), 4);
+            QVERIFY(store.setStarred(articleIdOf(store, "starred"), true));
+            QVERIFY(store.setFilterRules(
+                {filterRule("w80", KeywordFilter::Target::Content, KeywordFilter::Type::Word),
+                 filterRule("marked", KeywordFilter::Target::Content, KeywordFilter::Type::Word,
+                            KeywordFilter::Action::MarkRead)}));
+        }
+        const auto older = [&path] {
+            return rawExec(path, "UPDATE items SET filter_flags = 0").isEmpty()
+                   && rawExec(path, "INSERT OR REPLACE INTO items_fts (rowid, title, author, body)"
+                                    " SELECT id, title, '', 'older' FROM items")
+                          .isEmpty()
+                   && rawExec(path, "PRAGMA user_version = 24").isEmpty();
+        };
+        const QString hidden = "SELECT COUNT(*) FROM items WHERE filter_flags & 1";
+        const QString states = "SELECT SUM(is_read) * 10 + SUM(is_starred) FROM items";
+        QVERIFY(older());
+        {
+            Store store;
+            QVERIFY2(store.open(path), qPrintable(store.lastError()));
+            QCOMPARE(store.schemaVersion(), 25);
+            const std::optional<LibraryUpdate> left = store.libraryUpdate();
+            QVERIFY(left && left->refilter && left->reindex);
+            QCOMPARE(left->total, 4);
+            // A batch that only passes articles over still moves on.
+            Store::libraryUpdateBytesForTests = 1;
+            const auto restore = qScopeGuard([] { Store::libraryUpdateBytesForTests = 0; });
+            LibraryUpdate progress;
+            QVERIFY2(store.updateLibrary({}, 1, &progress), qPrintable(store.lastError()));
+            QCOMPARE(progress.done, 2);
+            QVERIFY2(store.updateLibrary(), qPrintable(store.lastError()));
+        }
+        QCOMPARE(rawCount(path, "SELECT COUNT(*) FROM library_update"), 0);
+        QCOMPARE(rawCount(path, hidden), 3);
+        QCOMPARE(rawCount(path, "SELECT filter_flags FROM items WHERE guid = 'short'"), 0);
+        QCOMPARE(indexed(path, "w80"), 3);
+        QCOMPARE(indexed(path, "w99"), 3);
+        QCOMPARE(indexed(path, "older"), 1);
+        QCOMPARE(rawCount(path, states), 1);
+        QCOMPARE(rawExec(path, "INSERT INTO items_fts(items_fts, rank) VALUES('integrity-check', 0)"), QString());
+
+        // Work an earlier migration left for every article stays so.
+        QVERIFY(older());
+        QCOMPARE(rawExec(path, "INSERT INTO library_update (id, refilter, reindex, after, last_item)"
+                               " VALUES (1, 0, 1, 3, 4)"),
+                 QString());
+        {
+            Store store;
+            QVERIFY2(store.open(path), qPrintable(store.lastError()));
+            QCOMPARE(rawCount(path, "SELECT refilter * 100 + reindex * 10 + after FROM library_update"), 210);
+            QVERIFY2(store.updateLibrary(), qPrintable(store.lastError()));
+        }
+        QCOMPARE(rawCount(path, hidden), 3);
+        QCOMPARE(indexed(path, "w80"), 4);
+        QCOMPARE(indexed(path, "older"), 0);
+        QCOMPARE(rawCount(path, states), 1);
+
+        // From before migration 19 every article is owed both.
+        QVERIFY(older());
+        QCOMPARE(rawExec(path, "PRAGMA user_version = 18"), QString());
+        Store store;
+        QVERIFY2(store.open(path), qPrintable(store.lastError()));
+        QCOMPARE(rawCount(path, "SELECT refilter * 10 + reindex FROM library_update"), 11);
+        QVERIFY2(store.updateLibrary(), qPrintable(store.lastError()));
+        QCOMPARE(rawCount(path, hidden), 4);
+        QCOMPARE(rawCount(path, states), 1);
+    }
+
+    // The articles migration 25 updates are those with the fewest tags that
+    // can meet a limit of the sanitizer's, and up: one tag less and the
+    // article is passed over. A Nostr article's Markdown does not show how
+    // many tags it renders to, so each is updated.
+    void closedEarlyMigrationSelectsFromTheLimitsUp()
+    {
+        const auto numbered = [](const QString &tag, int count) {
+            QString html;
+            for (int i = 0; i < count; ++i)
+                html += QString("<%1>w%2").arg(tag).arg(i);
+            return html;
+        };
+        const int indents = Sanitizer::maxIndentDepth, tags = Sanitizer::minTagsPastDepth;
+        struct Case {
+            QString guid, content, address;
+            bool updated;
+        };
+        const QList<Case> cases{
+            {"indents below", numbered("dd", indents), {}, false},
+            {"indents at", numbered("dd", indents + 1), {}, true},
+            {"mixed indents below", numbered("DD", indents - 3) + "<Ul><oL><BLOCKQUOTE>a</BLOCKQUOTE>", {}, false},
+            {"mixed indents at", numbered("DD", indents - 2) + "<Ul><oL><BLOCKQUOTE>a</BLOCKQUOTE>", {}, true},
+            {"tags below", numbered("figcaption", tags - 1), {}, false},
+            {"tags at", numbered("figcaption", tags), {}, true},
+            {"nostr", "plain words", "30023:abc:d", true},
+        };
+        QTemporaryDir dir;
+        const QString path = dir.path() + "/readstr.db";
+        {
+            Store store;
+            QVERIFY2(store.open(path), qPrintable(store.lastError()));
+            QList<ParsedItem> items;
+            for (const Case &each : cases) {
+                ParsedItem item;
+                item.guid = item.title = each.guid;
+                item.content = each.content;
+                item.address = each.address;
+                items << item;
+            }
+            QCOMPARE(store.saveItems(store.addFeed("https://a.example/feed", "A"), items), cases.size());
+        }
+        QCOMPARE(rawExec(path, "INSERT OR REPLACE INTO items_fts (rowid, title, author, body)"
+                               " SELECT id, title, '', 'older' FROM items"),
+                 QString());
+        QCOMPARE(rawExec(path, "PRAGMA user_version = 24"), QString());
+        Store store;
+        QVERIFY2(store.open(path), qPrintable(store.lastError()));
+        QVERIFY2(store.updateLibrary(), qPrintable(store.lastError()));
+        QStringList expected, passed = searchTitles(store, "older");
+        for (const Case &each : cases)
+            if (!each.updated)
+                expected << each.guid;
+        expected.sort();
+        passed.sort();
+        QCOMPARE(passed, expected);
     }
 
     // The row under an item's older key is left alone when another item of
@@ -3856,7 +4006,7 @@ private slots:
 
         Store store;
         QVERIFY2(store.open(path), qPrintable(store.lastError()));
-        QCOMPARE(store.schemaVersion(), 24);
+        QCOMPARE(store.schemaVersion(), 25);
         QCOMPARE(rawCount(path, QString("SELECT COUNT(*) FROM sync_read WHERE guid = '%1'").arg(newOne)), 1);
         QCOMPARE(rawCount(path, QString("SELECT is_read FROM items WHERE guid = '%1'").arg(newOne)), 0);
         QCOMPARE(rawCount(path, QString("SELECT is_read FROM items WHERE guid = '%1'").arg(newTwo)), 1);
@@ -3890,7 +4040,7 @@ private slots:
 
         Store store;
         QVERIFY2(store.open(path), qPrintable(store.lastError()));
-        QCOMPARE(store.schemaVersion(), 24);
+        QCOMPARE(store.schemaVersion(), 25);
         QCOMPARE(rawCount(path, QString("SELECT COUNT(*) FROM items WHERE guid = '%1'").arg(newKey)), 2);
         QCOMPARE(rawCount(path, QString("SELECT COUNT(*) FROM sync_read WHERE guid = '%1'").arg(newKey)), 1);
         QCOMPARE(rawCount(path, "SELECT COUNT(*) FROM items WHERE is_read = 1"), 0);
@@ -5867,7 +6017,7 @@ private slots:
             for (int i = 0; i < 8; ++i)
                 threads << QThread::create([&failures, path] {
                     Store store;
-                    if (!store.open(path) || store.schemaVersion() != 24) {
+                    if (!store.open(path) || store.schemaVersion() != 25) {
                         qWarning("%s", qPrintable(store.lastError()));
                         ++failures;
                     }
@@ -5922,7 +6072,7 @@ private slots:
 
         Store writer;
         QVERIFY2(writer.open(path), qPrintable(writer.lastError()));
-        QCOMPARE(writer.schemaVersion(), 24);
+        QCOMPARE(writer.schemaVersion(), 25);
         QCOMPARE(writer.articles({0, false, false, 0}).size(), workers * perRound);
 
         // A reader in the middle of a transaction neither blocks a writer
@@ -13385,7 +13535,7 @@ private slots:
             QCOMPARE(rawExec(path, statement), QString());
         Store store;
         QVERIFY2(store.open(path), qPrintable(store.lastError()));
-        QCOMPARE(store.schemaVersion(), 24);
+        QCOMPARE(store.schemaVersion(), 25);
         QVERIFY(store.filterRules() && store.filterRules()->isEmpty());
         // No rules hide anything, so there is no pass to make.
         bool ran = true;
@@ -13406,7 +13556,7 @@ private slots:
             QCOMPARE(rawExec(path, statement), QString());
         Store again;
         QVERIFY2(again.open(path), qPrintable(again.lastError()));
-        QCOMPARE(again.schemaVersion(), 24);
+        QCOMPARE(again.schemaVersion(), 25);
         QCOMPARE(rawCount(path, "SELECT saves FROM filter_state WHERE applied IS NOT NULL"), 0);
         QVERIFY(again.applyFilterRules({}, &ran));
         QVERIFY(!ran);
@@ -15127,13 +15277,13 @@ private slots:
             << QString("<blockquote>").repeated(Sanitizer::maxIndentDepth) + "a(b)after"
                    + QString("</blockquote>").repeated(Sanitizer::maxIndentDepth);
         QTest::newRow("rp left open in a skipped figcaption")
-            << "<p>" + QString("<b>").repeated(Sanitizer::maxDepth - 1) + "<figcaption>c<ruby>a<rp>(</figcaption>d</p>"
-            << "<p>" + QString("<b>").repeated(Sanitizer::maxDepth - 1) + "cad"
-                   + QString("</b>").repeated(Sanitizer::maxDepth - 1) + "</p>";
+            << "<h1>" + QString("<b>").repeated(Sanitizer::maxDepth - 1) + "<figcaption>c<ruby>a<rp>(</figcaption>d</h1>"
+            << "<h1>" + QString("<b>").repeated(Sanitizer::maxDepth - 1) + "cad"
+                   + QString("</b>").repeated(Sanitizer::maxDepth - 1) + "</h1>";
         QTest::newRow("rt left open in a skipped figcaption")
-            << "<p>" + QString("<b>").repeated(Sanitizer::maxDepth - 1) + "<figcaption>c<ruby>a<rt>b</figcaption>d</p>"
-            << "<p>" + QString("<b>").repeated(Sanitizer::maxDepth - 1) + "ca(b)d"
-                   + QString("</b>").repeated(Sanitizer::maxDepth - 1) + "</p>";
+            << "<h1>" + QString("<b>").repeated(Sanitizer::maxDepth - 1) + "<figcaption>c<ruby>a<rt>b</figcaption>d</h1>"
+            << "<h1>" + QString("<b>").repeated(Sanitizer::maxDepth - 1) + "ca(b)d"
+                   + QString("</b>").repeated(Sanitizer::maxDepth - 1) + "</h1>";
         // A caption's or summary's end closes what its start opened, and
         // only that.
         QTest::newRow("stray figcaption end") << "<p>a</figcaption>b</p>" << "<p>ab</p>";
@@ -15141,9 +15291,14 @@ private slots:
         QTest::newRow("figcaption holding a paragraph") << "<figcaption><p>x</figcaption>y"
                                                         << "<p><em></em></p><p>x</p>y";
         QTest::newRow("figcaption past the depth")
-            << "<p>" + QString("<b>").repeated(Sanitizer::maxDepth - 1) + "<figcaption>c</figcaption>d</p>"
-            << "<p>" + QString("<b>").repeated(Sanitizer::maxDepth - 1) + "cd"
-                   + QString("</b>").repeated(Sanitizer::maxDepth - 1) + "</p>";
+            << "<h1>" + QString("<b>").repeated(Sanitizer::maxDepth - 1) + "<figcaption>c</figcaption>d</h1>"
+            << "<h1>" + QString("<b>").repeated(Sanitizer::maxDepth - 1) + "cd"
+                   + QString("</b>").repeated(Sanitizer::maxDepth - 1) + "</h1>";
+        // One whose paragraph ends the full one it is in has room.
+        QTest::newRow("figcaption after a full paragraph")
+            << "<p>" + QString("<b>").repeated(Sanitizer::maxDepth - 1) + "a<figcaption>c</figcaption>d</p>"
+            << "<p>" + QString("<b>").repeated(Sanitizer::maxDepth - 1) + "a"
+                   + QString("</b>").repeated(Sanitizer::maxDepth - 1) + "</p><p><em>c</em></p>d<br>";
         // A lazy loader's iframe has its address in data-src.
         QTest::newRow("lazy iframe") << "<iframe src=\"about:blank\" data-src=\"https://v.example/e/1\" title=t>"
                                         "</iframe><iframe data-src=https://v.example/e/2></iframe>"
@@ -15624,6 +15779,142 @@ private slots:
         }
     }
 
+    // A tag Qt closed before its end tag takes no place in the depth limit,
+    // so markup that never ends its paragraphs or list items keeps every one
+    // apart, in the reader and in what the filter rules and the search read.
+    void sanitizerCountsNoTagsClosedEarly_data()
+    {
+        QTest::addColumn<QString>("before");
+        QTest::addColumn<QString>("item");
+        QTest::addColumn<QString>("shownBefore");
+        QTest::addColumn<QString>("shownItem");
+        QTest::newRow("paragraphs") << "" << "<p>w%1" << "" << "<p>w%1</p>";
+        QTest::newRow("list items") << "<ul>" << "<li>w%1" << "<ul>" << "<li>w%1</li>";
+        QTest::newRow("items in no list") << "" << "<li>w%1" << "" << "<li>w%1</li>";
+        QTest::newRow("terms in no list") << "" << "<dt>w%1" << "" << "<dt>w%1</dt>";
+        QTest::newRow("bold paragraphs") << "" << "<p><b>w%1" << "" << "<p><b>w%1</b></p>";
+        QTest::newRow("paragraphs in a quote")
+            << "<blockquote>" << "<p><i><b>w%1" << "<blockquote>" << "<p><i><b>w%1</b></i></p>";
+        QTest::newRow("captions") << "" << "<figcaption>w%1" << "" << "<p><em>w%1</em></p>";
+        // Each indents, but Qt has closed the ones before it.
+        QTest::newRow("descriptions in no list") << "" << "<dd>w%1" << "" << "<dd>w%1</dd>";
+        QTest::newRow("lists in descriptions in no list")
+            << "" << "<dd><ul><li>w%1" << "" << "<dd><ul><li>w%1</li></ul></dd>";
+        // The deepest a paragraph is shown at.
+        const QString deep = QString("<h1>").repeated(Sanitizer::maxDepth - 1);
+        QTest::newRow("at the limit") << deep << "<p>w%1" << deep << "<p>w%1</p>";
+    }
+
+    void sanitizerCountsNoTagsClosedEarly()
+    {
+        QFETCH(QString, before);
+        QFETCH(QString, item);
+        QFETCH(QString, shownBefore);
+        QFETCH(QString, shownItem);
+        QString html = before, expected = shownBefore;
+        QStringList words;
+        for (int i = 0; i < 5 * Sanitizer::maxDepth; ++i) {
+            html += item.arg(i);
+            expected += shownItem.arg(i);
+            words << QString("w%1").arg(i);
+        }
+        const QString out = Sanitizer::toRichText(html, QUrl("https://blog.example.com/"));
+        QVERIFY2(out.startsWith(expected), qPrintable(out));
+        QCOMPARE(FeedParser::plainText(out, FeedParser::InlineTags::Join).simplified(), words.join(' '));
+        QTextDocument document;
+        document.setHtml(out);
+        QCOMPARE(document.toPlainText().simplified(), words.join(' '));
+    }
+
+    // The end tags of paragraphs past the limit still part the words around
+    // them, and end nothing around the list the paragraphs are in.
+    void sanitizerEndsTagsClosedEarlyPastTheLimit()
+    {
+        const int count = 3 * Sanitizer::maxDepth;
+        QString html = "<h1><p>a<ul><li>", expected = "<h1><p>a<ul><li>";
+        for (int i = 0; i < count; ++i) {
+            html += QString("<p>w%1").arg(i);
+            expected += QString("<p>w%1</p>").arg(i);
+        }
+        for (int i = 0; i < count; ++i) {
+            html += QString("</p>e%1").arg(i);
+            expected += (i ? "<br>e%1" : "e%1");
+            expected = expected.arg(i);
+        }
+        QCOMPARE(Sanitizer::toRichText(html + "</li></ul>z</p></h1>", QUrl()), expected + "</li></ul>z</p></h1>");
+        // Qt does nest an item in a paragraph in an item, so these fill the
+        // limit, but each paragraph still ends the one before it.
+        for (const QString &list : {QString(), QString("<ul>")}) {
+            QString items = list;
+            QStringList words;
+            for (int i = 0; i < count; ++i) {
+                items += QString("<li><p>w%1").arg(i);
+                words << QString("w%1").arg(i);
+            }
+            QCOMPARE(FeedParser::plainText(Sanitizer::toRichText(items, QUrl())).simplified(), words.join(' '));
+        }
+        // One whose container ended has no end tag left to match.
+        QCOMPARE(Sanitizer::toRichText("<p><blockquote>" + QString("<p>").repeated(count)
+                                           + "</blockquote>b</p>c<p>d</p>e</p>f",
+                                       QUrl()),
+                 "<p><blockquote>" + QString("<p></p>").repeated(count) + "</blockquote>b</p>c<p>d</p>ef");
+        // Nor has one inside a paragraph that has ended, or a description
+        // the next one ended.
+        const int depth = Sanitizer::maxDepth;
+        const QString list = "<ul><li>one</b>two</li></ul>", shown = "<ul><li>onetwo</li></ul>";
+        const QString ended = Sanitizer::toRichText(
+            "<p><b>" + QString("<p>").repeated(depth) + QString("</p>").repeated(depth + 1) + list, QUrl());
+        QVERIFY2(ended.endsWith(shown), qPrintable(ended));
+        const QString next = Sanitizer::toRichText(
+            "<dl><dd><b><li><dt>" + QString("<p>").repeated(depth) + "<dd>" + list, QUrl());
+        QVERIFY2(next.contains(shown), qPrintable(next));
+    }
+
+    // What Qt does nest still stops at the limit, however many tags closed
+    // early stand between, and the output stays balanced with no table in
+    // another.
+    void sanitizerLimitsDepthPastTagsClosedEarly_data()
+    {
+        QTest::addColumn<QString>("html");
+        const QString inlines = "<p><b><i><em><strong><code><s><sup><sub>x<p>";
+        QTest::newRow("headings") << ("<h1>" + inlines).repeated(2000);
+        QTest::newRow("lists") << ("<ul><li>" + inlines).repeated(2000);
+        QTest::newRow("spent first") << QString("<p>x").repeated(1000) + QString("<h1>").repeated(1000);
+        QTest::newRow("items") << QString("<li><p>x").repeated(1000);
+        QTest::newRow("indents") << ("<dd><ul><blockquote><ol>" + inlines).repeated(1000);
+        QTest::newRow("indents in a list") << ("<dl><dd><ul><li><blockquote><p>" + inlines).repeated(1000);
+        QTest::newRow("tables") << ("<table><p><p><tr><td>" + inlines).repeated(1000);
+        QTest::newRow("captions") << ("<h2><figcaption>x<summary>" + inlines).repeated(1000);
+        QTest::newRow("ends") << (inlines + "<h1></b></p></h1><h1></em>").repeated(1000);
+        QTest::newRow("links") << (inlines + "<a href=\"https://a.example/\">y<h1>").repeated(1000);
+    }
+
+    void sanitizerLimitsDepthPastTagsClosedEarly()
+    {
+        QFETCH(QString, html);
+        const QString out = Sanitizer::toRichText(html, QUrl("https://blog.example.com/"));
+        static const QRegularExpression tag("<(/?)([a-z0-9]+)[^>]*>");
+        QStringList open;
+        qsizetype deepest = 0;
+        for (const auto &match : tag.globalMatch(out)) {
+            const QString name = match.captured(2);
+            if (name == "br")
+                continue;
+            if (match.captured(1).isEmpty()) {
+                QVERIFY(name != "table" || !open.contains(name));
+                open << name;
+                deepest = qMax(deepest, open.size());
+                QVERIFY(std::count_if(open.cbegin(), open.cend(), [](const QString &tag) {
+                            return QStringList{"blockquote", "ul", "ol", "dd"}.contains(tag);
+                        }) <= Sanitizer::maxIndentDepth);
+            } else {
+                QVERIFY(!open.isEmpty() && open.takeLast() == name);
+            }
+        }
+        QVERIFY(open.isEmpty());
+        QVERIFY2(deepest <= Sanitizer::maxDepth, qPrintable(QString::number(deepest)));
+    }
+
     // Qt does not nest every tag where it is written: a paragraph whose
     // nearest block is a paragraph, past inline tags and a table or row
     // outside its cells, becomes the next one, as does a list item right
@@ -16031,6 +16322,14 @@ private slots:
                                              + QString("<b></b>").repeated((n - 256) / 7);
         QTest::newRow("closed early again") << "<p>" + QString("<b>").repeated(Sanitizer::maxDepth - 2)
                                                    + QString("<p>x</p>").repeated((n - 256) / 8);
+        QTest::newRow("unclosed paragraphs") << QString("<p>").repeated(n / 3);
+        QTest::newRow("unclosed bold paragraphs") << QString("<p><b><i>").repeated(n / 9);
+        QTest::newRow("unclosed captions") << QString("<figcaption>").repeated(n / 12);
+        // As many places as can be, each with tags of every inline name
+        // forgotten in it, which each end tag then looks through.
+        QTest::newRow("forgotten tags") << QString("<h1><p><b><i><em><strong><code><s><sup><sub><p>")
+                                                   .repeated(Sanitizer::maxDepth)
+                                               + QString("</h6>").repeated((n - 4096) / 5);
         // Text Qt would drop in a table, and blanks before it.
         QTest::newRow("loose table text") << QString("<table>x").repeated(n / 8);
         QTest::newRow("loose row text") << "<table>" + QString("<tr>x").repeated(n / 5);
@@ -16049,6 +16348,35 @@ private slots:
         QVERIFY(out.size() <= Sanitizer::maxOutputLength + 8192);
         if (html.size() > Sanitizer::maxInputLength || html.startsWith("<<"))
             QVERIFY(out.endsWith(QString("<p>") + QChar(0x2026) + "</p>"));
+    }
+
+    // Tags forgotten at one place are counted wherever they were forgotten
+    // from. Each kept its own entry when what stood before it was forgotten
+    // too, which took about 40 times as long.
+    void sanitizerStaysFastForgettingTags_data()
+    {
+        QTest::addColumn<QString>("html");
+        const int n = Sanitizer::maxInputLength;
+        for (const char *unit : {"</tr><b><dd>", "<dd><p>", "</li><summary><dd><ol>", "<ul><p>", "<dt>a<dd>b",
+                                 "<ul><li><p>x"})
+            QTest::newRow(unit) << QString(unit).repeated(n / qstrlen(unit));
+        QTest::newRow("then ended") << QString("<h1>").repeated(Sanitizer::maxDepth - 2)
+                                           + QString("<li><p><b><p></p>").repeated(n / 2 / 17)
+                                           + QString("</s>").repeated(n / 2 / 4 - Sanitizer::maxDepth);
+    }
+
+    void sanitizerStaysFastForgettingTags()
+    {
+        QFETCH(QString, html);
+        // The best of three, so a busy machine fails none.
+        qint64 best = std::numeric_limits<qint64>::max();
+        for (int run = 0; run < 3 && best >= 1000; ++run) {
+            QElapsedTimer timer;
+            timer.start();
+            Sanitizer::toRichText(html, QUrl());
+            best = qMin(best, timer.elapsed());
+        }
+        QVERIFY2(best < 1000, qPrintable(QString::number(best)));
     }
 
     // Models
@@ -18374,7 +18702,7 @@ private slots:
         for (const QString &path : {marked, unowned, owned}) {
             Store store;
             QVERIFY2(store.open(path), qPrintable(store.lastError()));
-            QCOMPARE(store.schemaVersion(), 24);
+            QCOMPARE(store.schemaVersion(), 25);
             if (path != marked)
                 QVERIFY(store.setSyncAccount(syncNpub(), syncPubkey(), {}));
             QCOMPARE(store.syncAccount().publishPending & viewsEditedBit, path == owned ? 0 : viewsEditedBit);
@@ -18393,7 +18721,7 @@ private slots:
         for (const QString &path : {marked, owned}) {
             Store store;
             QVERIFY2(store.open(path), qPrintable(store.lastError()));
-            QCOMPARE(store.schemaVersion(), 24);
+            QCOMPARE(store.schemaVersion(), 25);
             QCOMPARE(store.syncAccount().publishPending & viewsEditedBit, path == owned ? 0 : viewsEditedBit);
             QCOMPARE(rawCount(path, "SELECT count(*) FROM saved_views_unpublished"), path == owned ? 0 : 1);
             QCOMPARE(rawCount(path, "SELECT count(*) FROM saved_views_edited"), path == owned ? 0 : 2);
@@ -18403,7 +18731,7 @@ private slots:
         {
             Store store;
             QVERIFY2(store.open(marked), qPrintable(store.lastError()));
-            QCOMPARE(store.schemaVersion(), 24);
+            QCOMPARE(store.schemaVersion(), 25);
             QCOMPARE(store.syncAccount().publishPending & viewsEditedBit, viewsEditedBit);
             QCOMPARE(rawCount(marked, "SELECT count(*) FROM saved_views_unpublished"), 1);
         }
@@ -18451,7 +18779,7 @@ private slots:
                 QCOMPARE(rawExec(path, statement), QString());
             Store store;
             QVERIFY2(store.open(path), qPrintable(store.lastError()));
-            QCOMPARE(store.schemaVersion(), 24);
+            QCOMPARE(store.schemaVersion(), 25);
             QVERIFY(store.syncAccount().publishPending & viewsEditedBit);
             QCOMPARE(rawCount(path, "SELECT count(*) FROM saved_views_unpublished"), 1);
             QCOMPARE(store.savedViewsEditedHere(),
@@ -19946,7 +20274,7 @@ private slots:
             QCOMPARE(rawExec(path, statement), QString());
         Store store;
         QVERIFY2(store.open(path), qPrintable(store.lastError()));
-        QCOMPARE(store.schemaVersion(), 24);
+        QCOMPARE(store.schemaVersion(), 25);
         QList<Feed> feeds = store.feeds();
         QCOMPARE(feeds.size(), 1);
         const qint64 id = feeds.first().id;
@@ -27093,7 +27421,7 @@ private slots:
         }
         Store store;
         QVERIFY2(store.open(path), qPrintable(store.lastError()));
-        QCOMPARE(store.schemaVersion(), 24);
+        QCOMPARE(store.schemaVersion(), 25);
         QCOMPARE(store.articles({}).first().title, QString("Old"));
         QVERIFY(store.articles({}).first().starred);
         const SyncAccount none = store.syncAccount();
@@ -29700,7 +30028,7 @@ private slots:
         }
         Store store;
         QVERIFY2(store.open(path), qPrintable(store.lastError()));
-        QCOMPARE(store.schemaVersion(), 24);
+        QCOMPARE(store.schemaVersion(), 25);
         QList<Article> articles = store.articles({});
         QCOMPARE(articles.size(), 1);
         QCOMPARE(articles.first().title, QString("Old"));
@@ -29763,7 +30091,7 @@ private slots:
         }
         Store store;
         QVERIFY2(store.open(path), qPrintable(store.lastError()));
-        QCOMPARE(store.schemaVersion(), 24);
+        QCOMPARE(store.schemaVersion(), 25);
         const QList<Feed> feeds = store.feeds();
         QCOMPARE(feeds.size(), 2);
         for (const Feed &feed : feeds) {
@@ -30073,7 +30401,7 @@ private slots:
         {
             Store store;
             QVERIFY2(store.open(path), qPrintable(store.lastError()));
-            QCOMPARE(store.schemaVersion(), 24);
+            QCOMPARE(store.schemaVersion(), 25);
             const QList<Feed> feeds = store.feeds();
             QCOMPARE(feeds.size(), 1);
             QCOMPARE(feeds.first().title, QString("Ada"));
@@ -39962,7 +40290,7 @@ fi
         {
             Store store;
             QVERIFY2(store.open(path), qPrintable(store.lastError()));
-            QCOMPARE(store.schemaVersion(), 24);
+            QCOMPARE(store.schemaVersion(), 25);
             QVERIFY(store.setSyncAccount(syncNpub(), syncPubkey(), {}));
             QCOMPARE(store.feed(a)->tags, QStringList{"pulled"});
             QCOMPARE(store.syncAccount().publishPending & subscriptionsEditedBit, 0);
@@ -40021,7 +40349,7 @@ fi
             QCOMPARE(rawExec(path, statement), QString());
         Store store;
         QVERIFY2(store.open(path), qPrintable(store.lastError()));
-        QCOMPARE(store.schemaVersion(), 24);
+        QCOMPARE(store.schemaVersion(), 25);
         const auto generation = [](const QString &db) {
             return rawCount(db, "SELECT generation FROM subscriptions_owner WHERE id = 1");
         };
