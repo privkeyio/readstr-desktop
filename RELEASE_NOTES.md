@@ -1,94 +1,98 @@
-# v0.2.0
+# v0.3.0
 
-The second release of Readstr for Omarchy, a native desktop feed reader built
-with C++ and Qt Quick. It finds your sync relays from your NIP-65 relay list,
-reaches .onion and .i2p feeds through a SOCKS5 proxy such as Tor, keeps relay
-hints that other people wrote off your machine and your local network, and
-fixes a set of problems with text, search, tags, and the keyboard.
-`readstr version` reports 0.2.0.
+The third release of Readstr for Omarchy, a native desktop feed reader built
+with C++ and Qt Quick. It confines mpv much more tightly while a Nostr video
+plays, lets each feed choose whether to load remote images, syncs with Nostr
+at once with `Ctrl+Shift+S`, and fixes feeds with garbled quotes and dashes
+and text long enough to freeze the window. `readstr version` reports 0.3.0.
 
-The first time 0.2.0 opens a library from 0.1.0, it updates the stored
-articles in batches after the window opens, so it does not hold the window
-up. The status bar shows the progress, and until it is done a search may miss
-some articles. A command line run finishes the update before it answers.
+The first time 0.3.0 opens a library, it moves it to a new schema version
+(24). From 0.2.0 this is one small step, with no articles to work through.
+From 0.1.0, the stored articles are also updated in batches after the window
+opens: the status bar shows the progress, and until it is done a search may
+miss some articles. A command line run finishes that update before it
+answers.
 
-## Changes since v0.1.0
+There is no way back: 0.2.0 and earlier refuse to open a library that 0.3.0
+has opened, saying it "was written by a newer readstr". If you may want to go
+back, close Readstr and copy `~/.local/share/readstr` before you upgrade.
 
-Sync and relays:
+## Changes since v0.2.0
 
-- Sync also asks the write relays in your NIP-65 relay list (kind 10002), as
-  many as 8, besides the relays you sync with (the defaults, or
-  `READSTR_RELAYS` when set). Your other Nostr clients publish this list;
-  the web app does not. When a pull finds a newer relay list that names
-  relays it did not ask, it asks them in the same pull, as many as the
-  pull's relay limit leaves room for; the rest wait for the next pull. A
-  publish goes to those relays only if they answered the pull.
-- Saved views edited before you signed in, or while sync was stopped, are
-  now published once you sign in with the npub they belong to. Until then, a
-  web edit of the same view does not replace the one edited here.
+Video playback (all of this is about the mpv that Readstr starts, not the one
+you run yourself):
 
-Privacy and network:
+- mpv gets a network namespace of its own, where the only thing to reach is
+  Readstr's video proxy. Before, it could still reach a service on the
+  proxy's port elsewhere on the local network, and send UDP anywhere.
+- mpv gets mounts of its own, which hide the Unix sockets it does not need:
+  the D-Bus buses, the keyring's, the SSH and GnuPG agents', Docker's, and
+  others in `/run`, your runtime directory, and `/tmp`. It keeps the sockets
+  it needs to show the video and play sound.
+- Landlock now limits mpv's files too. In your home directory it can read
+  only its own configuration and what its libraries look for, such as fonts,
+  icons, and sound settings. It can write only to its own cache and state
+  directories, a private `/tmp` and `/dev/shm`, and the devices video needs.
+- A seccomp filter refuses kinds of sockets that video does not need,
+  io_uring, new user namespaces, and typing into your terminal.
+- Where the compositor offers Wayland security contexts, as Hyprland does,
+  mpv connects through one, so the compositor knows it is sandboxed and can
+  withhold privileged protocols, such as screen capture and virtual
+  keyboards. Which ones it withholds is the compositor's choice.
+- Not every system allows all of this. See Known issues for what mpv can
+  still reach, and what happens when a part is missing.
+- mpv keeps its cache and its saved playback positions in Readstr's own
+  directories (`~/.cache/readstr/mpv` and `~/.local/share/readstr/mpv`), so
+  they are no longer shared with the mpv you run yourself. Positions that
+  0.2.0 saved are not carried over.
+- The status bar says that mpv is starting, and then that it has started, or
+  why it could not start. It also says when your system does not allow mpv a
+  network or mounts of its own.
 
-- A .onion or .i2p address for a feed, an image, or a video is fetched only
-  through a SOCKS5 proxy that looks names up itself, such as Tor or I2P's,
-  and is refused otherwise. Readstr never looks the name up itself, but a
-  PAC script in your system's proxy settings may (a `dnsResolve()` call in
-  it runs before Readstr sees the proxy). A .exit address is always
-  refused, since it lets whoever wrote it pick the Tor exit node.
-  Readstr takes the proxy from the system's proxy settings, which read the
-  `http_proxy` and `https_proxy` environment variables, not `all_proxy`. To
-  use Tor, start Readstr with both set to `socks5h://127.0.0.1:9050` (or
-  `socks5://`, which Qt treats the same). Other feeds and images then go
-  through that proxy too, not only the .onion ones.
-- A relay hint that someone else wrote, such as one in the nprofile of an
-  author you follow, is refused when it names a .onion, .i2p, or .exit
-  relay, or a home network name such as `.lan`, `.home`, or `home.arpa`. Its
-  name is looked up first, and it is refused unless every address is public.
-  The connection then goes to the address that was checked, so a second
-  answer cannot move it into your network. Your own hints (the Sync with
-  Nostr nprofile, your relay list, a pasted `bunker://` link) may still name
-  a relay by a home network name such as `.lan`, but not by a local address
-  such as 192.168.1.2, a `.local` or dotless name, or a .onion, .i2p, or
-  .exit name (except a `bunker://` relay that is also in `READSTR_RELAYS`).
+Images:
+
+- **Remote images** on a feed's right-click menu sets whether that feed's
+  articles load their images (video thumbnails are not covered, see Known
+  issues): Always, Never, or Default, which follows the
+  "Load remote images" setting. Unsubscribing forgets the choice, and undoing
+  the unsubscribe brings it back. From the command line, it is the
+  `feedRemoteImages` setting.
+- A cached image that is damaged and does not decode shows as its link and is
+  fetched again, instead of breaking the article's layout.
+
+Sync:
+
+- `Ctrl+Shift+S`, or "Sync now" in the `⋮` menu, syncs with Nostr at once.
+  It also sends the changes still waiting to go out, if you have pressed
+  "Publish now" once for the npub. With no npub set, the shortcut opens
+  "Sync with Nostr…" instead.
 
 Feeds and reading:
 
-- A feed that moved for good (HTTP 301 or 308) is fetched from its new
-  address from then on, when the address asked was https or the move only
-  sends that same address on to https. A move read over plain http
-  could be forged, so it is followed on each refresh but not kept. If the
-  new address stops holding a feed, Readstr goes back to the old one.
-- Latin-1 named entities such as `&eacute;` and `&Uuml;` are decoded, in new
-  articles and in those stored before. `&#128;` to `&#159;` read as the
-  Windows-1252 characters they stand for, as browsers read them.
-- Text that Qt dropped after table and row start tags is shown.
-- Control characters, U+FFFC, and lone surrogates show as the spaces or
-  replacement characters that filter rules and search read them as, and words
-  are parted around images and at block ends the same way in the reader,
-  filter rules, and search.
-- Filter rules are worked out again when a refresh rewrites an article's
-  stored text, even when it reads the same.
-
-Search and filters:
-
-- Filter rules, search, and saved views ignore soft hyphens and invisible
-  characters such as zero-width spaces, and match on the NFKC form of the
-  text, so `ﬁ` matches `fi` and a full-width `Ａ` matches `A`.
-- Search finds emoji, symbols, and other characters the index keeps in words,
-  such as 🦀 or ₿, instead of dropping them from the query.
-- Marking a searched keyword view read runs the search once, not once for
-  each article.
+- An RSS or Atom feed that says it is in Latin-1 or ASCII is read as
+  Windows-1252, as browsers read it, so its curly quotes, dashes, and `€` show
+  instead of being lost. An ASCII feed that holds such characters is no longer
+  refused. Articles already in the library keep their read and starred marks,
+  and get the right text when Readstr next fetches them (see Known issues).
+- Titles and feed names are cut to 1000 characters and an article's authors to
+  4000, since a much longer one could freeze the window. Category names over
+  1000 characters are shown cut, and a very long article address is shown
+  without its middle.
+- A very long run of text without a space, in a summary that an older version
+  stored, no longer freezes the reader.
 
 The window:
 
-- `F10` or the Menu key opens the menu. Up, Down, and Enter pick an item, and
-  Esc closes it.
-- Tab reaches the buttons at the bottom of dialogs and the buttons in the
-  Sync dialog, "Publish now" included. Space or Enter presses the button that
-  has the keyboard.
-- Typing a tag that shows as nothing or hides other text (Unicode tag
-  characters, a lone zero-width joiner, combining marks alone) is refused,
-  and tags that show the same are matched as one in saved views.
+- Holding Space or Enter toggles a filter rule's box, "Case sensitive", or
+  the "Load remote images" switch once, not over and over, and so does holding
+  Space on a tag in the saved view dialog. Pressing a key with Ctrl, Shift, or
+  Alt leaves them alone.
+
+Building:
+
+- Building needs `wayland-protocols`, and Readstr now links to `wayland`'s
+  client library directly (see Requirements).
+- A GCC 16 warning in the video proxy's code is gone.
 
 ## What it does
 
@@ -100,12 +104,12 @@ The window:
   The window follows the Omarchy theme and language as they change, in
   English, Danish, Portuguese, Brazilian Portuguese, and Russian.
 - Shows articles as a strict subset of HTML, with no scripts, styles, frames,
-  or forms. Remote images are not loaded unless you ask for them, per article
-  (`I`) or for every article (Settings), because loading them tells the
-  image's host what you read.
+  or forms. Images in articles are not loaded unless you ask for them, per
+  article (`I`), per feed (its right-click menu), or for every article
+  (Settings), because loading them tells the image's host what you read.
 - Plays Nostr videos in mpv through `readstr play`, which sends mpv's
   traffic through a local proxy that refuses addresses on this machine or the
-  local network.
+  local network, and confines mpv as far as your system allows.
 - Full-text search of the selected source (`Ctrl+F`), keyword filters that
   hide, highlight, or mark articles read (with RE2 regular expressions),
   saved views, categories with colors and icons, tags, OPML import and
@@ -129,7 +133,7 @@ The window:
 - Ships a bar widget for the Omarchy shell that shows the unread count and
   opens Readstr when clicked.
 
-See [README.md](https://github.com/privkeyio/readstr-desktop/blob/v0.2.0/README.md)
+See [README.md](https://github.com/privkeyio/readstr-desktop/blob/v0.3.0/README.md)
 for the details and the limits of each feature.
 
 ## Requirements
@@ -139,14 +143,19 @@ for the details and the limits of each feature.
 - The PKGBUILD's runtime dependencies: `qt6-base`, `qt6-declarative`,
   `qt6-svg`, `qt6-wayland`, `qt6-websockets`, `qt6-imageformats`,
   `sqlite>=3.43`, `libsecp256k1`, `openssl`, `qrencode`, `re2`,
-  `xdg-desktop-portal`, and `mpv`. SQLite must be 3.43 or later because
-  search needs FTS5's contentless deletes, and Readstr refuses to open the
-  library without them.
-- To build: `base-devel` (which brings `pkgconf`, needed to find re2), plus
-  `qmake6` from `qt6-base`.
-- To play videos: Linux 6.7 or later with Landlock (ABI 4), because
-  `readstr play` refuses to run mpv when it cannot confine mpv's network
-  connections.
+  `xdg-desktop-portal`, `mpv`, and `wayland>=1.23`. `wayland` is new in the
+  list, but Qt's Wayland module already brings it. SQLite must be 3.43 or
+  later because search needs FTS5's contentless deletes, and Readstr refuses
+  to open the library without them.
+- To build: `base-devel` (which brings `pkgconf`, needed to find the
+  libraries), `qmake6` from `qt6-base`, and, new in this release,
+  `wayland-protocols>=1.32`. `makepkg -s` installs it.
+- To play videos: Linux 6.7 or later with Landlock (ABI 4) and seccomp
+  filters, because `readstr play` refuses to run mpv without them. For mpv to
+  have a network and mounts of its own, the system must also allow
+  unprivileged user namespaces. Without those the video still plays, with
+  mpv less confined. Linux 6.10 also limits what mpv can ask of devices, and
+  Linux 6.12 keeps it from signalling your other programs.
 - To store a signing key or a remote signer pairing: a Secret Service
   provider, such as GNOME Keyring, KeePassXC, or KWallet's bridge. Without
   one, Readstr can still pull with an npub but cannot publish.
@@ -160,9 +169,9 @@ Readstr is not in the Omarchy package repository yet, so
 the package from the release's source code with makepkg:
 
 ```sh
-curl -L -o readstr-desktop-0.2.0.tar.gz https://github.com/privkeyio/readstr-desktop/archive/refs/tags/v0.2.0.tar.gz
-tar -xzf readstr-desktop-0.2.0.tar.gz
-cd readstr-desktop-0.2.0/pkgbuild
+curl -L -o readstr-desktop-0.3.0.tar.gz https://github.com/privkeyio/readstr-desktop/archive/refs/tags/v0.3.0.tar.gz
+tar -xzf readstr-desktop-0.3.0.tar.gz
+cd readstr-desktop-0.3.0/pkgbuild
 makepkg -si
 ```
 
@@ -189,17 +198,45 @@ The bar widget:
   report anything that looks wrong.
 - After upgrading the package, the widget keeps running the old code until
   you run `omarchy restart shell`.
+- After upgrading from an earlier version, the widget shows its icon without a
+  count until Readstr has been opened once, which updates the library.
 - Clicking the widget focuses the first window whose app id or title is
   exactly "Readstr" (in any letter case), so another window titled "Readstr"
   can be focused instead of the app.
 
+Images:
+
+- Opening a Nostr video fetches its thumbnail, unless it is already cached,
+  which tells that host. No setting turns this off, a feed's "Never"
+  included.
+
 Video playback:
 
-- mpv's TCP connections are confined to the video proxy's port, not to its
-  address, because Landlock rules can name only ports. A service listening
-  on that same port elsewhere on your local network stays reachable by mpv,
-  although the port is chosen at random each time. Landlock does not limit
-  UDP or local sockets at all.
+- The confinement narrows what a video that takes over mpv could do, but does
+  not make that harmless. mpv can still read most of what you can outside your
+  home directory, `/etc` included, record and play sound through PipeWire, use
+  whatever the compositor grants it, and connect to Unix sockets that programs
+  keep elsewhere, such as in your home directory.
+- Where the compositor offers no security context, refuses it, or does not
+  answer in three seconds, mpv connects to the compositor as any other window
+  does. `readstr play` notes this on stderr, but the window does not show it.
+  In an X11 session mpv gets X11's socket, through which it could type into
+  other windows.
+- Where unprivileged user namespaces are not allowed, Landlock and the seccomp
+  filter alone confine mpv. It can then reach a service on the proxy's port
+  (chosen at random each time) at any address, send UDP anywhere, and connect
+  to every Unix socket in the file system. Where only the mounts are not
+  allowed, its network is still its own, but those sockets stay reachable. In
+  both cases `/dev/shm` is the system's own, and the status bar says what mpv
+  is missing.
+- mpv cannot write to your home directory, so it cannot save a screenshot
+  there. An mpv installed in your home directory cannot be used, and a
+  configuration file or script that `mpv.conf` names elsewhere in your home
+  directory is not read.
+- mpv gets no D-Bus address, so a script that needs D-Bus, such as one for
+  media keys (MPRIS), is unlikely to work. Where mpv has mounts of its own and
+  PipeWire is running, Readstr also asks for PipeWire output, over any `ao=`
+  in your `mpv.conf`.
 
 Tor and I2P:
 
@@ -234,8 +271,6 @@ Sync:
   with the next newer subscription list the web app publishes.
 - The command line does not publish. A change made there goes out with the
   window's next publish.
-- There is no keyboard shortcut that only syncs. `Ctrl+R` refreshes the
-  feeds and then pulls, and `readstr sync` pulls from a terminal.
 
 Feeds and reading:
 
@@ -249,8 +284,10 @@ Feeds and reading:
 - Search cannot find emoji and symbols that Unicode 6.1 already had, such as
   `©` or 😀, because the index reads them as spaces between words. Newer
   ones, such as 🦀, are found.
-- "Load remote images" is one setting for every feed; it cannot be turned on
-  or off per feed.
+- An article saved with the wrong characters from a Latin-1 feed is corrected
+  only when Readstr downloads the feed again with that article still in it. A
+  feed that has not changed is not downloaded again, and an article that has
+  left the feed stays as it was.
 - Some markup does not render: MathML is dropped, KaTeX shows its flattened
   copy, and MathJax shows its TeX source. Table cells lose `colspan` and
   `rowspan`, and a table's caption is lost. Code blocks have no background
