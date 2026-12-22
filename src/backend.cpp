@@ -147,9 +147,26 @@ Backend::Backend(FilePicker *picker, QObject *parent)
         emit articleHtmlChanged();
     });
     const auto imagesSettingChanged = [this] {
+        // `readstr unsubscribe` removes a feed and then its choice of
+        // images, which must not fetch those of an article that is gone,
+        // nor of one that may be.
+        if (articleImagesShown()) {
+            const std::optional<bool> exists = m_store.hasArticle(m_article.id);
+            if (!exists) {
+                setStatus(tr("Cannot read the article: %1").arg(m_store.lastError()), true);
+                emit articleHtmlChanged();
+                return;
+            }
+            if (!*exists) {
+                reloadCounts();
+                loadArticles();
+                return;
+            }
+        }
         // articleImagesShown changed even when the text did not.
         if (!updateImages())
             emit articleHtmlChanged();
+        updateThumbnail();
     };
     connect(&m_settings, &Settings::loadRemoteImagesChanged, this, imagesSettingChanged);
     connect(&m_settings, &Settings::feedRemoteImagesChanged, this, imagesSettingChanged);
@@ -732,6 +749,10 @@ Thumbnails::Limits Backend::imageLimits() {
     return limits;
 }
 
+bool Backend::articleHasImages() const {
+    return !m_articleImages.isEmpty() || (articleIsVideo() && !m_article.thumbnailUrl.isEmpty());
+}
+
 bool Backend::articleImagesShown() const {
     return hasArticle() && (m_settings.loadRemoteImagesFor(m_article.feedUrl) || m_imagesFor == m_article.id);
 }
@@ -793,6 +814,7 @@ void Backend::loadArticleImages() {
     // articleImagesShown changed even when the text did not.
     if (!updateImages())
         emit articleHtmlChanged();
+    updateThumbnail();
 }
 
 bool Backend::updateImages(bool announce) {
@@ -907,7 +929,9 @@ bool Backend::updateImages(bool announce) {
 }
 
 void Backend::updateThumbnail() {
-    const QString source = articleIsVideo() ? m_article.thumbnailUrl : QString();
+    // As an article's images: neither fetched nor shown from the cache
+    // unless images are shown.
+    const QString source = articleIsVideo() && articleImagesShown() ? m_article.thumbnailUrl : QString();
     if (source == m_thumbnailSource)
         return;
     m_thumbnailSource = source;
@@ -915,9 +939,9 @@ void Backend::updateThumbnail() {
     const QUrl url(source);
     const QUrl hit = source.isEmpty() ? QUrl() : Thumbnails::cached(url);
     setThumbnail(hit);
-    // Only the open video's thumbnail is fetched: leaving it, or opening one
-    // whose thumbnail is cached, drops the one on its way, and so does the
-    // fetch below.
+    // Only the open video's thumbnail is fetched: leaving it, no longer
+    // showing images, or opening one whose thumbnail is cached, drops the
+    // one on its way, and so does the fetch below.
     if (source.isEmpty() || hit.isValid()) {
         m_thumbnails->cancel();
         return;

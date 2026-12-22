@@ -496,6 +496,9 @@ public:
     // includeWords, when it has any, and none of its excludeWords.
     static bool matchesWords(const ArticleFilter &filter, const Article &article);
     std::optional<Article> article(qint64 id);
+    // Whether there is such an article; null, with lastError() set, when it
+    // cannot be read.
+    std::optional<bool> hasArticle(qint64 id);
     std::optional<LibraryCounts> counts();
     // counts() for `readstr count`, which only reads and so cannot finish
     // what a migration left: fails, as openReadOnly() does for a library of

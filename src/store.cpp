@@ -3091,6 +3091,23 @@ std::optional<Article> Store::article(qint64 id) {
     return articleFrom(query);
 }
 
+std::optional<bool> Store::hasArticle(qint64 id) {
+    StoreQuery query(m_db);
+    query.prepare(QStringLiteral("SELECT 1 FROM items WHERE id = ?"));
+    query.addBindValue(id);
+    if (!query.exec()) {
+        fail(query.lastError().text());
+        return std::nullopt;
+    }
+    if (query.next())
+        return true;
+    if (query.lastError().isValid()) {
+        fail(query.lastError().text());
+        return std::nullopt;
+    }
+    return false;
+}
+
 std::optional<LibraryCounts> Store::counts() {
     StoreQuery query(m_db);
     // Hidden items count for none of them but the last id, which bounds

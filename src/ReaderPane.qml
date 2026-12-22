@@ -125,11 +125,12 @@ Rectangle {
                 ToolTip.text: qsTr("Open the original in the browser (O)")
             }
 
-            // A Nostr video: its thumbnail, once it is cached, and how to
-            // play it. The image is a local file the backend fetched for
-            // this video alone.
+            // A Nostr video: its thumbnail, once images are shown and it is
+            // cached, and how to play it. The image is a local file the
+            // backend fetched for this video alone.
             Image {
                 id: thumbnail
+                objectName: "videoThumbnail"
                 Layout.fillWidth: true
                 Layout.topMargin: 6
                 Layout.preferredHeight: implicitWidth > 0 ? width * implicitHeight / implicitWidth : 0
@@ -191,8 +192,9 @@ Rectangle {
                 color: Qt.alpha(theme.foreground, 0.12)
             }
 
-            // With Load remote images off, an article's images are links
-            // until this fetches them for it alone.
+            // With Load remote images off, an article's images are links,
+            // and a video has no thumbnail, until this fetches them for it
+            // alone.
             Button {
                 objectName: "loadImages"
                 visible: backend.articleHasImages && !backend.articleImagesShown
