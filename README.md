@@ -108,7 +108,8 @@ list, and leaving the article drops the fetches still on their way. They
 come through the same guarded fetcher as video thumbnails (see Limits), are
 re-encoded as JPEG into the cache, and the window shows only those local
 copies: the rich text view itself never loads anything, so an image that
-fails or is refused stays a link. An image's address is its `srcset`'s
+fails or is refused stays a link. A cached copy that does not decode is
+deleted, and the image fetched again, once. An image's address is its `srcset`'s
 candidate closest to 1600 pixels wide (or a lazy loader's `data-srcset`),
 else its `data-src`, else its `src`; it is shown as wide as it is, up to the
 reader's width. GIF and WebP show their first frame, and SVG is never
@@ -343,8 +344,8 @@ button, or a click on the thumbnail) plays it in `mpv`, through `readstr play`,
 which is started on its own with the video's address and no shell and keeps
 playing after the window closes. It tells the window, over a pipe, how its
 start went: the status bar says it is starting mpv until then, and then that
-the video is playing, with how far mpv could be confined (see below), or why
-it could not be played, mpv missing or not starting among the reasons. A video or thumbnail address that names this machine or the
+mpv has started, with how far mpv could be confined (see below), or why
+it could not start, mpv being missing among the reasons. A video or thumbnail address that names this machine or the
 local network is never used, since someone else's event chose it. Nor is a
 public name that resolves to a local address: readstr looks the name up
 itself and fetches the thumbnail from the address it checked, so a second DNS
@@ -965,7 +966,7 @@ ISO 8601 (`2026-11-19T20:57:14Z`), and anything unknown is `null`.
 {"feedRemoteImages": {}, "loadRemoteImages": false}
 
 // readstr version --json
-{"name": "readstr", "version": "0.2.0", "qt": "6.12.0"}
+{"name": "readstr", "version": "0.3.0", "qt": "6.12.0"}
 ```
 
 Article titles, summaries, and links come from the feeds themselves: treat
@@ -987,7 +988,8 @@ and port may change, nothing else): one read over plain http could be
 forged, so it is followed on each refresh but not kept. Nor is a move to an
 address with a user name or password in it, or longer than 2048 characters.
 Feeds are parsed up to 1000 items, and XML that declares entities (billion
-laughs, external entities) is refused. A title is cut to 1000 characters and
+laughs, external entities) is refused. XML that declares Latin-1 or ASCII is
+read as Windows-1252, as browsers read it. A title is cut to 1000 characters and
 an article's authors to 4000. OPML files are read up to 8 MiB, 5000
 outlines, and 64 levels of folders.
 
