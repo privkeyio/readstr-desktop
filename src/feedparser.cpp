@@ -370,6 +370,42 @@ void readAtom(QXmlStreamReader &xml, const QUrl &base, ParsedFeed &feed) {
 // within a UTF-8 character ("\xC3\xA0" is à), not characters of their own.
 bool isXmlSpace(char byte) { return byte == ' ' || byte == '\t' || byte == '\r' || byte == '\n'; }
 
+// The encoding an XML document declares, in lowercase and with underscores as
+// hyphens, as names are read alike with either ("Shift_JIS", "EUC_JP",
+// "ISO_8859-1"): UTF-8 when it declares none, and empty when it is in UTF-16
+// or UTF-32, or the declaration cannot be read.
+QByteArray declaredEncoding(const QByteArray &data) {
+    if (data.startsWith("\xFE\xFF") || data.startsWith("\xFF\xFE") || data.left(4).contains('\0'))
+        return {};
+    const QByteArrayView document = QByteArrayView(data).sliced(data.startsWith("\xEF\xBB\xBF") ? 3 : 0);
+    if (!document.startsWith("<?xml") || document.size() < 6 || !isXmlSpace(document.at(5)))
+        return "utf-8";
+    QByteArrayView declaration = document.first(std::max<qsizetype>(document.indexOf("?>"), 0));
+    const qsizetype encoding = declaration.indexOf("encoding");
+    if (encoding < 0)
+        return "utf-8";
+    declaration = declaration.sliced(encoding + 8).trimmed();
+    if (!declaration.startsWith('='))
+        return {};
+    declaration = declaration.sliced(1).trimmed();
+    if (declaration.isEmpty() || (declaration.front() != '"' && declaration.front() != '\''))
+        return {};
+    const qsizetype close = declaration.indexOf(declaration.front(), 1);
+    if (close < 0)
+        return {};
+    return declaration.sliced(1, close - 1).toByteArray().toLower().replace('_', '-');
+}
+
+// Whether the document declares Latin-1 or ASCII by one of the names the
+// WHATWG Encoding Standard reads as Windows-1252, as the feeds that declare
+// them are written in it. The names of Windows-1252 itself are not here:
+// QXmlStreamReader reads those so already.
+bool declaresLatin1(const QByteArray &data) {
+    static const QSet<QByteArray> names{"iso-8859-1", "iso8859-1", "iso88591", "iso-ir-100", "latin1", "l1",
+                                        "csisolatin1", "cp819", "ibm819", "us-ascii", "ascii", "ansi-x3.4-1968"};
+    return names.contains(declaredEncoding(data));
+}
+
 // Whether the document is in an encoding in which a byte below 0x80 that
 // follows another, or starts the document, is always that ASCII character:
 // UTF-8, which a document with no encoding declared is in, or one of the
@@ -381,27 +417,7 @@ bool isXmlSpace(char byte) { return byte == ' ' || byte == '\t' || byte == '\r' 
 // after an escape, so "&#145;" may be part of a run of Japanese there. An
 // encoding not named here is taken for one of those.
 bool referencesAreAscii(const QByteArray &data) {
-    if (data.startsWith("\xFE\xFF") || data.startsWith("\xFF\xFE") || data.left(4).contains('\0'))
-        return false;
-    const QByteArrayView document = QByteArrayView(data).sliced(data.startsWith("\xEF\xBB\xBF") ? 3 : 0);
-    if (!document.startsWith("<?xml") || document.size() < 6 || !isXmlSpace(document.at(5)))
-        return true;
-    QByteArrayView declaration = document.first(std::max<qsizetype>(document.indexOf("?>"), 0));
-    const qsizetype encoding = declaration.indexOf("encoding");
-    if (encoding < 0)
-        return true;
-    declaration = declaration.sliced(encoding + 8).trimmed();
-    if (!declaration.startsWith('='))
-        return false;
-    declaration = declaration.sliced(1).trimmed();
-    if (declaration.isEmpty() || (declaration.front() != '"' && declaration.front() != '\''))
-        return false;
-    const qsizetype close = declaration.indexOf(declaration.front(), 1);
-    if (close < 0)
-        return false;
-    // Names are read alike with an underscore or a hyphen ("Shift_JIS",
-    // "EUC_JP", "ISO_8859-1").
-    const QByteArray name = declaration.sliced(1, close - 1).toByteArray().toLower().replace('_', '-');
+    const QByteArray name = declaredEncoding(data);
     // Whole names only: HZ-GB-2312 is stateful where GB2312 is not.
     static const QSet<QByteArray> names{"utf-8", "utf8",  "us-ascii", "ascii",      "shift-jis", "sjis",
                                         "cp932", "windows-31j", "big5", "big5-hkscs", "gbk",       "gb2312",
@@ -554,16 +570,44 @@ std::pair<qsizetype, qsizetype> xmlBaseValue(QByteArrayView data, qsizetype star
 // an item keyed so before would be keyed anew and added again. An xml:base
 // value is left as written on any element (xmlBaseValue()) for the same
 // reason, as a link resolved against it can be an item's key.
-QByteArray withWindows1252References(const QByteArray &data) {
-    if (!data.contains("&#") || !referencesAreAscii(data))
+//
+// With `decodeLatin1`, for a document that declaresLatin1(), the document is
+// also decoded, and returned in UTF-8: each byte from 0x80 to 0x9F is the
+// Windows-1252 character, in CDATA sections too, but in what is left as
+// written it is the control character QXmlStreamReader reads it as in
+// Latin-1, so those keys stay as they were too.
+QByteArray withWindows1252References(const QByteArray &data, bool decodeLatin1 = false) {
+    if (!decodeLatin1 && (!data.contains("&#") || !referencesAreAscii(data)))
         return data;
     const QByteArrayView view(data);
     const qsizetype size = data.size();
     QByteArray rewritten;
     qsizetype last = 0;
+    const auto copyTo = [&](qsizetype end, bool asWritten = false) {
+        const QByteArrayView bytes = view.sliced(last, end - last);
+        last = end;
+        if (rewritten.isEmpty())
+            rewritten.reserve(size + 64);
+        if (!decodeLatin1) {
+            rewritten += bytes;
+            return;
+        }
+        QString text = QString::fromLatin1(bytes);
+        if (!asWritten)
+            for (QChar &character : text)
+                character = QChar(char16_t(FeedParser::windows1252Reference(character.unicode())));
+        rewritten += text.toUtf8();
+    };
+    const auto keepAsWritten = [&](qsizetype start, qsizetype end) {
+        if (!decodeLatin1)
+            return;
+        copyTo(start);
+        copyTo(end, true);
+    };
     qsizetype baseStart = 0, baseEnd = 0;
     for (qsizetype i = 0; i < size;) {
         if (i >= baseStart && i < baseEnd) {
+            keepAsWritten(i, baseEnd);
             i = baseEnd;
             continue;
         }
@@ -579,6 +623,8 @@ QByteArray withWindows1252References(const QByteArray &data) {
                 const qsizetype end = identityElementEnd(view, i);
                 if (end == i + 1)
                     std::tie(baseStart, baseEnd) = xmlBaseValue(view, i);
+                else
+                    keepAsWritten(i, end);
                 i = end;
             }
             continue;
@@ -612,22 +658,19 @@ QByteArray withWindows1252References(const QByteArray &data) {
         }
         const char32_t character = FeedParser::windows1252Reference(code);
         if (character != code) {
-            if (rewritten.isEmpty())
-                rewritten.reserve(size + 64);
-            rewritten += view.sliced(last, i - last);
+            copyTo(i);
             rewritten += "&#" + QByteArray::number(uint(character)) + ';';
             last = end + 1;
         }
         i = end + 1;
     }
-    if (last == 0)
+    if (last == 0 && !decodeLatin1)
         return data;
-    rewritten += view.sliced(last);
+    copyTo(size);
     return rewritten;
 }
 
-std::optional<ParsedFeed> parseXml(const QByteArray &data, const QUrl &base, QString *error) {
-    QXmlStreamReader xml(withWindows1252References(data));
+std::optional<ParsedFeed> readXml(QXmlStreamReader &xml, const QUrl &base, QString *error) {
     while (!xml.atEnd() && !xml.isStartElement()) {
         xml.readNext();
         if (FeedParser::declaresEntities(xml)) {
@@ -667,6 +710,33 @@ std::optional<ParsedFeed> parseXml(const QByteArray &data, const QUrl &base, QSt
         fail(error, QStringLiteral("malformed feed: %1 (line %2)").arg(xml.errorString()).arg(xml.lineNumber()));
         return std::nullopt;
     }
+    return feed;
+}
+
+std::optional<ParsedFeed> parseXml(const QByteArray &data, const QUrl &base, QString *error) {
+    const QByteArray document = withWindows1252References(data);
+    QXmlStreamReader xml(document);
+    if (!declaresLatin1(data))
+        return readXml(xml, base, error);
+    std::optional<ParsedFeed> feed;
+    {
+        // Given text, the reader leaves the encoding the document declares
+        // alone. Both are freed before the document is read again below.
+        const QString decoded = QString::fromUtf8(withWindows1252References(data, true));
+        QXmlStreamReader decodedXml(decoded);
+        feed = readXml(decodedXml, base, error);
+        // An item with no guid, id, or link is keyed by its text, so where
+        // that reads differently now the document is read as it was before
+        // too, for the key each item had. One in ASCII with other bytes was
+        // refused.
+        if (!feed || decoded == QLatin1StringView(document))
+            return feed;
+    }
+    const auto older = readXml(xml, base, nullptr);
+    if (older && older->items.size() == feed->items.size())
+        for (qsizetype i = 0; i < feed->items.size(); ++i)
+            if (const QString &guid = older->items.at(i).guid; guid != feed->items.at(i).guid)
+                feed->items[i].olderGuid = guid;
     return feed;
 }
 

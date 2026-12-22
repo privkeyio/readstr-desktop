@@ -35,6 +35,11 @@ struct ParsedItem {
     // is cut: Store::saveItems() works out from it the keys an older readstr
     // gave the item. It is not stored.
     QString keyTitle = {};
+    // The guid a readstr older than migration 24 gave the item, when it
+    // differs, as it read the bytes from 0x80 to 0x9F of a feed in Latin-1 as
+    // control characters: Store::saveItems() finds the item's row by it. It
+    // is not stored.
+    QString olderGuid = {};
 };
 
 struct ParsedFeed {
