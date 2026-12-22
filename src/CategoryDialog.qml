@@ -24,8 +24,9 @@ Dialog {
     // What the name field kept of the name a rename starts from, which is cut
     // when longer than a name typed here can be, as one from OPML may be.
     property string prefilled: ""
-    // Such a name left as the field has it is no new name.
-    readonly property bool untouched: mode === "rename" && prefilled !== category && nameField.text === prefilled
+    // Such a name left as the field has it, or put back by undo, is no new
+    // name; the same text typed in is.
+    readonly property bool untouched: mode === "rename" && !nameField.canUndo && prefilled !== category && nameField.text === prefilled
     // The choices of a move: no category, each category, or a new one.
     property var choices: []
     // An empty name is only an error once the user tried to save.

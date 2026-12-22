@@ -39971,6 +39971,17 @@ fi
         }
         QVERIFY(!store.renameCategory(QString("Gone") + QChar(0x202E), "Other"));
         QCOMPARE(store.lastError(), QString("There is no category Gone"));
+        // Nor a name longer than the window shows.
+        const QString gone(100000, 'x');
+        const QString goneShown(FeedParser::maxTitleLength, 'x');
+        QVERIFY(!store.renameCategory(gone, "Other"));
+        QCOMPARE(store.lastError(), "There is no category " + goneShown);
+        QVERIFY(!store.deleteCategory(gone));
+        QCOMPARE(store.lastError(), "There is no category " + goneShown);
+        QVERIFY(!store.renameCategory(gone + QChar(0xD800), "Other"));
+        QCOMPARE(store.lastError(), "There is no category " + goneShown);
+        QVERIFY(!store.deleteCategory(gone + QChar(0xD800)));
+        QCOMPARE(store.lastError(), "There is no category " + goneShown);
         const QString broken = QString("News") + QChar(0xD800);
         QVERIFY(!store.renameCategory(broken, "Other"));
         const QString shown = QString("News") + QChar(QChar::ReplacementCharacter);
@@ -41248,8 +41259,51 @@ fi
         QCOMPARE(categoryOf(first), category);
         QVERIFY(backend.status().isEmpty());
 
+        // Nor does saving it once what was typed is undone.
+        const QString cut = category.left(Sync::maxCategoryNameLength);
         QTest::keyClick(loaded.window, Qt::Key_F2);
         QTRY_VERIFY(dialog->property("opened").toBool());
+        QTRY_VERIFY(name->property("activeFocus").toBool());
+        QTest::keyClick(loaded.window, Qt::Key_End);
+        QTest::keyClick(loaded.window, Qt::Key_Backspace);
+        QTest::keyClick(loaded.window, 'q');
+        QCOMPARE(name->property("text").toString(), cut.chopped(1) + "q");
+        QCOMPARE(dialog->property("chosenName").toString(), cut.chopped(1) + "q");
+        for (int i = 0; i < 5 && name->property("canUndo").toBool(); ++i)
+            QTest::keyClick(loaded.window, Qt::Key_Z, Qt::ControlModifier);
+        QCOMPARE(name->property("text").toString(), cut);
+        QCOMPARE(dialog->property("chosenName").toString(), category);
+        QTest::keyClick(loaded.window, Qt::Key_Return);
+        QTRY_VERIFY(!dialog->property("visible").toBool());
+        QTest::qWait(50);
+        QCOMPARE(categoryOf(first), category);
+        QVERIFY(backend.status().isEmpty());
+
+        // Typed, the same text is a new name.
+        QTest::keyClick(loaded.window, Qt::Key_F2);
+        QTRY_VERIFY(dialog->property("opened").toBool());
+        QTRY_VERIFY(name->property("activeFocus").toBool());
+        QTest::keyClick(loaded.window, Qt::Key_End);
+        QTest::keyClick(loaded.window, Qt::Key_Backspace);
+        QCOMPARE(name->property("text").toString(), cut.chopped(1));
+        QTest::keyClick(loaded.window, 'x');
+        QCOMPARE(name->property("text").toString(), cut);
+        QCOMPARE(dialog->property("chosenName").toString(), cut);
+        QVERIFY(QMetaObject::invokeMethod(save, "clicked"));
+        QTRY_VERIFY(!dialog->property("visible").toBool());
+        QTRY_COMPARE(categoryOf(first), cut);
+        QTRY_COMPARE(backend.status(), "Renamed the category " + shown + " to " + FeedParser::shownTitle(cut));
+        QTest::keyClick(loaded.window, Qt::Key_Z, Qt::ControlModifier);
+        QTRY_COMPARE(categoryOf(first), category);
+        QTRY_VERIFY(backend.status().startsWith("Undid: "));
+        QTRY_VERIFY(backend.sources()->rowOfCategory(category) >= 0);
+        select();
+
+        // The next rename starts unedited again.
+        QTest::keyClick(loaded.window, Qt::Key_F2);
+        QTRY_VERIFY(dialog->property("opened").toBool());
+        QCOMPARE(name->property("text").toString(), cut);
+        QCOMPARE(dialog->property("chosenName").toString(), category);
         name->setProperty("text", "Short");
         QVERIFY(QMetaObject::invokeMethod(save, "clicked"));
         QTRY_COMPARE(backend.status(), "Renamed the category " + shown + " to Short");
