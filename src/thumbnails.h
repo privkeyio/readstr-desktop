@@ -110,6 +110,10 @@ public:
     // `data` as a thumbnail within `limits`, or a null image with the reason
     // in `error`.
     static QImage decode(const QByteArray &data, const Limits &limits, QString *error = nullptr);
+    // Whether Qt can decode the cached copy at `path`, and it has at most
+    // `maxPixels` (0 is no limit), past which it is not decoded to find out.
+    // A JPEG cut short can still pass, and shows partly blank.
+    static bool decodes(const QString &path, qint64 maxPixels);
     // The format `data` is by its first bytes ("png", "jpeg", "gif", or
     // "webp"), or empty when it is none of them.
     static QByteArray sniff(const QByteArray &data);
