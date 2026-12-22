@@ -470,6 +470,19 @@ QImage Thumbnails::decode(const QByteArray &data, const Limits &limits, QString 
     return image;
 }
 
+bool Thumbnails::decodes(const QString &path, qint64 maxPixels) {
+    QImageReader reader(path, "jpeg");
+    reader.setAutoDetectImageFormat(false);
+    const QSize size = reader.size();
+    if (size.isEmpty() || (maxPixels > 0 && qint64(size.width()) * size.height() > maxPixels))
+        return false;
+    // The header, and even the first rows, can be whole in a file whose rest
+    // is not, so all of it is read; at this size libjpeg skips most of the
+    // work, and 1600 by 2500 pixels take about 10 to 20 ms.
+    reader.setScaledSize(QSize(1, 1));
+    return !reader.read().isNull();
+}
+
 int Thumbnails::prune(const QString &directory, qint64 maxBytes, int maxAgeDays, const QSet<QString> &keep) {
     if (directory.isEmpty())
         return 0;

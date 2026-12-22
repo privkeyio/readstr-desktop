@@ -28,6 +28,7 @@
 #include <QElapsedTimer>
 #include <QFontInfo>
 #include <QHostInfo>
+#include <QImageReader>
 #include <QImageWriter>
 #include <QLocalServer>
 #include <QLocalSocket>
@@ -36033,6 +36034,92 @@ fi
         QVERIFY2(said.first().contains("<img src=\"file:"), qPrintable(said.first()));
         QCOMPARE(said.first(), backend.articleHtml());
         QCOMPARE(server.requests.size(), 4);
+    }
+
+    // A cached copy that does not decode is no copy: two or more of one laid
+    // the article out at a height of about -33554421. It is fetched again
+    // once, and is a link until that arrives, or for good when it does not.
+    void backendShowsNoCachedImageThatDoesNotDecode_data()
+    {
+        QTest::addColumn<QByteArray>("data");
+        QTest::addColumn<bool>("sized");
+        const QByteArray whole = jpeg(320, 200);
+        const qsizetype scan = whole.indexOf(QByteArray("\xff\xda", 2));
+        QVERIFY(scan > 0);
+        // A second frame header where the pixels should end.
+        QByteArray late = whole;
+        late.replace(late.size() - 2, 2, whole.mid(whole.indexOf(QByteArray("\xff\xc0", 2)), 19));
+        // The quantization tables renamed to a segment libjpeg skips.
+        QByteArray tables = whole;
+        tables.replace(QByteArray("\xff\xdb", 2), QByteArray("\xff\xe5", 2));
+        // The same, with a frame header of 8191 by 8191 pixels, past the
+        // article's whole budget.
+        QByteArray huge = tables;
+        huge.replace(huge.indexOf(QByteArray("\xff\xc0", 2)) + 5, 4, QByteArray("\x1f\xff\x1f\xff", 4));
+        QVERIFY(qint64(8191) * 8191 > Backend::maxArticleImagePixels);
+        QTest::newRow("not a JPEG") << QByteArray("\x89PNG\r\n\x1a\n") + QByteArray(100, 'x') << false;
+        QTest::newRow("empty") << QByteArray() << false;
+        QTest::newRow("cut in the header") << whole.left(scan) << false;
+        QTest::newRow("no tables") << tables << true;
+        QTest::newRow("declared past the budget") << huge << true;
+        QTest::newRow("broken past the first rows") << late << true;
+    }
+
+    void backendShowsNoCachedImageThatDoesNotDecode()
+    {
+        QFETCH(QByteArray, data);
+        QFETCH(bool, sized);
+        QTemporaryDir dir;
+        const EnvironmentGuard guard({"READSTR_HOME"});
+        qputenv("READSTR_HOME", dir.path().toUtf8());
+        FakeHttpServer server;
+        server.serve("/back.png", png(320, 200), "image/png");
+        const auto thrice = [&server](const QString &path) {
+            return ("<p>x<img src=\"" + server.url(path).toString() + "\" width=320 alt=z></p>").repeated(3);
+        };
+        seedImageArticles({thrice("/gone.png"), thrice("/back.png")});
+        const QString gone = Thumbnails::cachePath(server.url("/gone.png"), "images");
+        const QString back = Thumbnails::cachePath(server.url("/back.png"), "images");
+        QVERIFY(QDir().mkpath(QFileInfo(gone).absolutePath()));
+        for (const QString &path : {gone, back}) {
+            QFile file(path);
+            QVERIFY(file.open(QIODevice::WriteOnly));
+            QCOMPARE(file.write(data), data.size());
+        }
+        QCOMPARE(QImageReader(gone, "jpeg").size().isValid(), sized);
+        QVERIFY(QImage(gone).isNull());
+        QVERIFY(!Thumbnails::decodes(gone, 0));
+
+        const auto height = [](const QString &html) {
+            QTextDocument document;
+            document.setTextWidth(600);
+            document.setHtml(html);
+            return document.size().height();
+        };
+        Settings().setLoadRemoteImages(true);
+        Backend backend;
+        Thumbnails::Limits limits = Backend::imageLimits();
+        limits.publicHostsOnly = false;
+        backend.setImageLimits(limits);
+        backend.selectArticle(0);
+        QVERIFY2(!backend.articleHtml().contains("<img"), qPrintable(backend.articleHtml()));
+        QCOMPARE(backend.articleHtml().count("[image: z]"), 3);
+        QVERIFY(height(backend.articleHtml()) > 0);
+        QTRY_COMPARE(server.requests.size(), 1);
+        QTest::qWait(300);
+        QVERIFY2(!backend.articleHtml().contains("<img"), qPrintable(backend.articleHtml()));
+        QCOMPARE(server.requests.size(), 1);
+        QVERIFY(!QFile::exists(gone));
+
+        backend.selectArticle(1);
+        QVERIFY2(!backend.articleHtml().contains("<img"), qPrintable(backend.articleHtml()));
+        QTRY_COMPARE(backend.articleHtml().count("<img src=\"file:"), 3);
+        QVERIFY(height(backend.articleHtml()) > 600);
+        QCOMPARE(server.requests.size(), 2);
+        QCOMPARE(QImage(back).size(), QSize(320, 200));
+        // Past the pixels asked for, a copy is not decoded to find out.
+        QVERIFY(Thumbnails::decodes(back, 320 * 200));
+        QVERIFY(!Thumbnails::decodes(back, 320 * 200 - 1));
     }
 
     // An article's images are held to a budget of pixels in the window,

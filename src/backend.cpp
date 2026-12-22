@@ -3,6 +3,7 @@
 #include <QClipboard>
 #include <QCollator>
 #include <QDesktopServices>
+#include <QFile>
 #include <QFileInfo>
 #include <QGuiApplication>
 #include <QImageReader>
@@ -831,13 +832,25 @@ bool Backend::updateImages(bool announce) {
     // Kept by the sanitizer's own string for it, the key it looks the local
     // copy up by. Past the article's budget of pixels the rest stay links,
     // since the window holds every image shown decoded.
+    // A file that does not decode goes and stays a link too: shown several
+    // times over, it has QTextDocument lay the article out at a height of
+    // about -33554421.
     const auto keep = [this](const QString &source, const QUrl &file) {
         if (m_localImages.contains(source))
             return false;
-        const QSize size = QImageReader(file.toLocalFile(), "jpeg").size();
+        const QString path = file.toLocalFile();
+        const QSize size = QImageReader(path, "jpeg").size();
         const qint64 pixels = size.isValid() ? qint64(size.width()) * size.height() : 0;
-        if (m_imagePixels + pixels > maxArticleImagePixels)
+        // One of more pixels than are ever stored is broken too, and goes
+        // whatever is left of the budget; decodes() refuses it by its header.
+        const qint64 mostStored = m_images->limits().maxStoredPixels;
+        const bool oversized = mostStored > 0 && pixels > mostStored;
+        if (!oversized && m_imagePixels + pixels > maxArticleImagePixels)
             return false;
+        if (!Thumbnails::decodes(path, mostStored)) {
+            QFile::remove(path);
+            return false;
+        }
         m_imagePixels += pixels;
         m_localImages.insert(source, {file, size.width()});
         return true;
@@ -863,6 +876,8 @@ bool Backend::updateImages(bool announce) {
         }
         for (const QString &source : sourcesOf.value(url))
             keep(source, hit);
+        // One removed as broken is fetched again, this once.
+        missing = missing || !QFile::exists(hit.toLocalFile());
     }
     // The article was laid out with its links before this, and must be
     // again with the copies, even when nothing more arrives.
