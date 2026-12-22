@@ -29,7 +29,8 @@ std::optional<Profile> decodeProfile(const QString &text);
 QString npub(const QString &pubkeyHex);
 // A feed's title as shown: when it is the feed's own npub (`feedUrl`), its
 // first 9 and last 4 characters around an ellipsis ("npub1abcd…wxyz"), and
-// otherwise as it is. A Nostr feed is titled with its npub until the
+// otherwise as it is, cut to FeedParser::maxTitleLength, as one from OPML can
+// be of any length. A Nostr feed is titled with its npub until the
 // author's profile names it, and 63 characters of bech32 crowd out
 // everything else where titles show. Only the feed's own npub is shortened,
 // so a profile naming itself after someone else's npub shows in full rather

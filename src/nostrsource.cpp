@@ -22,8 +22,13 @@ namespace {
 using KeywordFilter::wellFormed;
 
 QString textField(const QJsonObject &object, const char *key, int maxLength) {
-    return FeedParser::cleanText(wellFormed(object.value(QLatin1String(key)).toString().left(maxLength * 2)))
-        .left(maxLength);
+    const QString text = FeedParser::limited(object.value(QLatin1String(key)).toString(), maxLength * 2);
+    return FeedParser::limited(FeedParser::cleanText(wellFormed(text)), maxLength);
+}
+
+QString titleOf(const NostrEvent &event) {
+    const QString title = FeedParser::limited(event.tag(QStringLiteral("title")), FeedParser::maxTitleLength);
+    return FeedParser::cleanText(wellFormed(title));
 }
 
 QString webLink(const QString &text) {
@@ -130,7 +135,7 @@ QList<ParsedItem> longForm(const QList<NostrEvent> &events, const QString &autho
         const QString d = event->tag(QStringLiteral("d"));
         ParsedItem item;
         item.guid = event->id;
-        item.title = FeedParser::cleanText(wellFormed(event->tag(QStringLiteral("title")).left(1000)));
+        item.title = titleOf(*event);
         if (item.title.isEmpty())
             item.title = QStringLiteral("Untitled");
         item.author = author;
@@ -158,7 +163,7 @@ QList<ParsedItem> videos(const QList<NostrEvent> &events, const QString &author)
             continue;
         ParsedItem item;
         item.guid = event.id;
-        item.title = FeedParser::cleanText(wellFormed(event.tag(QStringLiteral("title")).left(1000)));
+        item.title = titleOf(event);
         if (item.title.isEmpty())
             item.title = QStringLiteral("Untitled Video");
         item.author = author;

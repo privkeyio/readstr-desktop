@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <cstring>
 
+#include "feedparser.h"
 #include "wipe.h"
 
 namespace {
@@ -314,7 +315,7 @@ QString entity(const QString &text) {
 
 QString shortNpub(const QString &title, const QString &feedUrl) {
     if (title != feedUrl || !title.startsWith(QLatin1String("npub1")) || entity(title) != title)
-        return title;
+        return FeedParser::limited(title, FeedParser::maxTitleLength);
     return title.left(9) + QChar(0x2026) + title.right(4);
 }
 

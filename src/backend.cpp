@@ -467,7 +467,18 @@ QVariant Backend::articlePublished() const {
 
 QString Backend::articleUrl() const {
     // Credentials in a link only serve to disguise where it goes.
-    return m_article.url.isEmpty() ? QString() : QUrl(m_article.url).adjusted(QUrl::RemoveUserInfo).toString();
+    const QString url = m_article.url.isEmpty()
+                            ? QString()
+                            : QUrl(m_article.url).adjusted(QUrl::RemoveUserInfo).toString();
+    // Laying out a URL of megabytes takes half a second, and the label, one
+    // line, elides the middle anyway.
+    constexpr int shownEnd = FeedParser::maxTitleLength;
+    if (url.size() <= 2 * shownEnd)
+        return url;
+    QString tail = url.right(shownEnd);
+    if (tail.front().isLowSurrogate())
+        tail.remove(0, 1);
+    return FeedParser::limited(url, shownEnd) + QChar(0x2026) + tail;
 }
 
 ArticleFilter Backend::currentFilter() const {
@@ -1352,7 +1363,7 @@ void Backend::playVideo() {
                   true);
         return;
     }
-    m_playReport.title = m_article.title;
+    m_playReport.title = articleTitle();
     m_playReport.started = false;
     m_playReport.notifier = new QSocketNotifier(ends[0], QSocketNotifier::Read, this);
     connect(m_playReport.notifier, &QSocketNotifier::activated, this, &Backend::readPlayReport);
@@ -4095,7 +4106,7 @@ int Backend::renameCategory(const QString &from, const QString &to) {
         return refuseOrganize(failure, why);
     // Another case of a category's name is that category (Store::renameCategory()).
     const QString name = typedCategory(to, from);
-    const QString shown = FeedParser::cleanText(from);
+    const QString shown = FeedParser::shownTitle(from);
     const bool selected = selectedCategory() == from;
     const quint64 selection = m_sourceSelections;
     // As the store resolved it, which the sources shown may not have caught
@@ -4105,7 +4116,7 @@ int Backend::renameCategory(const QString &from, const QString &to) {
     };
     return organize(
         [shown, renamedTo](const OrganizeChange &change) {
-            const QString toShown = FeedParser::cleanText(renamedTo(change));
+            const QString toShown = FeedParser::shownTitle(renamedTo(change));
             return change.merged ? tr("merged the category %1 into %2").arg(shown, toShown)
                                  : tr("renamed the category %1 to %2").arg(shown, toShown);
         },
@@ -4115,7 +4126,7 @@ int Backend::renameCategory(const QString &from, const QString &to) {
         failure,
         [this, shown, renamedTo, selected, selection](const OrganizeChange &change) {
             const QString category = renamedTo(change);
-            const QString toShown = FeedParser::cleanText(category);
+            const QString toShown = FeedParser::shownTitle(category);
             setStatus(change.merged ? tr("Merged the category %1 into %2").arg(shown, toShown)
                                     : tr("Renamed the category %1 to %2").arg(shown, toShown));
             // The category selected goes on being, under its new name,
@@ -4130,7 +4141,7 @@ int Backend::deleteCategory(const QString &name) {
     const QString failure = tr("Cannot delete the category: %1");
     if (!m_storeOpen)
         return refuseOrganize(failure, tr("the library is not open"));
-    const QString shown = FeedParser::cleanText(name);
+    const QString shown = FeedParser::shownTitle(name);
     return organize([shown](const OrganizeChange &) { return tr("deleted the category %1").arg(shown); },
              [name](Store &store, OrganizeChange *change, const QString &pubkey) {
                  return store.deleteCategory(name, change, pubkey);
@@ -4159,7 +4170,7 @@ int Backend::setFeedCategory(qint64 feedId, const QString &name) {
     // As the store resolved it, which the sources shown may not have caught
     // up with when the name was typed.
     const auto shownFor = [category](const OrganizeChange &change) {
-        return FeedParser::cleanText(change.category.isEmpty() ? category : change.category);
+        return FeedParser::shownTitle(change.category.isEmpty() ? category : change.category);
     };
     return organize(
         [title, shownFor](const OrganizeChange &change) {

@@ -334,7 +334,10 @@ QString safeIcon(const QString &icon) {
 
 QString accountChanged() { return tr("the sync account changed"); }
 QString organizationChanged() { return tr("the feeds or categories have changed since"); }
-QString noSuchCategory(const QString &name) { return tr("There is no category %1").arg(shownName(name)); }
+QString noSuchCategory(const QString &name) {
+    // Cut, as one from OPML can be of any length.
+    return tr("There is no category %1").arg(FeedParser::limited(shownName(name), FeedParser::maxTitleLength));
+}
 QString noSuchTag(const QString &name) { return tr("No feed has the tag %1").arg(shownName(name)); }
 
 bool storableTag(const QString &tag) {

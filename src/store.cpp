@@ -557,6 +557,9 @@ bool holdsWindows1252Character(const QString &text) {
     return std::any_of(text.cbegin(), text.cend(), [](QChar character) { return windows1252Control(character); });
 }
 
+// The title an item with no guid, id, or link was keyed by.
+const QString &keyTitle(const ParsedItem &item) { return item.keyTitle.isEmpty() ? item.title : item.keyTitle; }
+
 // The keys a readstr older than migration 19 may have given `item`, as it
 // read references from &#128; to &#159; in the feed's XML as the control
 // characters they name, which also made a reference escaped in the title a
@@ -574,11 +577,11 @@ QStringList windows1252LegacyKeys(const ParsedItem &item) {
     // holding none of the characters has no older one, which spares hashing
     // the text of every new item keyed by its guid.
     if (item.guid.size() != 64
-        || (!holdsWindows1252Character(item.title) && !holdsWindows1252Character(item.content)))
+        || (!holdsWindows1252Character(keyTitle(item)) && !holdsWindows1252Character(item.content)))
         return {};
     // An item with no title was keyed with none (finishItem()) before it
     // was shown as "Untitled".
-    QString title = item.title;
+    QString title = keyTitle(item);
     if (item.guid != FeedParser::fallbackGuid(title, item.content)) {
         if (title != QLatin1String("Untitled") || item.guid != FeedParser::fallbackGuid(QString(), item.content))
             return {};
@@ -2338,7 +2341,7 @@ int Store::saveItems(qint64 feedId, const QList<ParsedItem> &items, int *markedR
     // and in every later pass over it.
     QList<ParsedItem> incoming = items;
     for (ParsedItem &item : incoming)
-        for (QString *field : {&item.title, &item.url, &item.author, &item.summary, &item.content})
+        for (QString *field : {&item.title, &item.keyTitle, &item.url, &item.author, &item.summary, &item.content})
             *field = KeywordFilter::wellFormed(*field);
     // The keys an older readstr may have given each item
     // (windows1252LegacyKeys()), less those another item of this fetch has,
@@ -2453,9 +2456,10 @@ int Store::saveItems(qint64 feedId, const QList<ParsedItem> &items, int *markedR
         // sending it under its old key. Its row is found by the decoded key
         // and given the old one back, so the update below writes the literal
         // title to it rather than the article being added again.
-        if (isNew && item.title.contains('&') && item.guid == FeedParser::fallbackGuid(item.title, item.content)) {
+        if (const QString &title = keyTitle(item);
+            isNew && title.contains('&') && item.guid == FeedParser::fallbackGuid(title, item.content)) {
             const QString decoded =
-                FeedParser::fallbackGuid(FeedParser::decodeAddedLatin1Entities(item.title), item.content);
+                FeedParser::fallbackGuid(FeedParser::decodeAddedLatin1Entities(title), item.content);
             if (decoded != item.guid && !rekeyFrom({decoded}))
                 return -1;
         }

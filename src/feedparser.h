@@ -31,6 +31,10 @@ struct ParsedItem {
     QString mediaUrl;
     QString thumbnailUrl;
     double duration = -1;
+    // The whole title of an item keyed by it (fallbackGuid()), when `title`
+    // is cut: Store::saveItems() works out from it the keys an older readstr
+    // gave the item. It is not stored.
+    QString keyTitle = {};
 };
 
 struct ParsedFeed {
@@ -48,6 +52,12 @@ namespace FeedParser {
 inline constexpr qint64 maxBytes = 10 * 1024 * 1024;
 inline constexpr int maxItems = 1000;
 inline constexpr int maxSummaryLength = 500;
+// Qt lays out a run of text with no break in it in time that grows with its
+// square, so a title of megabytes would freeze the reader.
+inline constexpr int maxTitleLength = 1000;
+// Longer than a title's, as one author field can name every author of a paper
+// and the rules and the search look for each; it shows on a single line.
+inline constexpr int maxAuthorLength = 4000;
 
 // `base` is the URL the document came from, used to resolve relative links.
 std::optional<ParsedFeed> parse(const QByteArray &data, const QUrl &base, QString *error = nullptr);
@@ -88,6 +98,16 @@ QString fallbackGuid(const QString &title, const QString &content);
 // when one ends past the halfway point, with an ellipsis. It takes text that
 // is already plain, so a literal '<' in a text field survives.
 QString summarize(QString text);
+// The first maxLength characters of the text at most, never ending inside a
+// surrogate pair, nor, as far as Qt tells, inside what reads as one character
+// (an emoji sequence, a letter and its marks) unless that is itself too long
+// to leave out. Qt can miss an emoji sequence in text with some scripts, such
+// as Devanagari or Thai, which then ends in part of one.
+QString limited(const QString &text, int maxLength);
+// A feed's or category's name as shown: cleaned (cleanText()) and cut to
+// maxTitleLength, as one from OPML is stored as the file had it, at any
+// length. It is cut first too, so what is not shown is not cleaned.
+QString shownTitle(const QString &text);
 // Bidirectional formatting characters (embeddings, overrides, isolates, and
 // marks), which can make text read differently than it is.
 bool isBidiFormat(QChar character);

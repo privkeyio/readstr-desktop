@@ -987,7 +987,8 @@ and port may change, nothing else): one read over plain http could be
 forged, so it is followed on each refresh but not kept. Nor is a move to an
 address with a user name or password in it, or longer than 2048 characters.
 Feeds are parsed up to 1000 items, and XML that declares entities (billion
-laughs, external entities) is refused. OPML files are read up to 8 MiB, 5000
+laughs, external entities) is refused. A title is cut to 1000 characters and
+an article's authors to 4000. OPML files are read up to 8 MiB, 5000
 outlines, and 64 levels of folders.
 
 Markdown is read up to 128 KiB. One with more than 2000 list items, or with

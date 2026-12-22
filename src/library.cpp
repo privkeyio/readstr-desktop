@@ -70,7 +70,8 @@ bool saveNostr(Store &store, qint64 feedId, const QString &pubkey, const NostrRe
     const auto feed = store.feed(feedId);
     if (!feed)
         return false;
-    const QString author = feed->title != feed->url ? feed->title : QString();
+    const QString author =
+        feed->title != feed->url ? FeedParser::limited(feed->title, FeedParser::maxAuthorLength) : QString();
     *added = store.saveItems(feedId, NostrSource::articles(events, author), markedRead);
     if (*added < 0 || !store.recordFetch(feedId, {}, {}, {}))
         return false;
