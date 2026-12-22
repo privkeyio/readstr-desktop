@@ -3727,6 +3727,99 @@ private slots:
         QCOMPARE(added(24, {"Bulletin\x97"}, "Bulletin"), 1);
     }
 
+    // A row migration 15 keyed by its title with a literal "&eacute;"
+    // decoded, and not fetched since, has the content as read before
+    // migration 24 in that key too. The item finds it and gives it the key
+    // it has now, unless the row was added since migration 24 or given a key
+    // since migration 19, or another item of the fetch has, had, or may have
+    // had that key.
+    void latin1RekeyFindsARowWithItsTitleDecoded()
+    {
+        const auto entry = [](const QByteArray &title, const QByteArray &content, const QString &guid = {}) {
+            return "<item><title>" + title + "</title><description>" + content + "</description>"
+                   + (guid.isEmpty() ? QByteArray() : "<guid isPermaLink=\"false\">" + guid.toUtf8() + "</guid>")
+                   + "</item>";
+        };
+        // Saves a row as an older readstr did, read and starred, migrates it
+        // from `version`, runs `statement`, and fetches `entries`: how many
+        // are added, then the row's title, and how many rows are listed as
+        // given a key (latin1_rekeyed and windows1252_rekeyed).
+        const auto fetched = [](int version, const QString &title, const QString &content, const QByteArray &entries,
+                                const QString &statement = {}) {
+            const auto parsed = FeedParser::parse("<?xml version=\"1.0\" encoding=\"ISO-8859-1\"?><rss><channel>"
+                                                      + entries + "</channel></rss>",
+                                                  QUrl("https://a.example/feed"));
+            ParsedItem stored;
+            stored.guid = FeedParser::fallbackGuid(title, content);
+            stored.title = title;
+            stored.content = content;
+            QTemporaryDir dir;
+            const QString path = dir.path() + "/readstr.db";
+            qint64 feed = 0;
+            {
+                Store store;
+                if (!parsed || !store.open(path))
+                    return QString("not opened");
+                feed = store.addFeed("https://a.example/feed", "A");
+                if (store.saveItems(feed, {stored}) != 1 || !store.setRead(1, true) || !store.setStarred(1, true))
+                    return QString("not saved");
+            }
+            if (!rawExec(path, QString("PRAGMA user_version = %1").arg(version)).isEmpty())
+                return QString("not set back");
+            Store store;
+            if (!store.open(path) || (!statement.isEmpty() && !rawExec(path, statement).isEmpty()))
+                return QString("not migrated");
+            const int added = store.saveItems(feed, parsed->items);
+            if (store.saveItems(feed, parsed->items) != 0)
+                return QString("added twice");
+            const auto row = store.article(1);
+            if (!row || !row->read || !row->starred)
+                return QString("lost");
+            return QString("%1 %2 %3 %4")
+                .arg(added)
+                .arg(row->title)
+                .arg(rawCount(path, "SELECT COUNT(*) FROM latin1_rekeyed"))
+                .arg(rawCount(path, "SELECT COUNT(*) FROM windows1252_rekeyed"));
+        };
+        const QByteArray literal = "&amp;amp;eacute;";
+        const QString older = "it" + QString(QChar(0x92)) + "s", decoded(u"é"), left(u"1 é 0 0");
+        const QByteArray item = entry(literal, "it\x92s");
+
+        QCOMPARE(fetched(14, "&eacute;", older, item), QString("0 &eacute; 1 1"));
+        QCOMPARE(fetched(14, "&eacute; x", "x", entry(literal + "\x97x", "x")), QString(u"0 &eacute;—x 1 1"));
+        QCOMPARE(fetched(14, "&eacute; x", older, entry(literal + "\x97x", "it\x92s")), QString(u"0 &eacute;—x 1 1"));
+        const QString longer(1200, 'a');
+        QCOMPARE(fetched(14, longer + "&eacute;", older, entry(longer.toLatin1() + literal, "it\x92s")),
+                 "0 " + FeedParser::limited(longer, FeedParser::maxTitleLength) + " 1 1");
+
+        QCOMPARE(fetched(23, decoded, older, item), QString("0 &eacute; 1 1"));
+        QCOMPARE(fetched(24, decoded, older, item), left);
+        QCOMPARE(fetched(23, decoded, older, item, "INSERT INTO latin1_rekeyed (id) VALUES (1)"), QString(u"1 é 1 0"));
+        QCOMPARE(fetched(23, decoded, older, item, "INSERT INTO windows1252_rekeyed (id) VALUES (1)"),
+                 QString(u"1 é 0 1"));
+
+        // In either order: an item with the key as its guid, one that had
+        // the key, two whose titles both read as the row's, one whose own
+        // title is the literal one the row had, and one only guessed to have
+        // had the key.
+        const QByteArray dash = entry(literal + "\x97", "x");
+        const QString guid = FeedParser::fallbackGuid(decoded, older);
+        const auto both = [&](const QString &content, const QByteArray &one, const QByteArray &other,
+                              const QString &expected, const QString &title = QString(u"é")) {
+            const QString first = fetched(18, title, content, one + other);
+            const QString second = fetched(18, title, content, other + one);
+            return first == expected && second == expected ? QString() : first + ", " + second;
+        };
+        QCOMPARE(both(older, item, entry("\xE9", "it\x92s", guid), left), QString());
+        QCOMPARE(both(older, item, entry("\xE9", "it\x92s"), QString(u"1 é 1 1")), QString());
+        QCOMPARE(both("x", dash, entry(literal + "\x85", "x"), QString(u"2 é 0 0")), QString());
+        QCOMPARE(both("x", dash, entry(literal, "x"), "1 &eacute; 0 0"), QString());
+        QCOMPARE(both("x", entry(literal + "\xE9\x97", "x"), entry("\xE9" + literal, "x"), QString(u"2 éé 0 0"),
+                      QString(u"éé")),
+                 QString());
+        QCOMPARE(both(older, item, entry("\xE9", "it&#146;s"), QString(u"2 é 0 0")), QString());
+    }
+
     // A row the migration keys by its decoded title keeps the reads synced
     // under either key: one the last pulled list has under its old key is
     // remembered under the new one too, without marking the row read here,

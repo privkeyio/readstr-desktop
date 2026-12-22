@@ -733,10 +733,21 @@ std::optional<ParsedFeed> parseXml(const QByteArray &data, const QUrl &base, QSt
             return feed;
     }
     const auto older = readXml(xml, base, nullptr);
-    if (older && older->items.size() == feed->items.size())
-        for (qsizetype i = 0; i < feed->items.size(); ++i)
-            if (const QString &guid = older->items.at(i).guid; guid != feed->items.at(i).guid)
-                feed->items[i].olderGuid = guid;
+    if (!older || older->items.size() != feed->items.size())
+        return feed;
+    for (qsizetype i = 0; i < feed->items.size(); ++i) {
+        const ParsedItem &was = older->items.at(i);
+        ParsedItem &item = feed->items[i];
+        if (was.guid == item.guid)
+            continue;
+        item.olderGuid = was.guid;
+        const QString &title = was.keyTitle.isEmpty() ? was.title : was.keyTitle;
+        if (!title.contains('&'))
+            continue;
+        const QString decoded = FeedParser::decodeAddedLatin1Entities(title);
+        if (decoded != title && was.guid == FeedParser::fallbackGuid(title, was.content))
+            item.olderDecodedGuid = FeedParser::fallbackGuid(decoded, was.content);
+    }
     return feed;
 }
 

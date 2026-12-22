@@ -2288,7 +2288,8 @@ int Store::saveItems(qint64 feedId, const QList<ParsedItem> &items, int *markedR
         return -1;
     }
     StoreQuery exists(m_db), upsert(m_db), version(m_db), replace(m_db), index(m_db), synced(m_db), rekey(m_db),
-        rekeyedRead(m_db), legacy(m_db), rekeyed(m_db), latin1Rekey(m_db), latin1Rekeyed(m_db);
+        rekeyedRead(m_db), legacy(m_db), rekeyed(m_db), latin1Rekey(m_db), latin1Rekeyed(m_db),
+        latin1DecodedRekey(m_db);
     synced.prepare(QStringLiteral("SELECT 1 FROM sync_read WHERE guid = ?"));
     // A row listed in windows1252_rekeyed already has the key of the text
     // it holds now, so it is not given another. Otherwise an item titled
@@ -2311,6 +2312,12 @@ int Store::saveItems(qint64 feedId, const QList<ParsedItem> &items, int *markedR
                                        " AND id <= (SELECT last_item FROM latin1_rekey)"
                                        " AND id NOT IN (SELECT id FROM latin1_rekeyed)"));
     latin1Rekeyed.prepare(QStringLiteral("INSERT OR IGNORE INTO latin1_rekeyed (id) VALUES (?)"));
+    // For a key with its title decoded (olderDecodedGuid), which, as in
+    // `rekey`, is not that of a row listed in windows1252_rekeyed.
+    latin1DecodedRekey.prepare(QStringLiteral("UPDATE items SET guid = ? WHERE feed_id = ? AND guid = ?"
+                                              " AND id <= (SELECT last_item FROM latin1_rekey)"
+                                              " AND id NOT IN (SELECT id FROM latin1_rekeyed)"
+                                              " AND id NOT IN (SELECT id FROM windows1252_rekeyed)"));
     exists.prepare(QStringLiteral("SELECT id, CAST(title AS BLOB), CAST(author AS BLOB), CAST(summary AS BLOB),"
                                   " CAST(content AS BLOB), address, CAST(url AS BLOB), filter_flags FROM items"
                                   " WHERE feed_id = ? AND guid = ?"));
@@ -2375,7 +2382,10 @@ int Store::saveItems(qint64 feedId, const QList<ParsedItem> &items, int *markedR
     // control character a space, so "Bulletin\x97", "Bulletin\x85", and
     // "Bulletin" with the same content all had one key. Two items with the
     // same one take no row either, nor does an item whose olderGuid is the
-    // guid another item of this fetch has.
+    // guid another item of this fetch has. An item's olderDecodedGuid is a
+    // guess as well, so it is claimed with the others, unless its olderGuid
+    // is another item's guid: the row is then that item's to find by its
+    // own decoded title.
     QList<QStringList> olderKeys(incoming.size());
     QHash<QString, QString> claimedBy, olderGuids;
     QSet<QString> fetchedGuids;
@@ -2391,16 +2401,38 @@ int Store::saveItems(qint64 feedId, const QList<ParsedItem> &items, int *markedR
         const QString claim = olderGuids.value(item.olderGuid, item.guid);
         olderGuids.insert(item.olderGuid, claim == item.guid ? claim : QString());
     }
+    const auto claimKey = [&claimedBy](const QString &key, const QString &guid) {
+        const auto claim = claimedBy.constFind(key);
+        if (claim == claimedBy.cend())
+            claimedBy.insert(key, guid);
+        else if (*claim != guid)
+            claimedBy[key].clear();
+    };
+    // The key migration 15 gave an item keyed by its title, or an empty one
+    // when the title holds no reference or the item is keyed otherwise.
+    const auto decodedKey = [](const ParsedItem &item) {
+        const QString &title = keyTitle(item);
+        if (!title.contains('&') || item.guid != FeedParser::fallbackGuid(title, item.content))
+            return QString();
+        return FeedParser::fallbackGuid(FeedParser::decodeAddedLatin1Entities(title), item.content);
+    };
+    QSet<QString> olderDecoded;
+    for (const ParsedItem &item : std::as_const(incoming)) {
+        const QString &key = item.olderDecodedGuid;
+        if (key.isEmpty() || isFetched(key) || olderGuids.contains(key) || isFetched(item.olderGuid))
+            continue;
+        olderDecoded.insert(key);
+        claimKey(key, item.guid);
+    }
+    if (!olderDecoded.isEmpty())
+        for (const ParsedItem &item : std::as_const(incoming))
+            if (const QString key = decodedKey(item); olderDecoded.contains(key))
+                claimKey(key, item.guid);
     for (qsizetype i = 0; i < incoming.size(); ++i) {
         QStringList older = windows1252LegacyKeys(incoming.at(i));
         older.removeIf([&](const QString &key) { return isFetched(key) || olderGuids.contains(key); });
-        for (const QString &key : std::as_const(older)) {
-            const auto claim = claimedBy.constFind(key);
-            if (claim == claimedBy.cend())
-                claimedBy.insert(key, incoming.at(i).guid);
-            else if (*claim != incoming.at(i).guid)
-                claimedBy[key].clear();
-        }
+        for (const QString &key : std::as_const(older))
+            claimKey(key, incoming.at(i).guid);
         olderKeys[i] = older;
     }
     for (qsizetype i = 0; i < incoming.size(); ++i) {
@@ -2447,9 +2479,9 @@ int Store::saveItems(qint64 feedId, const QList<ParsedItem> &items, int *markedR
             return failed(exists);
         bool isNew = !exists.next();
         // Gives the row under the first of `oldKeys` the item's key, with
-        // `statement` (rekey or latin1Rekey), marks it read if the last
-        // synced reads list has that key (rekeyedRead), and reads that row
-        // in its place when one was found.
+        // `statement` (rekey, latin1Rekey, or latin1DecodedRekey), marks it
+        // read if the last synced reads list has that key (rekeyedRead), and
+        // reads that row in its place when one was found.
         const auto rekeyFrom = [&](const QStringList &oldKeys, StoreQuery &statement) {
             exists.finish();
             bool found = false;
@@ -2489,22 +2521,25 @@ int Store::saveItems(qint64 feedId, const QList<ParsedItem> &items, int *markedR
         // sending it under its old key. Its row is found by the decoded key
         // and given the old one back, so the update below writes the literal
         // title to it rather than the article being added again. A key that
-        // another item of this fetch has, or had (olderGuid), is left to it.
-        if (const QString &title = keyTitle(item);
-            isNew && title.contains('&') && item.guid == FeedParser::fallbackGuid(title, item.content)) {
-            const QString decoded =
-                FeedParser::fallbackGuid(FeedParser::decodeAddedLatin1Entities(title), item.content);
-            if (decoded != item.guid && !isFetched(decoded) && !olderGuids.contains(decoded)
-                && !rekeyFrom({decoded}, rekey))
-                return -1;
-        }
+        // another item of this fetch has, or had (olderGuid), is left to it,
+        // and one another may have had too (olderDecodedGuid) takes no row.
+        if (const QString decoded = isNew ? decodedKey(item) : QString();
+            !decoded.isEmpty() && decoded != item.guid && !isFetched(decoded) && !olderGuids.contains(decoded)
+            && (!olderDecoded.contains(decoded) || claimedBy.value(decoded) == item.guid)
+            && !rekeyFrom({decoded}, rekey))
+            return -1;
         // An item of a feed that declares Latin-1 has its row under the key
         // a readstr older than migration 24 gave it. That row is found, as
         // below, even if it was given a key since migration 19, and takes
-        // the one the item has now, for good.
-        if (isNew && !item.olderGuid.isEmpty() && olderGuids.value(item.olderGuid) == item.guid
-            && !isFetched(item.olderGuid)) {
-            if (!rekeyFrom({item.olderGuid}, latin1Rekey))
+        // the one the item has now, for good. So does one still under the
+        // key migration 15 gave it, when no other item may have had that.
+        if (isNew && !item.olderGuid.isEmpty()) {
+            if (olderGuids.value(item.olderGuid) == item.guid && !isFetched(item.olderGuid)
+                && !rekeyFrom({item.olderGuid}, latin1Rekey))
+                return -1;
+            if (isNew && olderDecoded.contains(item.olderDecodedGuid)
+                && claimedBy.value(item.olderDecodedGuid) == item.guid
+                && !rekeyFrom({item.olderDecodedGuid}, latin1DecodedRekey))
                 return -1;
             if (!isNew) {
                 for (StoreQuery *listed : {&rekeyed, &latin1Rekeyed}) {
@@ -2643,6 +2678,7 @@ int Store::saveItems(qint64 feedId, const QList<ParsedItem> &items, int *markedR
     legacy.finish();
     latin1Rekey.finish();
     latin1Rekeyed.finish();
+    latin1DecodedRekey.finish();
     if (!commit())
         return -1;
     if (markedRead)

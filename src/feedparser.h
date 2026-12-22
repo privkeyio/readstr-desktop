@@ -40,6 +40,10 @@ struct ParsedItem {
     // control characters: Store::saveItems() finds the item's row by it. It
     // is not stored.
     QString olderGuid = {};
+    // The key migration 15 gave the item's row in place of olderGuid, when
+    // its title as read then holds an entity's name literally: that title
+    // with the name decoded, and the content as read then. It is not stored.
+    QString olderDecodedGuid = {};
 };
 
 struct ParsedFeed {
