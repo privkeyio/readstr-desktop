@@ -35095,6 +35095,128 @@ fi
         QCOMPARE(server.requests.size(), asked + 2);
     }
 
+    // A cached thumbnail that does not decode goes, and is fetched again
+    // once, but is left as it is while images are not shown.
+    void backendRefetchesACachedThumbnailThatDoesNotDecode_data()
+    {
+        QTest::addColumn<QByteArray>("data");
+        const QByteArray whole = jpeg(320, 200);
+        const qsizetype frame = whole.indexOf(QByteArray("\xff\xc0", 2));
+        const qsizetype scan = whole.indexOf(QByteArray("\xff\xda", 2));
+        QVERIFY(frame > 0 && scan > frame);
+        // It decodes, mostly blank, but to more pixels than are ever stored.
+        QByteArray huge = whole;
+        huge.replace(frame + 5, 4, QByteArray("\x1f\xff\x1f\xff", 4));
+        QTest::newRow("not a JPEG") << QByteArray(100, 'x');
+        QTest::newRow("empty") << QByteArray();
+        QTest::newRow("cut in the header") << whole.left(scan);
+        QTest::newRow("more pixels than are stored") << huge;
+    }
+
+    void backendRefetchesACachedThumbnailThatDoesNotDecode()
+    {
+        QFETCH(QByteArray, data);
+        QTemporaryDir dir;
+        const EnvironmentGuard guard({"READSTR_HOME"});
+        qputenv("READSTR_HOME", dir.path().toUtf8());
+        FakeHttpServer server;
+        server.serve("/back.png", png(320, 200), "image/png");
+        server.serve("/bad.png", "not an image", "image/png");
+        seedVideos(server.url("/back.png"), server.url("/bad.png"));
+        const QString back = Thumbnails::cachePath(server.url("/back.png"));
+        const QString bad = Thumbnails::cachePath(server.url("/bad.png"));
+        QVERIFY(QDir().mkpath(QFileInfo(back).absolutePath()));
+        const auto spoil = [&data](const QString &path) {
+            QFile file(path);
+            return file.open(QIODevice::WriteOnly) && file.write(data) == data.size();
+        };
+        QVERIFY(spoil(back));
+        QVERIFY(spoil(bad));
+        Backend backend;
+        Thumbnails::Limits limits;
+        limits.publicHostsOnly = false;
+        backend.setThumbnailLimits(limits);
+        QSignalSpy changed(&backend, &Backend::thumbnailChanged);
+
+        // Images are not shown: neither fetched nor removed.
+        backend.selectArticle(0);
+        QTest::qWait(100);
+        QVERIFY(server.requests.isEmpty());
+        QVERIFY(QFile::exists(back));
+        QCOMPARE(QFileInfo(back).size(), data.size());
+
+        // The broken one never shows, and the good one replaces it.
+        backend.loadArticleImages();
+        QVERIFY(!backend.articleThumbnail().isValid());
+        QTRY_COMPARE(backend.articleThumbnail(), QUrl::fromLocalFile(back));
+        QCOMPARE(changed.count(), 1);
+        QCOMPARE(QImage(back).size(), QSize(320, 200));
+        QCOMPARE(server.requests.size(), 1);
+        // From the cache from then on.
+        backend.selectArticle(2);
+        backend.selectArticle(0);
+        backend.loadArticleImages();
+        QCOMPARE(backend.articleThumbnail(), QUrl::fromLocalFile(back));
+        QTest::qWait(100);
+        QCOMPARE(server.requests.size(), 1);
+        // So is one of the largest size a thumbnail is stored at.
+        const QByteArray largest = jpeg(limits.maxWidth, limits.maxDimension);
+        {
+            QFile file(back);
+            QVERIFY(file.open(QIODevice::WriteOnly) && file.write(largest) == largest.size());
+        }
+        backend.selectArticle(2);
+        backend.selectArticle(0);
+        backend.loadArticleImages();
+        QCOMPARE(backend.articleThumbnail(), QUrl::fromLocalFile(back));
+        QCOMPARE(QFileInfo(back).size(), largest.size());
+        QCOMPARE(server.requests.size(), 1);
+
+        // One the server has no image for either is asked for once.
+        backend.selectArticle(1);
+        backend.loadArticleImages();
+        QTRY_COMPARE(server.requests.size(), 2);
+        QTest::qWait(300);
+        QCOMPARE(server.requests.size(), 2);
+        QVERIFY(!backend.articleThumbnail().isValid());
+        QVERIFY(!QFile::exists(bad));
+    }
+
+    // One that cannot be removed is not shown, and not asked for either.
+    void backendShowsNoBrokenThumbnailItCannotRemove()
+    {
+        if (::geteuid() == 0)
+            QSKIP("root removes files from a read-only directory");
+        QTemporaryDir dir;
+        const EnvironmentGuard guard({"READSTR_HOME"});
+        qputenv("READSTR_HOME", dir.path().toUtf8());
+        FakeHttpServer server;
+        server.serve("/back.png", png(320, 200), "image/png");
+        seedVideos(server.url("/back.png"), server.url("/other.png"));
+        const QString back = Thumbnails::cachePath(server.url("/back.png"));
+        const QString cache = QFileInfo(back).absolutePath();
+        QVERIFY(QDir().mkpath(cache));
+        QFile file(back);
+        QVERIFY(file.open(QIODevice::WriteOnly) && file.write("broken") == 6);
+        file.close();
+        Settings().setLoadRemoteImages(true);
+        Backend backend;
+        Thumbnails::Limits limits;
+        limits.publicHostsOnly = false;
+        backend.setThumbnailLimits(limits);
+        QSignalSpy changed(&backend, &Backend::thumbnailChanged);
+        QVERIFY(QFile::setPermissions(cache, QFileDevice::ReadOwner | QFileDevice::ExeOwner));
+        const auto writable = qScopeGuard([&cache] {
+            QFile::setPermissions(cache, QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner);
+        });
+        backend.selectArticle(0);
+        QTest::qWait(300);
+        QVERIFY(QFile::exists(back));
+        QVERIFY(!backend.articleThumbnail().isValid());
+        QCOMPARE(changed.count(), 0);
+        QVERIFY(server.requests.isEmpty());
+    }
+
     // A video's thumbnail is held to the same choices as an article's
     // images: with them off nothing is asked, nor shown from the cache,
     // until this video's is loaded, and a change takes effect at once.
