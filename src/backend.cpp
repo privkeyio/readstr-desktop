@@ -937,7 +937,17 @@ void Backend::updateThumbnail() {
     m_thumbnailSource = source;
     const quint64 request = ++m_thumbnailRequest;
     const QUrl url(source);
-    const QUrl hit = source.isEmpty() ? QUrl() : Thumbnails::cached(url);
+    // A file that does not decode, or has more pixels than are ever stored,
+    // is no thumbnail and goes, as an article's image does.
+    const auto usable = [this](const QUrl &file) {
+        const QString path = file.toLocalFile();
+        const Thumbnails::Limits limits = m_thumbnails->limits();
+        if (!file.isValid() || Thumbnails::decodes(path, qint64(limits.maxWidth) * limits.maxDimension))
+            return file;
+        QFile::remove(path);
+        return QUrl();
+    };
+    const QUrl hit = source.isEmpty() ? QUrl() : usable(Thumbnails::cached(url));
     setThumbnail(hit);
     // Only the open video's thumbnail is fetched: leaving it, no longer
     // showing images, or opening one whose thumbnail is cached, drops the
@@ -947,9 +957,12 @@ void Backend::updateThumbnail() {
         return;
     }
     // A failed one shows no thumbnail, and nothing else: the video still plays.
-    m_thumbnails->fetch(url, [this, request](const QUrl &file) {
+    m_thumbnails->fetch(url, [this, request, usable](const QUrl &fetched) {
         if (m_closing || request != m_thumbnailRequest)
             return;
+        // Checked too, as this is the broken copy again if it could not be
+        // removed.
+        const QUrl file = usable(fetched);
         // Forgotten when it failed, so choosing the video again tries again
         // rather than finding its URL already handled.
         if (!file.isValid())

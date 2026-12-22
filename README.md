@@ -111,7 +111,7 @@ come through the same guarded fetcher as video thumbnails (see Limits), are
 re-encoded as JPEG into the cache, and the window shows only those local
 copies: the rich text view itself never loads anything, so an image that
 fails or is refused stays a link. A cached copy that does not decode is
-deleted, and the image fetched again, once. An image's address is its `srcset`'s
+deleted, and the image or thumbnail fetched again, once. An image's address is its `srcset`'s
 candidate closest to 1600 pixels wide (or a lazy loader's `data-srcset`),
 else its `data-src`, else its `src`; it is shown as wide as it is, up to the
 reader's width. GIF and WebP show their first frame, and SVG is never
