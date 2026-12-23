@@ -124,6 +124,7 @@
   "Last published %1": "Última publicação: %1",
   "Publish now": "Publicar agora",
   "Cannot change what is published: %1": "Não foi possível alterar o que é publicado: %1",
+  "Read status is not published until Readstr restarts, as turning it off cannot be saved: %1": "O status de leitura não será publicado até o Readstr reiniciar, pois não foi possível salvar a desativação: %1",
   "the pull before it failed: %1": "a busca anterior falhou: %1",
   "the relays hold a subscription list this app cannot read, so it is not replaced": "os relays têm uma lista de assinaturas que este app não consegue ler, então ela não é substituída",
   "the relays hold a read status this app cannot read, so it is not replaced": "os relays têm um status de leitura que este app não consegue ler, então ele não é substituído",

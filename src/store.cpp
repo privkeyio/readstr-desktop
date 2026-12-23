@@ -47,9 +47,60 @@
 // bound as U+FFFD, as KeywordFilter::wellFormed() gives it to the rules;
 // that comes first, so the mark is looked for in the text as bound. Every
 // query of the store is a StoreQuery, so no bind can miss either.
+//
+// Nor can a write miss the check of the schema version: a newer readstr may
+// migrate the library while this one has it open, and what this one then
+// writes would follow rules the library has left behind. The version is read
+// under the write lock, which a migration holds until its version is
+// written, once for each transaction. A write outside of one is given its
+// own, which SQLite would have done anyway. Any statement not known to only
+// read counts as a write. Some errors make SQLite roll the transaction back
+// by itself, and a write after that would run outside of it, unchecked: once
+// a statement of a transaction fails, no other writes until its ROLLBACK.
+//
+// A write refused keeps its positional binds, which only running it resets:
+// prepare() it again before binding it again.
 class StoreQuery : public QSqlQuery {
 public:
-    using QSqlQuery::QSqlQuery;
+    explicit StoreQuery(StoreDatabase &db) : QSqlQuery(db), m_db(db) {}
+
+    bool prepare(const QString &sql) {
+        m_refusal = {};
+        m_writes = writes(sql);
+        return QSqlQuery::prepare(sql);
+    }
+    bool exec() {
+        return guarded([this] { return QSqlQuery::exec(); });
+    }
+    bool exec(const QString &sql) {
+        using Held = StoreDatabase::Held;
+        m_writes = writes(sql);
+        if (m_writes)
+            return guarded([this, &sql] { return QSqlQuery::exec(sql); });
+        m_refusal = {};
+        const bool ok = QSqlQuery::exec(sql);
+        noteFailure();
+        if (sql == QLatin1String("BEGIN IMMEDIATE") && ok) {
+            m_db.held = Held::WriteLock;
+            if (!knowsVersion()) {
+                StoreQuery(m_db).exec(QStringLiteral("ROLLBACK"));
+                return false;
+            }
+        } else if (sql == QLatin1String("BEGIN") && ok) {
+            m_db.held = Held::Snapshot;
+        } else if ((sql == QLatin1String("COMMIT") && ok) || sql == QLatin1String("ROLLBACK")) {
+            // A ROLLBACK fails only when SQLite has rolled back already.
+            m_db.held = Held::Nothing;
+        }
+        return ok;
+    }
+    bool next() {
+        const bool ok = QSqlQuery::next();
+        noteFailure();
+        return ok;
+    }
+    bool execBatch(BatchExecutionMode mode = ValuesAsRows) = delete;
+    QSqlError lastError() const { return m_refusal.isValid() ? m_refusal : QSqlQuery::lastError(); }
 
     void addBindValue(const QVariant &value, QSql::ParamType type = QSql::In) {
         QSqlQuery::addBindValue(bindable(value), type);
@@ -75,6 +126,66 @@ private:
             return QString(QChar::ByteOrderMark) + text;
         return text.constData() == original.constData() ? value : QVariant(text);
     }
+
+    static bool writes(const QString &sql) {
+        // The last two are open()'s, in the connection's own temporary schema.
+        for (const char *start : {"SELECT ", "PRAGMA ", "BEGIN", "COMMIT", "ROLLBACK", "CREATE VIRTUAL TABLE temp.",
+                                  "DROP TABLE temp."})
+            if (sql.startsWith(QLatin1String(start)))
+                return false;
+        return true;
+    }
+
+    // The first error of the transaction is the one its later writes give.
+    void noteFailure() {
+        using Held = StoreDatabase::Held;
+        if ((m_db.held != Held::WriteLock && m_db.held != Held::Snapshot) || !QSqlQuery::lastError().isValid())
+            return;
+        m_db.held = Held::Failed;
+        m_db.failure = QSqlQuery::lastError();
+    }
+
+    template <typename Run>
+    bool guarded(Run statement) {
+        using Held = StoreDatabase::Held;
+        const auto run = [this, &statement] {
+            const bool ok = statement();
+            noteFailure();
+            return ok;
+        };
+        m_refusal = {};
+        if (!m_writes || m_db.held == Held::WriteLock)
+            return run();
+        if (m_db.held == Held::Failed) {
+            m_refusal = m_db.failure;
+            return false;
+        }
+        // The version is the snapshot's, and SQLite refuses a write from one
+        // that anything was committed after (SQLITE_BUSY_SNAPSHOT).
+        if (m_db.held == Held::Snapshot)
+            return knowsVersion() && run();
+        StoreQuery transaction(m_db);
+        if (!transaction.exec(QStringLiteral("BEGIN IMMEDIATE"))) {
+            m_refusal = transaction.lastError();
+            return false;
+        }
+        const bool ok = run();
+        if (ok && transaction.exec(QStringLiteral("COMMIT")))
+            return true;
+        if (ok)
+            m_refusal = transaction.lastError();
+        transaction.exec(QStringLiteral("ROLLBACK"));
+        return false;
+    }
+
+    // Whether this readstr knows the library's schema version; if not, why
+    // is in lastError().
+    bool knowsVersion();
+
+    StoreDatabase &m_db;
+    bool m_writes = false;
+    // Why the statement was not run, or not committed.
+    QSqlError m_refusal;
 };
 
 namespace {
@@ -878,7 +989,7 @@ QVariant timestamp(const QDateTime &time) {
     return time.isValid() ? QVariant(time.toSecsSinceEpoch()) : QVariant(QMetaType::fromType<qint64>());
 }
 
-QByteArray sqliteVersion(const QSqlDatabase &db) {
+QByteArray sqliteVersion(StoreDatabase &db) {
     StoreQuery query(db);
     return query.exec(QStringLiteral("SELECT sqlite_version()")) && query.next() ? query.value(0).toByteArray()
                                                                               : QByteArrayLiteral("unknown version");
@@ -905,6 +1016,19 @@ QVariant jsonList(const QStringList &values) {
         return QVariant(QMetaType::fromType<QString>());
     return jsonText(QJsonDocument(QJsonArray::fromStringList(values)));
 }
+}
+
+bool StoreQuery::knowsVersion() {
+    StoreQuery version(m_db);
+    if (!version.exec(QStringLiteral("PRAGMA user_version")) || !version.next())
+        m_refusal = version.lastError().isValid()
+                        ? version.lastError()
+                        : QSqlError(QString(), QStringLiteral("cannot read the schema version"), QSqlError::UnknownError);
+    else if (version.value(0).toInt() > migrations.size())
+        m_refusal = QSqlError(
+            QString(), QStringLiteral("the library was updated by a newer Readstr; restart Readstr to go on using it"),
+            QSqlError::UnknownError);
+    return !m_refusal.isValid();
 }
 
 Store::Store() : m_connection(QStringLiteral("readstr-store-%1").arg(connectionCounter++)) {}
@@ -1025,6 +1149,7 @@ bool Store::connect(const QString &path, bool readOnly) {
     if (!m_db.isValid())
         m_db = QSqlDatabase::addDatabase(QStringLiteral("QSQLITE"), m_connection);
     m_db.close();
+    m_db.held = StoreDatabase::Held::Nothing;
     m_db.setDatabaseName(path);
     // Read-only also keeps SQLite from creating the file, and NOFOLLOW from
     // opening a symlink put in its place, or in its directories', since
@@ -1132,6 +1257,8 @@ int Store::schemaVersion() {
     return query.exec(QStringLiteral("PRAGMA user_version")) && query.next() ? query.value(0).toInt() : -1;
 }
 
+bool Store::isNewer() { return schemaVersion() > migrations.size(); }
+
 bool Store::begin() {
     // IMMEDIATE takes the write lock up front, so what a transaction reads
     // cannot go stale before it writes (SQLITE_BUSY_SNAPSHOT under WAL); a
@@ -1174,20 +1301,21 @@ bool Store::migrate() {
     int current = schemaVersion();
     if (current == migrations.size())
         return true;
+    // Said in a window already running too, when it opens the library late.
+    if (current > migrations.size())
+        return fail(QStringLiteral("the library was written by a newer readstr (schema %1, this one knows %2); if "
+                                   "Readstr was just updated, restart it")
+                        .arg(current)
+                        .arg(migrations.size()));
     // Another process may be migrating the same file, so the version that
-    // decides what to run is read again under the write lock.
+    // decides what to run is read again under the write lock; begin()
+    // refuses one above what this readstr knows.
     if (!begin())
         return false;
     current = schemaVersion();
     if (current < 0) {
         rollback();
         return fail(QStringLiteral("cannot read the schema version"));
-    }
-    if (current > migrations.size()) {
-        rollback();
-        return fail(QStringLiteral("the library was written by a newer readstr (schema %1, this one knows %2)")
-                        .arg(current)
-                        .arg(migrations.size()));
     }
     StoreQuery query(m_db);
     // A fill indexes with this readstr's code, so one already done here
@@ -2770,7 +2898,7 @@ Article articleFrom(const StoreQuery &query) {
 // others canonically equivalent to each of its own (scopeSql()); none for a
 // filter of no tags. Should they not be read, the filter's tags match only as spelled,
 // and the query they are read for fails as this one did, with its error.
-QStringList storedTags(const QSqlDatabase &db, const ArticleFilter &filter) {
+QStringList storedTags(StoreDatabase &db, const ArticleFilter &filter) {
     QStringList tags;
     if (filter.tags.isEmpty())
         return tags;

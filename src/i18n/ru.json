@@ -215,6 +215,7 @@
   "Last published %1": "Последняя публикация: %1",
   "Publish now": "Опубликовать сейчас",
   "Cannot change what is published: %1": "Не удаётся изменить, что публикуется: %1",
+  "Read status is not published until Readstr restarts, as turning it off cannot be saved: %1": "Статус прочтения не публикуется до перезапуска Readstr, так как отключение не удаётся сохранить: %1",
   "the pull before it failed: %1": "загрузка перед ней не удалась: %1",
   "the relays hold a subscription list this app cannot read, so it is not replaced": "на релеях лежит список подписок, который это приложение не может прочитать, поэтому он не заменяется",
   "the relays hold a read status this app cannot read, so it is not replaced": "на релеях лежит статус прочтения, который это приложение не может прочитать, поэтому он не заменяется",
