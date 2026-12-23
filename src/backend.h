@@ -251,7 +251,9 @@ public:
     // As shown: without credentials, and a long one without its middle.
     QString articleUrl() const;
     QVariant articlePublished() const;
-    QString articleHtml() const { return m_articleHtml; }
+    // Read whenever the reader lays the article out, a theme's new accent
+    // included, so an image whose cached copy has gone since is a link again.
+    QString articleHtml();
     bool articleRead() const { return m_article.read; }
     bool articleStarred() const { return m_article.starred; }
     bool articleIsVideo() const { return !m_article.mediaUrl.isEmpty(); }

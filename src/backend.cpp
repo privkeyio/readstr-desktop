@@ -771,6 +771,21 @@ void Backend::renderArticle() {
     m_articleImages = found;
 }
 
+QString Backend::articleHtml() {
+    // Qt would show its icon for a missing image, stretched to the width of
+    // the one that was there. At most limits().maxImages files to look for.
+    // Each gives its pixels back to the budget, for one still to arrive.
+    const auto gone = [this](const auto &image) {
+        if (QFileInfo(image->file.toLocalFile()).isFile())
+            return false;
+        m_imagePixels -= image->pixels;
+        return true;
+    };
+    if (m_localImages.removeIf(gone) > 0)
+        renderArticle();
+    return m_articleHtml;
+}
+
 void Backend::orientParagraphs(QQuickTextDocument *document) const {
     QTextDocument *text = document ? document->textDocument() : nullptr;
     if (!text)
@@ -874,7 +889,7 @@ bool Backend::updateImages(bool announce) {
             return false;
         }
         m_imagePixels += pixels;
-        m_localImages.insert(source, {file, size.width()});
+        m_localImages.insert(source, {file, size.width(), pixels});
         return true;
     };
     // Each source as the URL it is fetched and cached by, with every source

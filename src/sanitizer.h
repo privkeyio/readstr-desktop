@@ -60,6 +60,8 @@ struct LocalImage {
     QUrl file;
     // Its width in pixels, at most the text's width when shown; 0 if unknown.
     int width = 0;
+    // The pixels it takes of the caller's budget; not used here.
+    qint64 pixels = 0;
 };
 
 struct Images {

@@ -37712,6 +37712,134 @@ fi
         QCOMPARE(server.requests.size(), 2);
     }
 
+    // A cached image removed while its article is open (the cache cleared,
+    // or pruned by another readstr) is a link once the article is laid out
+    // again, as for a theme's new accent, and not Qt's stretched icon for a
+    // missing image. One still cached stays.
+    void readerShowsALinkForAnImageGoneFromTheCache()
+    {
+        QTemporaryDir dir;
+        const EnvironmentGuard guard({"READSTR_HOME"});
+        qputenv("READSTR_HOME", dir.path().toUtf8());
+        const QString gone = "https://img.invalid/gone.png", kept = "https://img.invalid/kept.png";
+        seedImageArticles({("<p>x<img src=\"" + gone + "\" alt=z></p>").repeated(3) + "<p>y<img src=\"" + kept
+                           + "\" alt=k></p>"});
+        const QString path = Thumbnails::cachePath(QUrl(gone), "images");
+        QVERIFY(QDir().mkpath(QFileInfo(path).absolutePath()));
+        write(path, jpeg(320, 200));
+        write(Thumbnails::cachePath(QUrl(kept), "images"), jpeg(300, 100));
+        Settings().setLoadRemoteImages(true);
+        write(dir.path() + "/language", "en");
+        QTest::failOnWarning(QRegularExpression("Binding loop|qrc:/|QQuickPixmap"));
+        const QByteArray colors = "background = \"#1a1b26\"\nforeground = \"#c0caf5\"\naccent = \"#7aa2f7\"\n";
+        QVERIFY(QDir(dir.path()).mkpath("current/theme"));
+        write(dir.path() + "/current/theme/colors.toml", colors);
+        Theme theme(dir.path() + "/current");
+        LoadedWindow loaded(dir.path() + "/language", &theme);
+        QVERIFY(loaded.window);
+        QVERIFY(QTest::qWaitForWindowExposed(loaded.window));
+        loaded.backend->selectArticle(0);
+        QQuickItem *body = loaded.window->findChild<QQuickItem *>("articleBody");
+        QVERIFY(body);
+        const auto images = [body] { return body->property("text").toString().count("<img src=\"file:"); };
+        QTRY_COMPARE(images(), 4);
+        QTRY_VERIFY(body->property("contentHeight").toReal() > 700);
+
+        QVERIFY(QFile::remove(path));
+        write(dir.path() + "/current/theme/colors.toml", QByteArray(colors).replace("#7aa2f7", "#9ece6a"));
+        QTRY_COMPARE(theme.accent(), QString("#9ece6a"));
+        QCOMPARE(images(), 1);
+        auto *document = body->property("textDocument").value<QQuickTextDocument *>()->textDocument();
+        QCOMPARE(document->toPlainText().count("[image: z]"), 3);
+        const qreal height = body->property("contentHeight").toReal();
+        QVERIFY2(height > 100 && height < 400, qPrintable(QString::number(height)));
+    }
+
+    // An image gone from the cache gives its pixels back to the article's
+    // budget: one that arrives later shows in its place, and the same one
+    // arriving again is counted once.
+    void imageGoneFromTheCacheLeavesTheBudget_data()
+    {
+        QTest::addColumn<bool>("returns");
+        QTest::newRow("another arrives") << false;
+        QTest::newRow("the same arrives again") << true;
+    }
+    void imageGoneFromTheCacheLeavesTheBudget()
+    {
+        QFETCH(bool, returns);
+        QTemporaryDir dir;
+        const EnvironmentGuard guard({"READSTR_HOME"});
+        qputenv("READSTR_HOME", dir.path().toUtf8());
+        FakeHttpServer server;
+        server.serve("/late.png", png(1600, 2500), "image/png");
+        // The cached ones fill the budget to the pixel.
+        const QByteArray big = jpeg(1600, 2500);
+        const int count = int(Backend::maxArticleImagePixels / (1600 * 2500));
+        QCOMPARE(qint64(count) * 1600 * 2500, Backend::maxArticleImagePixels);
+        QVERIFY(QDir().mkpath(QFileInfo(Thumbnails::cachePath(QUrl("https://img.invalid/0.png"), "images")).path()));
+        QString html;
+        for (int i = 0; i < count; ++i) {
+            const QString url = QString("https://img.invalid/%1.png").arg(i);
+            write(Thumbnails::cachePath(QUrl(url), "images"), big);
+            html += "<p>x<img src=\"" + url + "\" alt=big></p>";
+        }
+        seedImageArticles({html + "<p>x<img src=\"" + server.url("/late.png").toString() + "\" alt=late></p>"});
+        Settings().setLoadRemoteImages(true);
+        Backend backend;
+        Thumbnails::Limits limits = Backend::imageLimits();
+        limits.publicHostsOnly = false;
+        backend.setImageLimits(limits);
+        const auto shown = [&backend] { return int(backend.articleHtml().count("<img src=\"file:")); };
+
+        // Nothing fetched arrives before the event loop runs again.
+        backend.selectArticle(0);
+        QCOMPARE(shown(), count);
+        const QString path = Thumbnails::cachePath(QUrl("https://img.invalid/0.png"), "images");
+        QVERIFY(QFile::remove(path));
+        QCOMPARE(shown(), count - 1);
+        if (returns)
+            write(path, big);
+        QTRY_COMPARE_WITH_TIMEOUT(shown(), count, 20000);
+        QTRY_VERIFY(Thumbnails::cached(server.url("/late.png"), "images").isValid());
+        QTest::qWait(400);
+        QCOMPARE(shown(), count);
+        QCOMPARE(backend.articleHtml().count("[image: big]"), returns ? 0 : 1);
+        QCOMPARE(backend.articleHtml().count("[image: late]"), returns ? 1 : 0);
+    }
+
+    // Something other than a file where the cached copy was is no image
+    // either, as when the cache is looked in.
+    void imageReplacedInTheCacheByNoFileIsALink_data()
+    {
+        QTest::addColumn<bool>("fifo");
+        QTest::newRow("directory") << false;
+        QTest::newRow("fifo") << true;
+    }
+    void imageReplacedInTheCacheByNoFileIsALink()
+    {
+        QFETCH(bool, fifo);
+        QTemporaryDir dir;
+        const EnvironmentGuard guard({"READSTR_HOME"});
+        qputenv("READSTR_HOME", dir.path().toUtf8());
+        const QString url = "https://img.invalid/a.png";
+        const QString path = Thumbnails::cachePath(QUrl(url), "images");
+        QVERIFY(QDir().mkpath(QFileInfo(path).path()));
+        write(path, jpeg(320, 200));
+        seedImageArticles({"<p>x<img src=\"" + url + "\" alt=a></p>"});
+        Settings().setLoadRemoteImages(true);
+        Backend backend;
+        backend.selectArticle(0);
+        QVERIFY(backend.articleHtml().contains("<img src=\"file:"));
+
+        QVERIFY(QFile::remove(path));
+        if (fifo)
+            QVERIFY(::mkfifo(QFile::encodeName(path).constData(), 0600) == 0);
+        else
+            QVERIFY(QDir().mkdir(path));
+        QVERIFY(!backend.articleHtml().contains("<img"));
+        QVERIFY(backend.articleHtml().contains("[image: a]"));
+    }
+
     // A feed's right-click menu sets its own choice of remote images, from
     // the keyboard as with the mouse, and checks the choice the settings
     // hold, however they came to hold it.
