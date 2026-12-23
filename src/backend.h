@@ -251,8 +251,8 @@ public:
     // As shown: without credentials, and a long one without its middle.
     QString articleUrl() const;
     QVariant articlePublished() const;
-    // Read whenever the reader lays the article out, a theme's new accent
-    // included, so an image whose cached copy has gone since is a link again.
+    // Read when the reader's text binding re-evaluates, such as for a theme's
+    // new accent, so an image whose cached copy has gone since is a link then.
     QString articleHtml();
     bool articleRead() const { return m_article.read; }
     bool articleStarred() const { return m_article.starred; }
