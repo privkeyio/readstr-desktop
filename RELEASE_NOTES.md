@@ -1,98 +1,72 @@
-# v0.3.0
+# v0.4.0
 
-The third release of Readstr for Omarchy, a native desktop feed reader built
-with C++ and Qt Quick. It confines mpv much more tightly while a Nostr video
-plays, lets each feed choose whether to load remote images, syncs with Nostr
-at once with `Ctrl+Shift+S`, and fixes feeds with garbled quotes and dashes
-and text long enough to freeze the window. `readstr version` reports 0.3.0.
+The fourth release of Readstr for Omarchy, a native desktop feed reader built
+with C++ and Qt Quick. A Nostr video's thumbnail now follows the same choice
+as an article's images, so nothing is fetched for it unless you ask, and
+articles with long runs of unclosed tags keep their paragraphs apart. From
+this version on, a Readstr left running stops writing to a library that a
+newer one has upgraded. `readstr version` reports 0.4.0.
 
-The first time 0.3.0 opens a library, it moves it to a new schema version
-(24). From 0.2.0 this is one small step, with no articles to work through.
-From 0.1.0, the stored articles are also updated in batches after the window
-opens: the status bar shows the progress, and until it is done a search may
-miss some articles. A command line run finishes that update before it
-answers.
+**Quit Readstr before you update, or restart it right after.** A 0.3.0 or
+older window that is left running does not notice that 0.4.0 has upgraded the
+library, and keeps writing to it by its old rules. Articles it saves then keep
+the old search words and filter results, and it still fetches a video's
+thumbnail when you open it, whatever your image settings.
 
-There is no way back: 0.2.0 and earlier refuse to open a library that 0.3.0
+The first time 0.4.0 opens a library, it moves it to a new schema version
+(25). It then goes through the stored articles in batches after the window
+opens, and works out the filter rules and the search index again only for
+those that the fix for unclosed tags may affect: articles with many tags, and
+every Nostr article. The status bar shows the progress, and until it is done a
+search may miss some articles. Your rules may then hide or highlight some of
+those articles that they did not before, or the other way around. Read and
+starred marks do not change. From 0.1.0, every article is updated. A command
+that opens the library finishes the update before it answers, except
+`readstr count`, which fails until the library has been updated.
+
+There is no way back: 0.3.0 and earlier refuse to open a library that 0.4.0
 has opened, saying it "was written by a newer readstr". If you may want to go
 back, close Readstr and copy `~/.local/share/readstr` before you upgrade.
 
-## Changes since v0.2.0
-
-Video playback (all of this is about the mpv that Readstr starts, not the one
-you run yourself):
-
-- mpv gets a network namespace of its own, where the only thing to reach is
-  Readstr's video proxy. Before, it could still reach a service on the
-  proxy's port elsewhere on the local network, and send UDP anywhere.
-- mpv gets mounts of its own, which hide the Unix sockets it does not need:
-  the D-Bus buses, the keyring's, the SSH and GnuPG agents', Docker's, and
-  others in `/run`, your runtime directory, and `/tmp`. It keeps the sockets
-  it needs to show the video and play sound.
-- Landlock now limits mpv's files too. In your home directory it can read
-  only its own configuration and what its libraries look for, such as fonts,
-  icons, and sound settings. It can write only to its own cache and state
-  directories, a private `/tmp` and `/dev/shm`, and the devices video needs.
-- A seccomp filter refuses kinds of sockets that video does not need,
-  io_uring, new user namespaces, and typing into your terminal.
-- Where the compositor offers Wayland security contexts, as Hyprland does,
-  mpv connects through one, so the compositor knows it is sandboxed and can
-  withhold privileged protocols, such as screen capture and virtual
-  keyboards. Which ones it withholds is the compositor's choice.
-- Not every system allows all of this. See Known issues for what mpv can
-  still reach, and what happens when a part is missing.
-- mpv keeps its cache and its saved playback positions in Readstr's own
-  directories (`~/.cache/readstr/mpv` and `~/.local/share/readstr/mpv`), so
-  they are no longer shared with the mpv you run yourself. Positions that
-  0.2.0 saved are not carried over.
-- The status bar says that mpv is starting, and then that it has started, or
-  why it could not start. It also says when your system does not allow mpv a
-  network or mounts of its own.
+## Changes since v0.3.0
 
 Images:
 
-- **Remote images** on a feed's right-click menu sets whether that feed's
-  articles load their images (video thumbnails are not covered, see Known
-  issues): Always, Never, or Default, which follows the
-  "Load remote images" setting. Unsubscribing forgets the choice, and undoing
-  the unsubscribe brings it back. From the command line, it is the
-  `feedRemoteImages` setting.
-- A cached image that is damaged and does not decode shows as its link and is
-  fetched again, instead of breaking the article's layout.
-
-Sync:
-
-- `Ctrl+Shift+S`, or "Sync now" in the `⋮` menu, syncs with Nostr at once.
-  It also sends the changes still waiting to go out, if you have pressed
-  "Publish now" once for the npub. With no npub set, the shortcut opens
-  "Sync with Nostr…" instead.
+- A Nostr video's thumbnail is loaded only when its article may load images:
+  with "Load images for this article" (`I`), the feed's **Remote images**
+  choice, or the "Load remote images" setting. Before, opening a video always
+  fetched it. With images off, which is the default, a thumbnail that is
+  already cached is not shown either. The video plays with or without it.
+- A cached video thumbnail that is damaged and does not decode is deleted and
+  fetched again, once, when images are shown. Before, it stayed in the cache
+  and the video had no thumbnail.
+- Holding `I` loads the images of one article, not also those of the next one
+  you move to.
+- Unsubscribing from the command line while the window shows an article of that
+  feed no longer makes the window fetch the article's images when the feed's
+  choice was "Never" and "Load remote images" is on.
 
 Feeds and reading:
 
-- An RSS or Atom feed that says it is in Latin-1 or ASCII is read as
-  Windows-1252, as browsers read it, so its curly quotes, dashes, and `€` show
-  instead of being lost. An ASCII feed that holds such characters is no longer
-  refused. Articles already in the library keep their read and starred marks,
-  and get the right text when Readstr next fetches them (see Known issues).
-- Titles and feed names are cut to 1000 characters and an article's authors to
-  4000, since a much longer one could freeze the window. Category names over
-  1000 characters are shown cut, and a very long article address is shown
-  without its middle.
-- A very long run of text without a space, in a summary that an older version
-  stored, no longer freezes the reader.
+- An article that never closes its paragraphs or list items keeps each one
+  apart, however many there are. Before, those past the 64th could run on in
+  the last one, with their words joined. The same goes for descriptions
+  (`<dd>`) outside a list (`<dl>`), which ran together past the 8th. The
+  reader, filter rules, and search all read the text the new way.
 
-The window:
+The library:
 
-- Holding Space or Enter toggles a filter rule's box, "Case sensitive", or
-  the "Load remote images" switch once, not over and over, and so does holding
-  Space on a tag in the saved view dialog. Pressing a key with Ctrl, Shift, or
-  Alt leaves them alone.
-
-Building:
-
-- Building needs `wayland-protocols`, and Readstr now links to `wayland`'s
-  client library directly (see Requirements).
-- A GCC 16 warning in the video proxy's code is gone.
+- From this version on, a running Readstr refuses to write once a newer one
+  has upgraded the library's schema. It still shows what is there, and
+  a change you make fails with "the library was updated by a newer Readstr;
+  restart Readstr to go on using it".
+- Publishing to Nostr stops then too, at the first change it cannot record.
+- If you turn off publishing your read articles and that cannot be saved, they
+  are still not published until Readstr restarts, and the status bar says so.
+  Before, it could go back on at once. The library still has it on, so turn it
+  off again after the restart.
+- When a library from a newer version cannot be opened, the error now suggests
+  restarting Readstr if it was just updated.
 
 ## What it does
 
@@ -104,9 +78,10 @@ Building:
   The window follows the Omarchy theme and language as they change, in
   English, Danish, Portuguese, Brazilian Portuguese, and Russian.
 - Shows articles as a strict subset of HTML, with no scripts, styles, frames,
-  or forms. Images in articles are not loaded unless you ask for them, per
-  article (`I`), per feed (its right-click menu), or for every article
-  (Settings), because loading them tells the image's host what you read.
+  or forms. Images in articles, and the thumbnails of videos, are not loaded
+  unless you ask for them, per article (`I`), per feed (its right-click menu),
+  or for every article (Settings), because loading them tells the image's host
+  what you read.
 - Plays Nostr videos in mpv through `readstr play`, which sends mpv's
   traffic through a local proxy that refuses addresses on this machine or the
   local network, and confines mpv as far as your system allows.
@@ -133,7 +108,7 @@ Building:
 - Ships a bar widget for the Omarchy shell that shows the unread count and
   opens Readstr when clicked.
 
-See [README.md](https://github.com/privkeyio/readstr-desktop/blob/v0.3.0/README.md)
+See [README.md](https://github.com/privkeyio/readstr-desktop/blob/v0.4.0/README.md)
 for the details and the limits of each feature.
 
 ## Requirements
@@ -143,13 +118,12 @@ for the details and the limits of each feature.
 - The PKGBUILD's runtime dependencies: `qt6-base`, `qt6-declarative`,
   `qt6-svg`, `qt6-wayland`, `qt6-websockets`, `qt6-imageformats`,
   `sqlite>=3.43`, `libsecp256k1`, `openssl`, `qrencode`, `re2`,
-  `xdg-desktop-portal`, `mpv`, and `wayland>=1.23`. `wayland` is new in the
-  list, but Qt's Wayland module already brings it. SQLite must be 3.43 or
-  later because search needs FTS5's contentless deletes, and Readstr refuses
-  to open the library without them.
+  `xdg-desktop-portal`, `mpv`, and `wayland>=1.23`. SQLite must be 3.43 or later
+  because search needs FTS5's contentless deletes, and Readstr refuses to open
+  the library without them.
 - To build: `base-devel` (which brings `pkgconf`, needed to find the
-  libraries), `qmake6` from `qt6-base`, and, new in this release,
-  `wayland-protocols>=1.32`. `makepkg -s` installs it.
+  libraries), `qmake6` from `qt6-base`, and `wayland-protocols>=1.32`, which
+  `makepkg -s` installs.
 - To play videos: Linux 6.7 or later with Landlock (ABI 4) and seccomp
   filters, because `readstr play` refuses to run mpv without them. For mpv to
   have a network and mounts of its own, the system must also allow
@@ -169,9 +143,9 @@ Readstr is not in the Omarchy package repository yet, so
 the package from the release's source code with makepkg:
 
 ```sh
-curl -L -o readstr-desktop-0.3.0.tar.gz https://github.com/privkeyio/readstr-desktop/archive/refs/tags/v0.3.0.tar.gz
-tar -xzf readstr-desktop-0.3.0.tar.gz
-cd readstr-desktop-0.3.0/pkgbuild
+curl -L -o readstr-desktop-0.4.0.tar.gz https://github.com/privkeyio/readstr-desktop/archive/refs/tags/v0.4.0.tar.gz
+tar -xzf readstr-desktop-0.4.0.tar.gz
+cd readstr-desktop-0.4.0/pkgbuild
 makepkg -si
 ```
 
@@ -199,16 +173,17 @@ The bar widget:
 - After upgrading the package, the widget keeps running the old code until
   you run `omarchy restart shell`.
 - After upgrading from an earlier version, the widget shows its icon without a
-  count until Readstr has been opened once, which updates the library.
+  count until Readstr has been opened once and has updated the library.
 - Clicking the widget focuses the first window whose app id or title is
   exactly "Readstr" (in any letter case), so another window titled "Readstr"
   can be focused instead of the app.
 
-Images:
+The library:
 
-- Opening a Nostr video fetches its thumbnail, unless it is already cached,
-  which tells that host. No setting turns this off, a feed's "Never"
-  included.
+- 0.3.0 and older do not check for a newer library once they are running, so
+  one left open keeps writing after 0.4.0 has upgraded it. Quit it, or restart
+  it. Articles it saved in between keep the old search words and filter
+  results.
 
 Video playback:
 
@@ -284,16 +259,17 @@ Feeds and reading:
 - Search cannot find emoji and symbols that Unicode 6.1 already had, such as
   `©` or 😀, because the index reads them as spaces between words. Newer
   ones, such as 🦀, are found.
-- An article saved with the wrong characters from a Latin-1 feed is corrected
-  only when Readstr downloads the feed again with that article still in it. A
-  feed that has not changed is not downloaded again, and an article that has
-  left the feed stays as it was.
+- An article that 0.2.0 or older saved with the wrong characters from a
+  Latin-1 feed is corrected only when Readstr downloads the feed again with
+  that article still in it. A feed that has not changed is not downloaded
+  again, and an article that has left the feed stays as it was.
 - Some markup does not render: MathML is dropped, KaTeX shows its flattened
   copy, and MathJax shows its TeX source. Table cells lose `colspan` and
-  `rowspan`, and a table's caption is lost. Code blocks have no background
-  or highlighting, task-list checkboxes lose their state, Markdown footnotes
-  show as `[^1]`, and links to a `#fragment` in the same article open the
-  browser instead of scrolling. `O` opens the original in the browser.
+  `rowspan`, and a table's caption shows as ordinary text. Code blocks have
+  no background or highlighting, task-list checkboxes lose their state,
+  Markdown footnotes show as `[^1]`, and links to a `#fragment` in the same
+  article open the browser instead of scrolling. `O` opens the original in the
+  browser.
 
 The window:
 
