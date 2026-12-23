@@ -937,12 +937,13 @@ void Backend::updateThumbnail() {
     m_thumbnailSource = source;
     const quint64 request = ++m_thumbnailRequest;
     const QUrl url(source);
-    // A file that does not decode, or has more pixels than are ever stored,
-    // is no thumbnail and goes, as an article's image does.
+    // A file that does not decode, or has more pixels or bytes than are ever
+    // stored (an earlier version kept larger ones), is no thumbnail and goes.
     const auto usable = [this](const QUrl &file) {
         const QString path = file.toLocalFile();
         const Thumbnails::Limits limits = m_thumbnails->limits();
-        if (!file.isValid() || Thumbnails::decodes(path, qint64(limits.maxWidth) * limits.maxDimension))
+        const bool tooLarge = limits.maxStoredBytes > 0 && QFileInfo(path).size() > limits.maxStoredBytes;
+        if (!file.isValid() || (!tooLarge && Thumbnails::decodes(path, limits.maxStoredPixels)))
             return file;
         QFile::remove(path);
         return QUrl();
