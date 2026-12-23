@@ -1019,13 +1019,13 @@ soon as the response's headers give an error or a type other than
 `image/*`, and only as an `image/*` whose bytes are a PNG, JPEG, GIF, or WebP image (no
 other image reader ever sees it), of at most 8192 pixels a side and 128 MiB
 to decode, and a JPEG of at most 100 scans (16 megapixels when progressive or in several scans),
-and is kept at most 1280 pixels wide. Only the open video's thumbnail is
+and is kept at most 1280 pixels wide and 4 megapixels (a taller one is scaled
+down further, at its proportions) and 2 MiB as JPEG. Only the open video's thumbnail is
 fetched: leaving it drops the fetch. Media links longer than 8 KiB are
 dropped, and a video length past 10,000,000 seconds counts as unknown.
 
 An article's images are held to the same rules, but each may be 4 MiB and is
-kept at most 1600 pixels wide and 4 megapixels (a taller one is scaled down
-further, at its proportions) and 2 MiB as JPEG; at most 30 are fetched for
+kept at most 1600 pixels wide; at most 30 are fetched for
 one article, 4 at a time, and once the bodies received, an error's or a
 stray type's too, come to 24 MiB the rest are refused and those on their way
 aborted. At most 40 megapixels of one article's images are shown; past that

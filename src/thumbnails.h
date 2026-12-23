@@ -44,9 +44,10 @@ public:
         // What is kept, after scaling to maxWidth: an image of more pixels
         // than this is scaled down further, keeping its proportions, and one
         // whose JPEG still comes to more bytes than this at the lowest
-        // quality tried is refused. 0 is no limit.
-        qint64 maxStoredPixels = 0;
-        qint64 maxStoredBytes = 0;
+        // quality tried is refused. 0 is no limit. A video's frame, upright
+        // or not, is within both at its full width: 1280 by 3125 pixels.
+        qint64 maxStoredPixels = 4 * 1000 * 1000;
+        qint64 maxStoredBytes = 2 * 1024 * 1024;
         // Either side, read from the header before anything is decoded.
         int maxDimension = 8192;
         // What decoding may hold at once, in MiB: the image, the copy that

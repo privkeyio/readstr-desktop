@@ -35737,6 +35737,11 @@ fi
         QTest::newRow("empty") << QByteArray();
         QTest::newRow("cut in the header") << whole.left(scan);
         QTest::newRow("more pixels than are stored") << huge;
+        // Whole, and as 0.4.0 and earlier stored it.
+        QTest::newRow("a row past the pixels stored") << jpeg(1280, 3126);
+        // It decodes: what follows the image's end is not read.
+        const qint64 most = Thumbnails::Limits().maxStoredBytes;
+        QTest::newRow("a byte past the bytes stored") << whole + QByteArray(most + 1 - whole.size(), '\0');
     }
 
     void backendRefetchesACachedThumbnailThatDoesNotDecode()
@@ -35785,8 +35790,12 @@ fi
         QCOMPARE(backend.articleThumbnail(), QUrl::fromLocalFile(back));
         QTest::qWait(100);
         QCOMPARE(server.requests.size(), 1);
-        // So is one of the largest size a thumbnail is stored at.
-        const QByteArray largest = jpeg(limits.maxWidth, limits.maxDimension);
+        // So is one of the largest size a thumbnail is stored at, in pixels
+        // and in bytes.
+        QByteArray largest = jpeg(1280, 3125);
+        QVERIFY(largest.size() < limits.maxStoredBytes);
+        largest.append(limits.maxStoredBytes - largest.size(), '\0');
+        QCOMPARE(limits.maxStoredPixels, qint64(1280 * 3125));
         {
             QFile file(back);
             QVERIFY(file.open(QIODevice::WriteOnly) && file.write(largest) == largest.size());
@@ -35806,6 +35815,58 @@ fi
         QCOMPARE(server.requests.size(), 2);
         QVERIFY(!backend.articleThumbnail().isValid());
         QVERIFY(!QFile::exists(bad));
+    }
+
+    // A video's thumbnail is held to a size in pixels and in bytes in the
+    // cache, which a frame of video keeps its own size within.
+    void videoThumbnailsHoldTheirSizes()
+    {
+        QTemporaryDir dir;
+        const EnvironmentGuard guard({"READSTR_HOME"});
+        qputenv("READSTR_HOME", dir.path().toUtf8());
+        FakeHttpServer server;
+        server.serve("/tall.png", png(1280, 8192), "image/png");
+        server.serve("/wide.png", png(1280, 720), "image/png");
+        server.serve("/upright.png", png(1080, 1920), "image/png");
+        // Every pixel one of eight colors: small as a PNG, and past 2 MiB as
+        // a JPEG at any quality tried.
+        QImage noise(1280, 3125, QImage::Format_Indexed8);
+        QList<QRgb> colors;
+        for (int i = 0; i < 8; ++i)
+            colors << qRgb(i & 1 ? 255 : 0, i & 2 ? 255 : 0, i & 4 ? 255 : 0);
+        noise.setColorTable(colors);
+        QRandomGenerator random(1);
+        for (int y = 0; y < noise.height(); ++y)
+            for (int x = 0; x < noise.width(); ++x)
+                noise.scanLine(y)[x] = uchar(random.bounded(8));
+        QByteArray noisy;
+        QBuffer buffer(&noisy);
+        QVERIFY(buffer.open(QIODevice::WriteOnly));
+        QVERIFY(noise.save(&buffer, "PNG"));
+        server.serve("/noise.png", noisy, "image/png");
+
+        Thumbnails thumbnails;
+        Thumbnails::Limits limits = thumbnails.limits();
+        QVERIFY(noisy.size() < limits.maxBytes);
+        limits.publicHostsOnly = false;
+        thumbnails.setLimits(limits);
+        QSignalSpy failed(&thumbnails, &Thumbnails::failed);
+        const auto stored = [&](const QString &path) {
+            return QImage(fetchThumbnail(thumbnails, server.url(path)).toLocalFile()).size();
+        };
+        const QSize tall = stored("/tall.png");
+        QVERIFY2(tall.height() > 5000 && tall.width() * tall.height() <= 4 * 1000 * 1000,
+                 qPrintable(QString("%1x%2").arg(tall.width()).arg(tall.height())));
+        QVERIFY(qAbs(double(tall.height()) / tall.width() - 6.4) < 0.02);
+        QCOMPARE(stored("/wide.png"), QSize(1280, 720));
+        QCOMPARE(stored("/upright.png"), QSize(1080, 1920));
+        QVERIFY(failed.isEmpty());
+
+        QVERIFY(!fetchThumbnail(thumbnails, server.url("/noise.png")).isValid());
+        QCOMPARE(failed.size(), 1);
+        QVERIFY2(failed.last().at(1).toString().contains("too large to keep"),
+                 qPrintable(failed.last().at(1).toString()));
+        QVERIFY(!Thumbnails::cached(server.url("/noise.png")).isValid());
     }
 
     // One that cannot be removed is not shown, and not asked for either.
@@ -37131,9 +37192,6 @@ fi
         QCOMPARE(Thumbnails::decode(png(8192, 1), cap, &error).size(), QSize(4096, 1));
         QCOMPARE(Thumbnails::decode(png(64, 64), cap, &error).size(), QSize(64, 64));
         QCOMPARE(Thumbnails::decode(png(200, 100), cap, &error).size(), QSize(90, 45));
-        // The video thumbnails keep their own limits: no cap on the pixels.
-        QCOMPARE(Thumbnails::Limits().maxStoredPixels, qint64(0));
-        QCOMPARE(Thumbnails::Limits().maxStoredBytes, qint64(0));
 
         // One that JPEG cannot make small enough is refused, not kept.
         limits.maxStoredBytes = 40 * 1024;
