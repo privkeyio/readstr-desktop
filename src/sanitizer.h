@@ -38,7 +38,12 @@
 namespace Sanitizer {
 inline constexpr qsizetype maxInputLength = 512 * 1024;
 inline constexpr qsizetype maxOutputLength = 1024 * 1024;
+// The tags open at once. One Qt has closed before its end tag, an unclosed
+// <p> once the next one starts, takes no place another needs.
 inline constexpr int maxDepth = 64;
+// The fewest start tags that open more than maxDepth: a caption's or
+// summary's opens two.
+inline constexpr int minTagsPastDepth = maxDepth / 2 + 1;
 // Qt narrows the column by every indenting block (blockquote, ul, ol, dd)
 // around the text, and once it is a character or two wide, painting takes
 // time quadratic in the text (24 levels of dd over 48K characters took most

@@ -563,17 +563,16 @@ private:
     // A caption's or summary's paragraph, remembered by where it opened so
     // its end closes that and nothing of the author's around it.
     void startCaption(const QString &name) {
-        const qsizetype at = m_open.size();
         // A caption reads as one, in italics, and a summary, which no click
         // opens here, as the heading of what it would show.
-        open(named(QStringLiteral("p")));
-        open(named(QLatin1String(name == QLatin1String("figcaption") ? "em" : "strong")));
+        if (!open(named(QStringLiteral("p")))) {
+            skip(name);
+            return;
+        }
         // Each recorded caption holds its own place in m_open, so there are
         // never more of them than maxDepth.
-        if (m_open.size() > at)
-            m_captions.append({name, at});
-        else
-            skip(name);
+        m_captions.append({name, m_open.size() - 1});
+        open(named(QLatin1String(name == QLatin1String("figcaption") ? "em" : "strong")));
     }
 
     void endCaption(const QString &name) {
@@ -581,13 +580,7 @@ private:
         while (k >= 0 && m_captions.at(k).name != name)
             --k;
         const qsizetype shown = k >= 0 ? m_captions.at(k).at : -1;
-        const qsizetype skipped = takeSkipped(name, shown);
-        if (skipped >= 0) {
-            // A caption is a block, so its end ends a ruby inside it even
-            // when nothing of it is open to close.
-            endRuby();
-            closeFrom(skipped);
-        } else if (k >= 0) {
+        if (!endSkipped(name, shown) && k >= 0) {
             m_captions.resize(k);
             closeFrom(shown);
         }
@@ -599,32 +592,111 @@ private:
     // and so it is forgotten once whatever held it closes.
     void skip(const QString &name) {
         const qsizetype at = m_open.size();
-        // Repeats at one place are counted, which keeps the list no longer
-        // than a few entries for each place in m_open.
+        // Repeats at one place are counted, here and in forget(), which keeps
+        // the list no longer than one entry of a kind for each name at each
+        // place in m_open.
         for (qsizetype k = m_skipped.size() - 1; k >= 0 && m_skipped.at(k).at == at; --k) {
-            if (m_skipped.at(k).name == name) {
+            if (!m_skipped.at(k).forgotten && m_skipped.at(k).name == name) {
                 ++m_skipped[k].count;
                 return;
             }
         }
-        m_skipped.append({name, at, 1});
+        m_skipped.append({name, at, 1, false});
     }
 
-    // Where the innermost skipped `name` would be in m_open, using up one of
-    // its ends, or -1 when there is none or the shown one at `shown` is
-    // inside it.
-    qsizetype takeSkipped(const QString &name, qsizetype shown) {
+    // Ends the innermost skipped `name`, and what was opened inside it;
+    // returns false when there is none or the shown one at `shown` is inside
+    // it.
+    bool endSkipped(const QString &name, qsizetype shown) {
         for (qsizetype k = m_skipped.size() - 1; k >= 0; --k) {
             if (m_skipped.at(k).name != name)
                 continue;
             const qsizetype at = m_skipped.at(k).at;
             if (at <= shown)
-                return -1;
+                return false;
+            const bool block = !inlines.contains(name), forgotten = m_skipped.at(k).forgotten;
             if (--m_skipped[k].count == 0)
-                m_skipped.removeAt(k);
-            return at;
+                dropSkipped(k);
+            // A block's end ends a ruby inside it even when nothing of it is
+            // open to close.
+            if (block)
+                endRuby();
+            closeFrom(at);
+            // As closeFrom() parts the words at the end of one closed early.
+            if (block && forgotten)
+                separate();
+            return true;
         }
+        return false;
+    }
+
+    // Drops a skipped or forgotten start that has ended, and those after it at
+    // its place, which were inside it: closeFrom() drops only those at later
+    // places, and the end tag of one left would close what came after it.
+    // Repeats counted together do not keep what was inside each, so past the
+    // limits an unmatched end tag after many unclosed tags can still close a
+    // block early.
+    void dropSkipped(qsizetype k) {
+        const qsizetype at = m_skipped.at(k).at;
+        qsizetype end = k + 1;
+        while (end < m_skipped.size() && m_skipped.at(end).at == at)
+            ++end;
+        m_skipped.remove(k, end - k);
+    }
+
+    // The tag to forget for one more to fit in a full m_open, once those
+    // above m_open[parent] are closed early: the outermost one closed early,
+    // or -1 when all are open in Qt's eyes too. The parts of the one open
+    // table and the one open link stay, as what may start inside them
+    // depends on them.
+    qsizetype forgettable(qsizetype parent) const {
+        for (qsizetype k = 0; k < m_open.size(); ++k)
+            if ((m_early.at(k) || k > parent) && !tableParts.contains(m_open.at(k))
+                && m_open.at(k) != QLatin1String("a"))
+                return k;
         return -1;
+    }
+
+    // Takes a tag closed early out of m_open, which it only filled: Qt has
+    // none of it open, and markup that never ends its paragraphs or list
+    // items leaves one behind for each. An end tag may still be written for
+    // it, so it is remembered as a skipped start is, in its place, with the
+    // repeats there counted.
+    void forget(qsizetype at) {
+        QString name = m_open.takeAt(at);
+        m_early.removeAt(at);
+        --m_earlyCount;
+        for (qsizetype k = m_captions.size() - 1; k >= 0 && m_captions.at(k).at >= at; --k) {
+            if (m_captions.at(k).at == at)
+                name = m_captions.takeAt(k).name;
+            else
+                --m_captions[k].at;
+        }
+        for (qsizetype &start : m_spans)
+            if (start > at)
+                --start;
+        qsizetype place = m_skipped.size();
+        for (; place > 0 && m_skipped.at(place - 1).at > at; --place)
+            --m_skipped[place - 1].at;
+        m_skipped.insert(place, {name, at, 1, true});
+        // It and those that were inside it, moved down to its place, join
+        // the repeats already there, or the list would grow with the input.
+        qsizetype first = place;
+        while (first > 0 && m_skipped.at(first - 1).at == at)
+            --first;
+        for (qsizetype k = place; k < m_skipped.size() && m_skipped.at(k).at == at;) {
+            const Skipped &moved = m_skipped.at(k);
+            qsizetype same = first;
+            while (same < k
+                   && (m_skipped.at(same).forgotten != moved.forgotten || m_skipped.at(same).name != moved.name))
+                ++same;
+            if (same == k) {
+                ++k;
+                continue;
+            }
+            m_skipped[same].count += moved.count;
+            m_skipped.removeAt(k);
+        }
     }
 
     // A dt's or dd's end tag may be left out: the next term or description
@@ -636,10 +708,12 @@ private:
         qsizetype scope = m_open.lastIndexOf(QLatin1String("dl"));
         if (scope < 0)
             return;
+        const auto bounds = [](const QString &name) {
+            return name != QLatin1String("dd")
+                   && (tableParts.contains(name) || name == QLatin1String("li") || indenting.contains(name));
+        };
         for (qsizetype k = m_open.size() - 1; k > scope; --k) {
-            const QString &name = m_open.at(k);
-            if (name != QLatin1String("dd")
-                && (tableParts.contains(name) || name == QLatin1String("li") || indenting.contains(name))) {
+            if (bounds(m_open.at(k))) {
                 scope = k;
                 break;
             }
@@ -650,15 +724,21 @@ private:
                 break;
             }
         }
-        // What was shown inside a skipped description ends with it. The
-        // list is in the order of m_open, so the first one is the lowest.
-        const auto skippedDescription = [scope](const Skipped &skipped) {
-            return skipped.at > scope && skipped.name == QLatin1String("dd");
+        // What was shown inside a skipped term or description ends with it.
+        // The list is in the order of m_open, so the first one is the lowest.
+        const auto skippedTermOrDescription = [scope](const Skipped &skipped) {
+            return skipped.at > scope
+                   && (skipped.name == QLatin1String("dd") || skipped.name == QLatin1String("dt"));
         };
-        const auto lowest = std::find_if(m_skipped.cbegin(), m_skipped.cend(), skippedDescription);
-        if (lowest != m_skipped.cend() && lowest->at <= m_open.size())
-            closeFrom(lowest->at);
-        m_skipped.removeIf(skippedDescription);
+        const auto lowest = std::find_if(m_skipped.cbegin(), m_skipped.cend(), skippedTermOrDescription);
+        if (lowest == m_skipped.cend())
+            return;
+        const qsizetype k = lowest - m_skipped.cbegin();
+        closeFrom(lowest->at);
+        // closeFrom() left only those at its place, which are inside it.
+        m_skipped.erase(std::remove_if(m_skipped.begin() + k, m_skipped.end(),
+                                       [&bounds](const Skipped &skipped) { return !bounds(skipped.name); }),
+                        m_skipped.end());
     }
 
     // A ruby's annotation and fallback end with the block they are in, as
@@ -728,9 +808,7 @@ private:
         const qsizetype cell = qMax(m_open.lastIndexOf(QLatin1String("td")), m_open.lastIndexOf(QLatin1String("th")));
         if (cell > row)
             close(QString(m_open.at(cell)));
-        const qsizetype before = m_open.size();
-        openTablePart(tag, table);
-        m_tableCell |= m_open.size() > before && !m_early.back();
+        m_tableCell |= openTablePart(tag, table);
     }
 
     // After Qt has closed the open table early, a row or cell would be a
@@ -738,21 +816,25 @@ private:
     // m_open as closed early from the start: it ends what it ended before,
     // and what is opened inside it ends with it, so what the filter rules
     // and the search read stays as it was, but where the output reaches
-    // Sanitizer::maxOutputLength.
-    void openTablePart(const Tag &tag, qsizetype table) {
-        if (!m_early.at(table)) {
-            open(tag);
-            return;
+    // Sanitizer::maxOutputLength. Returns whether Qt gets it.
+    bool openTablePart(const Tag &tag, qsizetype table) {
+        if (!m_early.at(table))
+            return open(tag);
+        if (m_open.size() >= Sanitizer::maxDepth) {
+            const qsizetype forgotten = forgettable(m_open.size());
+            if (forgotten < 0)
+                return false;
+            forget(forgotten);
         }
-        if (m_open.size() >= Sanitizer::maxDepth)
-            return;
         m_open << tag.name;
         m_early << true;
         ++m_earlyCount;
         separate();
+        return false;
     }
 
-    void open(const Tag &tag) {
+    // Returns whether it was opened, not dropped or skipped.
+    bool open(const Tag &tag) {
         QString opening = QLatin1Char('<') + tag.name + QLatin1Char('>');
         if (tag.name == QLatin1String("a")) {
             // Links do not nest; a new one ends the one still open, as in a
@@ -763,26 +845,28 @@ private:
                 close(QStringLiteral("a"));
             const QString url = linkTarget(tag.href);
             if (url.isEmpty())
-                return;
+                return false;
             opening = QLatin1String("<a href=\"") + url.toHtmlEscaped() + QLatin1String("\">");
         }
         if (!inlines.contains(tag.name))
             endRuby();
-        if (m_open.size() >= Sanitizer::maxDepth) {
+        const qsizetype parent = qtParent(tag.name);
+        const bool full = m_open.size() >= Sanitizer::maxDepth;
+        const qsizetype forgotten = full ? forgettable(parent) : -1;
+        if (full && forgotten < 0) {
             // An indenting block's end goes through closeKept, which would
             // otherwise close a shown block of the same name further out.
             if (indenting.contains(tag.name))
                 skip(tag.name);
-            return;
+            return false;
         }
-        if (indenting.contains(tag.name)
-            && std::count_if(m_open.cbegin(), m_open.cend(),
-                             [](const QString &open) { return indenting.contains(open); })
-                   >= Sanitizer::maxIndentDepth) {
+        if (indenting.contains(tag.name) && indentsAround(parent) >= Sanitizer::maxIndentDepth) {
             skip(tag.name);
-            return;
+            return false;
         }
-        closeEarly(qtParent(tag.name));
+        closeEarly(parent);
+        if (full)
+            forget(forgotten);
         const bool qtText = m_qtText;
         m_open << tag.name;
         m_early << false;
@@ -795,6 +879,7 @@ private:
             if (continuesQtBlock(tag.name))
                 m_qtText = m_qtLine = qtText;
         }
+        return true;
     }
 
     // Qt's HTML parser does not nest every tag where it is written: a
@@ -843,6 +928,15 @@ private:
         return at;
     }
 
+    // How many blocks Qt indents what it nests in m_open[parent] by; those
+    // above it, or closed early, indent nothing.
+    int indentsAround(qsizetype parent) const {
+        int around = 0;
+        for (qsizetype k = 0; k <= parent; ++k)
+            around += !m_early.at(k) && indenting.contains(m_open.at(k));
+        return around;
+    }
+
     bool shownOpen(const QString &name) const {
         for (qsizetype k = 0; k < m_open.size(); ++k)
             if (m_open.at(k) == name && !m_early.at(k))
@@ -882,15 +976,9 @@ private:
     }
 
     // A kept tag's end. When its start was one of the indenting blocks past
-    // either limit, it ends only what was opened inside that block.
+    // either limit, or forgotten, it ends only what was opened inside that.
     void closeKept(const QString &name) {
-        const qsizetype skipped = takeSkipped(name, m_open.lastIndexOf(name));
-        if (skipped >= 0) {
-            // Every skipped start is a block, so its end ends a ruby inside
-            // it even when nothing of it is open to close.
-            endRuby();
-            closeFrom(skipped);
-        } else
+        if (!endSkipped(name, m_open.lastIndexOf(name)))
             close(name);
     }
 
@@ -1115,12 +1203,14 @@ private:
         qsizetype at = 0;
     };
     QList<Caption> m_captions;
-    // Starts that were not shown and whose ends are still to come, by name
-    // and where in m_open each would be, with how many there are of each.
+    // Starts that were not shown, or that forget() took out of m_open, and
+    // whose ends are still to come, by name and where in m_open each would
+    // be, with how many there are of each.
     struct Skipped {
         QString name;
         qsizetype at = 0;
         int count = 0;
+        bool forgotten = false;
     };
     QList<Skipped> m_skipped;
     // Inside an rt, whose closing parenthesis is still to come, and inside
