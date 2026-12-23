@@ -1016,6 +1016,10 @@ QVariant jsonList(const QStringList &values) {
         return QVariant(QMetaType::fromType<QString>());
     return jsonText(QJsonDocument(QJsonArray::fromStringList(values)));
 }
+
+QString newerLibrary() {
+    return QStringLiteral("the library was updated by a newer Readstr; restart Readstr to go on using it");
+}
 }
 
 bool StoreQuery::knowsVersion() {
@@ -1025,9 +1029,7 @@ bool StoreQuery::knowsVersion() {
                         ? version.lastError()
                         : QSqlError(QString(), QStringLiteral("cannot read the schema version"), QSqlError::UnknownError);
     else if (version.value(0).toInt() > migrations.size())
-        m_refusal = QSqlError(
-            QString(), QStringLiteral("the library was updated by a newer Readstr; restart Readstr to go on using it"),
-            QSqlError::UnknownError);
+        m_refusal = QSqlError(QString(), newerLibrary(), QSqlError::UnknownError);
     return !m_refusal.isValid();
 }
 
@@ -1257,7 +1259,7 @@ int Store::schemaVersion() {
     return query.exec(QStringLiteral("PRAGMA user_version")) && query.next() ? query.value(0).toInt() : -1;
 }
 
-bool Store::isNewer() { return schemaVersion() > migrations.size(); }
+bool Store::isNewer() { return schemaVersion() > migrations.size() && !fail(newerLibrary()); }
 
 bool Store::begin() {
     // IMMEDIATE takes the write lock up front, so what a transaction reads

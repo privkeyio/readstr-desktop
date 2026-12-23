@@ -602,9 +602,11 @@ private:
         // The library's feeds or categories changed, so the sources are read
         // again.
         bool reload = false;
-        // It failed as a newer readstr has migrated the library, as every
-        // write from here on will.
+        // A newer readstr has migrated the library, so every write from here
+        // on fails.
         bool newerLibrary = false;
+        // Why nothing more is published though this write did not fail.
+        QString stopped;
     };
     // What the worker and this thread share about an undo command.
     struct UndoState {

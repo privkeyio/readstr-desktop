@@ -1460,7 +1460,7 @@ private slots:
         const int known = store.schemaVersion();
         for (const bool transaction : {false, true}) {
             QCOMPARE(rawExec(path, QString("PRAGMA user_version = %1").arg(known)), QString());
-            QSemaphore locked;
+            QSemaphore locked, versionRead;
             bool migrated = false;
             const std::unique_ptr<QThread> migration(QThread::create([&] {
                 {
@@ -1471,6 +1471,8 @@ private slots:
                         const bool began = query.exec("BEGIN IMMEDIATE")
                                            && query.exec(QString("PRAGMA user_version = %1").arg(known + 1));
                         locked.release();
+                        versionRead.acquire();
+                        // Time for the write to start waiting for the lock.
                         QThread::msleep(300);
                         migrated = began && query.exec("COMMIT");
                     } else {
@@ -1483,6 +1485,7 @@ private slots:
             locked.acquire();
             // Still the version before, to anyone not holding the lock.
             const int seen = store.schemaVersion();
+            versionRead.release();
             ReadChange change;
             const bool wrote = transaction ? store.setRead(article, true, &change) : store.setRead(article, true);
             const QString error = store.lastError();
@@ -38620,6 +38623,62 @@ fi
         QVERIFY(!backend.publishReads());
         for (const QJsonObject &event : std::as_const(relay.published))
             QVERIFY(event.value("kind").toInt() != Sync::readStatusKind);
+    }
+
+    // The library became newer once the subscription list was recorded: what
+    // is left is not sent, and the window says why. With nothing left,
+    // nothing was held back, so there is nothing to say.
+    void backendPublishStopsWhenTheLibraryIsNewerAfterARecord_data()
+    {
+        QTest::addColumn<bool>("readsLeft");
+        QTest::newRow("read status left") << true;
+        QTest::newRow("nothing left") << false;
+    }
+
+    void backendPublishStopsWhenTheLibraryIsNewerAfterARecord()
+    {
+        QFETCH(bool, readsLeft);
+        QTemporaryDir dir;
+        FakeRelay relay;
+        relay.honourFilters = true;
+        const EnvironmentGuard guard({"READSTR_HOME"});
+        qputenv("READSTR_HOME", dir.path().toUtf8());
+        seedSyncAccount(true);
+        int known = 0;
+        {
+            Store store;
+            QVERIFY(store.open());
+            known = store.schemaVersion();
+            QVERIFY(store.setPublishReads(syncPubkey(), readsLeft));
+            const qint64 feed = store.addFeed("https://a.invalid/feed", "A");
+            QVERIFY(store.recordFetch(feed, {}, {}, {}));
+            ParsedItem item;
+            item.guid = "one";
+            item.title = "One";
+            QCOMPARE(store.saveItems(feed, {item}), 1);
+            QVERIFY(store.setRead(store.articles({}).constFirst().id, true));
+        }
+        const QString path = Paths::databaseFile();
+        // Between the record and the write of the list's tags, on the
+        // backend's worker, so what it did is read once the publish ended.
+        QString migrated = "not run";
+        Sync::mirrorHook = [&] { migrated = rawExec(path, QString("PRAGMA user_version = %1").arg(known + 1)); };
+        const auto unhook = qScopeGuard([] { Sync::mirrorHook = nullptr; });
+        FakeKeyStore keys;
+        keys.keys.insert(syncNpub(), QByteArray(32, '\1'));
+        Backend backend;
+        backend.setRelays({relay.url()});
+        backend.setPublishDelays(30, 30);
+        backend.setKeyStore(&keys);
+        QTRY_VERIFY(backend.signingKeyStored());
+        backend.publishNow();
+        QTRY_VERIFY_WITH_TIMEOUT(!backend.publishing(), 10000);
+        QTest::qWait(300);
+        QCOMPARE(migrated, QString());
+        QCOMPARE(relay.published.size(), 1);
+        QCOMPARE(relay.published.first().value("kind").toInt(), Sync::subscriptionsKind);
+        QCOMPARE(backend.publishError(), readsLeft ? "Cannot publish to Nostr: " + newerLibrary() : QString());
+        QCOMPARE(rawCount(path, "SELECT count(*) FROM sync_remote"), 1);
     }
 
     // Nothing is published on its own for an npub until "Publish now" was

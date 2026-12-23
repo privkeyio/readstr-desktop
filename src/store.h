@@ -390,7 +390,8 @@ public:
     ReadOnly openReadOnly(const QString &path);
     QString lastError() const { return m_error; }
     int schemaVersion();
-    // Whether a newer readstr has migrated the library, so writes are refused.
+    // Whether a newer readstr has migrated the library, so writes are refused;
+    // lastError() then says so.
     bool isNewer();
     // What a migration left to do over the articles, nothing pending when
     // it left nothing, or null on failure.

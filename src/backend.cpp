@@ -3280,7 +3280,11 @@ void Backend::publishNext(const std::shared_ptr<PublishRun> &run) {
                     written.error = Sync::recordPublished(store, pubkey, event, builtAt, &superseded,
                                                           &written.reload, viewsEdits, subscriptionEdits);
                     written.changed = superseded ? 1 : 0;
-                    written.newerLibrary = !written.error.isEmpty() && store.isNewer();
+                    // Checked though the record was made: the list's tags may
+                    // have been refused after it, or the library migrated since.
+                    written.newerLibrary = store.isNewer();
+                    if (written.newerLibrary && written.error.isEmpty())
+                        written.stopped = store.lastError();
                     return written;
                 },
                 [self, run, event](const WriteResult &written) {
@@ -3300,8 +3304,10 @@ void Backend::publishNext(const std::shared_ptr<PublishRun> &run) {
                     // the library lacked them, show without waiting for a pull.
                     if (written.reload)
                         self->reloadLibrary();
-                    // Nor could the rest be recorded.
+                    // The rest could not be recorded.
                     if (written.newerLibrary) {
+                        if (run->next < run->events.size() && !written.stopped.isEmpty())
+                            run->errors << written.stopped;
                         for (qsizetype i = run->next; i < run->events.size(); ++i)
                             run->failed << run->events.at(i).kind;
                         return self->publishDone(run);
