@@ -21,8 +21,8 @@ every Nostr article. The status bar shows the progress, and until it is done a
 search may miss some articles. Your rules may then hide or highlight some of
 those articles that they did not before, or the other way around. Read and
 starred marks do not change. From 0.1.0, every article is updated. A command
-line run finishes the update before it answers, except `readstr count`, which
-fails until the library has been updated.
+that opens the library finishes the update before it answers, except
+`readstr count`, which fails until the library has been updated.
 
 There is no way back: 0.3.0 and earlier refuse to open a library that 0.4.0
 has opened, saying it "was written by a newer readstr". If you may want to go
