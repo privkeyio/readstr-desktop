@@ -602,6 +602,11 @@ private:
         // The library's feeds or categories changed, so the sources are read
         // again.
         bool reload = false;
+        // A newer readstr has migrated the library, so every write from here
+        // on fails.
+        bool newerLibrary = false;
+        // Why nothing more is published though this write did not fail.
+        QString stopped;
     };
     // What the worker and this thread share about an undo command.
     struct UndoState {
@@ -1098,6 +1103,9 @@ private:
     bool m_autoRefreshOn = false;
     QTimer m_autoRefresh;
 
+    // The account read articles were turned off for here, until they are
+    // turned on again: off holds even when it could not be saved.
+    QString m_readsOffPubkey;
     QSet<int> m_publishKinds;
     QTimer m_publishTimer;
     int m_publishDelayMs = 2 * 1000;

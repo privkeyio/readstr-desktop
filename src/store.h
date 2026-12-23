@@ -6,6 +6,7 @@
 #include <QList>
 #include <QSet>
 #include <QSqlDatabase>
+#include <QSqlError>
 #include <QString>
 #include <QStringList>
 #include <QVariant>
@@ -347,6 +348,19 @@ struct LibraryUpdate {
 
 class StoreQuery;
 
+// The library's connection and the transaction open on it, which StoreQuery
+// keeps track of as it runs the statements that begin and end one.
+class StoreDatabase : public QSqlDatabase {
+public:
+    using QSqlDatabase::operator=;
+    // Failed: a statement of the transaction did, and SQLite may have rolled
+    // it back.
+    enum class Held { Nothing, Snapshot, WriteLock, Failed };
+    Held held = Held::Nothing;
+    // Why, when Failed.
+    QSqlError failure;
+};
+
 // The local library in SQLite: feeds, their items with read and starred flags,
 // and categories. Synchronous on purpose: the headless commands use one
 // directly, and the window keeps one on its own thread for reads and another
@@ -376,6 +390,9 @@ public:
     ReadOnly openReadOnly(const QString &path);
     QString lastError() const { return m_error; }
     int schemaVersion();
+    // Whether a newer readstr has migrated the library, so writes are refused;
+    // lastError() then says so.
+    bool isNewer();
     // What a migration left to do over the articles, nothing pending when
     // it left nothing, or null on failure.
     std::optional<LibraryUpdate> libraryUpdate();
@@ -874,7 +891,7 @@ private:
                         QList<ReadChange> *changes, qsizetype maxChanges, bool *overflow);
 
     QString m_connection;
-    QSqlDatabase m_db;
+    StoreDatabase m_db;
     QString m_error;
     QStringList m_filterSource;
     KeywordFilter::Rules m_filterRules;

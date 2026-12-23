@@ -1291,6 +1291,304 @@ private slots:
         Store newer;
         QVERIFY(!newer.open(path));
         QVERIFY(newer.lastError().contains("newer readstr"));
+        QVERIFY(newer.lastError().contains("restart it"));
+    }
+
+    // A newer readstr migrated the library this one has open: nothing here
+    // writes to it any more, in a transaction or not, and reads go on.
+    void storeWritesNothingOnceTheLibraryIsNewer()
+    {
+        QTemporaryDir dir;
+        const QString path = dir.path() + "/readstr.db";
+        Store store;
+        QVERIFY2(store.open(path), qPrintable(store.lastError()));
+        const QString npub = syncNpub(), pubkey = syncPubkey();
+        const qint64 gone = store.addFeed("https://gone.example.com/feed", "Gone");
+        const qint64 feed = store.addFeed("https://a.example.com/feed", "A", "News");
+        ParsedItem item;
+        item.guid = "one";
+        item.title = "One";
+        item.content = "<p>word</p>";
+        QCOMPARE(store.saveItems(feed, {item}), 1);
+        const qint64 article = store.articles({}).constFirst().id;
+        FeedSnapshot snapshot;
+        QVERIFY(store.removeFeed(gone, &snapshot));
+        QVERIFY(store.setSyncAccount(npub, pubkey, {}));
+        QVERIFY(store.setFeedTagList(feed, "tech"));
+        OrganizeChange change;
+        QVERIFY(store.setFeedCategory(feed, "Other", &change));
+        KeywordFilter::Rule rule = filterRule("word", KeywordFilter::Target::Any);
+        rule.action = KeywordFilter::Action::MarkRead;
+        QVERIFY(store.setFilterRules({rule}));
+        QCOMPARE(rawExec(path, "UPDATE filter_state SET applied = NULL"), QString());
+        QCOMPARE(rawExec(path, "INSERT INTO library_update (id, refilter, reindex, after, last_item)"
+                               " VALUES (1, 1, 1, 0, 100)"),
+                 QString());
+
+        const auto cleanup = qScopeGuard([] { QSqlDatabase::removeDatabase("watch"); });
+        QSqlDatabase raw = QSqlDatabase::addDatabase("QSQLITE", "watch");
+        raw.setDatabaseName(path);
+        QVERIFY(raw.open());
+        QSqlQuery watch(raw);
+        // Changes when another connection commits anything.
+        const auto dataVersion = [&watch] {
+            const int version = watch.exec("PRAGMA data_version") && watch.next() ? watch.value(0).toInt() : -1;
+            watch.finish();
+            return version;
+        };
+        const int known = store.schemaVersion();
+        QVERIFY(watch.exec(QString("PRAGMA user_version = %1").arg(known + 1)));
+        const int before = dataVersion();
+        QVERIFY(before >= 0);
+
+        ParsedFeed parsed;
+        parsed.title = "Other title";
+        ParsedItem second = item;
+        second.guid = "two";
+        ArticleFilter words;
+        words.includeWords = {"word"};
+        const QDateTime now = QDateTime::currentDateTimeUtc();
+        const ReadChange read{article, {false, std::nullopt}, {true, 1}};
+        ReadChange readChange;
+        bool was = false;
+        QList<ReadChange> changes;
+        FeedSnapshot taken;
+        const PendingEdits edits{{{feed, 100}}, {}, {}};
+        const std::pair<const char *, std::function<bool()>> writes[] = {
+            {"addFeed", [&] { return store.addFeed("https://b.example.com/feed", "B") != 0; }},
+            {"addFeed in a category", [&] { return store.addFeed("https://b.example.com/feed", "B", "New") != 0; }},
+            {"removeFeed", [&] { return store.removeFeed(feed); }},
+            {"removeFeed with a snapshot", [&] { return store.removeFeed(feed, &taken); }},
+            {"restoreFeed", [&] { return store.restoreFeed(snapshot); }},
+            {"updateFeedDetails", [&] { return store.updateFeedDetails(feed, parsed); }},
+            {"updateProfile", [&] { return store.updateProfile(feed, parsed, 1, "id"); }},
+            {"setRelayHints", [&] { return store.setRelayHints(feed, {"wss://r.invalid"}); }},
+            {"setFeedTags", [&] { return store.setFeedTags(feed, {"x"}); }},
+            {"tagImportedFeeds",
+             [&] { return store.tagImportedFeeds({{feed, "https://a.example.com/feed", {"x"}}}); }},
+            {"placeFeed", [&] { return store.placeFeed(feed, "News"); }},
+            {"placeFeed in none", [&] { return store.placeFeed(feed, {}); }},
+            {"recordComplete", [&] { return store.recordComplete(feed, now); }},
+            {"setIncomplete", [&] { return store.setIncomplete(feed, true); }},
+            {"moveFeed", [&] { return store.moveFeed(feed, "https://c.example.com/feed"); }},
+            {"clearFeedMove", [&] { return store.clearFeedMove(feed, "https://c.example.com/feed"); }},
+            {"recordFetch", [&] { return store.recordFetch(feed, "etag", {}, {}); }},
+            {"recordFetch of an error", [&] { return store.recordFetch(feed, {}, {}, "failed"); }},
+            {"saveItems", [&] { return store.saveItems(feed, {second}) >= 0; }},
+            {"setRead", [&] { return store.setRead(article, true); }},
+            {"setRead with its change", [&] { return store.setRead(article, true, &readChange); }},
+            {"setStarred", [&] { return store.setStarred(article, true); }},
+            {"setStarred with its change", [&] { return store.setStarred(article, true, &was); }},
+            {"markRead", [&] { return store.markRead({}, article) >= 0; }},
+            {"markRead with its changes", [&] { return store.markRead({}, article, &changes) >= 0; }},
+            {"markRead by words", [&] { return store.markRead(words, article) >= 0; }},
+            {"setReadState", [&] { return store.setReadState(article, read.after); }},
+            {"restoreReadStates", [&] { return store.restoreReadStates({read}, false) >= 0; }},
+            {"setSyncAccount", [&] { return store.setSyncAccount(npub, pubkey, {"wss://r.invalid"}); }},
+            {"clearSyncAccount", [&] { return store.clearSyncAccount(); }},
+            {"clearPendingEdits", [&] { return store.clearPendingEdits(edits); }},
+            {"setSyncApplied", [&] { return store.setSyncApplied("tag", 1, "id"); }},
+            {"setSyncWriteRelays", [&] { return store.setSyncWriteRelays(pubkey, {}, 1, "id"); }},
+            {"recordSynced", [&] { return store.recordSynced(now); }},
+            {"applyReadGuids", [&] { return store.applyReadGuids({"one"}) >= 0; }},
+            {"rememberReadGuids", [&] { return store.rememberReadGuids({"one"}); }},
+            {"setPublishReads", [&] { return store.setPublishReads(pubkey, true); }},
+            {"setPublishConfirmed", [&] { return store.setPublishConfirmed(pubkey); }},
+            {"markPublishPending", [&] { return store.markPublishPending(pubkey, 1, true); }},
+            {"setSyncRemote", [&] { return store.setSyncRemote("tag", "id", "{}"); }},
+            {"replaceSavedViews", [&] { return store.replaceSavedViews({{"v", {{"name", "V"}}, {}}}); }},
+            {"markViewsEdited", [&] { return store.markViewsEdited(pubkey, {"v"}); }},
+            {"unmarkViewsEdited", [&] { return store.unmarkViewsEdited(pubkey, 1); }},
+            {"replaceCategoryStyles", [&] { return store.replaceCategoryStyles({{"News", {"#ffffff", {}}}}); }},
+            {"renameCategory", [&] { return store.renameCategory("Other", "Third"); }},
+            {"deleteCategory", [&] { return store.deleteCategory("Other"); }},
+            {"setFeedCategory", [&] { return store.setFeedCategory(feed, "Third"); }},
+            {"setFeedTagList", [&] { return store.setFeedTagList(feed, "x"); }},
+            {"renameTag", [&] { return store.renameTag("tech", "x"); }},
+            {"deleteTag", [&] { return store.deleteTag("tech"); }},
+            {"restoreOrganization", [&] { return store.restoreOrganization(change, true); }},
+            {"setFilterRules", [&] { return store.setFilterRules({}); }},
+            {"applyFilterRules", [&] { return store.applyFilterRules(); }},
+            {"markReadByFilter", [&] { return store.markReadByFilter(rule.id) >= 0; }},
+            {"updateLibrary", [&] { return store.updateLibrary(); }},
+            {"transaction", [&] { return store.transaction([] { return true; }); }},
+        };
+        for (const auto &[name, write] : writes) {
+            // Leaves no error, so the one compared is this write's.
+            store.feeds();
+            QVERIFY2(!write(), name);
+            QVERIFY2(store.lastError() == newerLibrary(), qPrintable(name + (": " + store.lastError())));
+            QVERIFY2(dataVersion() == before, name);
+        }
+
+        QCOMPARE(store.feeds().size(), 1);
+        QCOMPARE(store.articles({}).size(), 1);
+        QVERIFY(store.article(article));
+        ArticleFilter search;
+        search.query = "word";
+        QCOMPARE(store.articles(search).size(), 1);
+        QVERIFY(store.counts());
+        QCOMPARE(store.syncAccount().pubkey, pubkey);
+        QVERIFY(store.filterRules());
+
+        // Nothing refused left a transaction open: each writes again.
+        QVERIFY(watch.exec(QString("PRAGMA user_version = %1").arg(known)));
+        QVERIFY2(store.setStarred(article, true), qPrintable(store.lastError()));
+        QVERIFY(dataVersion() != before);
+        QCOMPARE(store.saveItems(feed, {second}), 1);
+        QVERIFY2(store.updateLibrary(), qPrintable(store.lastError()));
+        QCOMPARE(rawCount(path, "SELECT count(*) FROM library_update"), 0);
+        watch = QSqlQuery();
+        raw.close();
+        raw = QSqlDatabase();
+    }
+
+    // The version is read under the write lock: a write that waits for a
+    // migration to end sees the version it wrote.
+    void storeWriteWaitingForAMigrationIsRefused()
+    {
+        QTemporaryDir dir;
+        const QString path = dir.path() + "/readstr.db";
+        Store store;
+        QVERIFY2(store.open(path), qPrintable(store.lastError()));
+        const qint64 feed = store.addFeed("https://a.example.com/feed", "A");
+        ParsedItem item;
+        item.guid = "one";
+        item.title = "One";
+        QCOMPARE(store.saveItems(feed, {item}), 1);
+        const qint64 article = store.articles({}).constFirst().id;
+        const int known = store.schemaVersion();
+        for (const bool transaction : {false, true}) {
+            QCOMPARE(rawExec(path, QString("PRAGMA user_version = %1").arg(known)), QString());
+            QSemaphore locked, versionRead;
+            bool migrated = false;
+            const std::unique_ptr<QThread> migration(QThread::create([&] {
+                {
+                    QSqlDatabase raw = QSqlDatabase::addDatabase("QSQLITE", "migration");
+                    raw.setDatabaseName(path);
+                    if (raw.open()) {
+                        QSqlQuery query(raw);
+                        const bool began = query.exec("BEGIN IMMEDIATE")
+                                           && query.exec(QString("PRAGMA user_version = %1").arg(known + 1));
+                        locked.release();
+                        versionRead.acquire();
+                        // Time for the write to start waiting for the lock.
+                        QThread::msleep(300);
+                        migrated = began && query.exec("COMMIT");
+                    } else {
+                        locked.release();
+                    }
+                }
+                QSqlDatabase::removeDatabase("migration");
+            }));
+            migration->start();
+            locked.acquire();
+            // Still the version before, to anyone not holding the lock.
+            const int seen = store.schemaVersion();
+            versionRead.release();
+            ReadChange change;
+            const bool wrote = transaction ? store.setRead(article, true, &change) : store.setRead(article, true);
+            const QString error = store.lastError();
+            migration->wait();
+            QVERIFY(migrated);
+            QCOMPARE(seen, known);
+            QVERIFY(!wrote);
+            QCOMPARE(error, newerLibrary());
+            QCOMPARE(rawCount(path, "SELECT is_read FROM items"), 0);
+        }
+    }
+
+    // SQLite rolled the transaction back by itself: what its caller writes
+    // before it ends the transaction is refused, not run outside of it.
+    void storeWritesNothingAfterSqliteRolledBack()
+    {
+        QTemporaryDir dir;
+        const QString path = dir.path() + "/readstr.db";
+        Store store;
+        QVERIFY2(store.open(path), qPrintable(store.lastError()));
+        const qint64 feed = store.addFeed("https://a.example.com/feed", "A");
+        ParsedItem item;
+        item.guid = "one";
+        item.title = "One";
+        QCOMPARE(store.saveItems(feed, {item}), 1);
+        const qint64 article = store.articles({}).constFirst().id;
+        const int known = store.schemaVersion();
+        QCOMPARE(rawExec(path, "CREATE TRIGGER forced BEFORE UPDATE OF is_starred ON items"
+                               " BEGIN SELECT RAISE(ROLLBACK, 'forced'); END"),
+                 QString());
+        for (const bool commit : {false, true}) {
+            bool starred = true, read = true;
+            QString migrated = "not run", error;
+            QVERIFY(!store.transaction([&] {
+                starred = store.setStarred(article, true);
+                // Works only once the write lock is gone.
+                migrated = rawExec(path, QString("PRAGMA user_version = %1").arg(known + 1));
+                read = store.setRead(article, true);
+                error = store.lastError();
+                return commit;
+            }));
+            QVERIFY(!starred);
+            QCOMPARE(migrated, QString());
+            QVERIFY(!read);
+            QVERIFY2(error.contains("forced"), qPrintable(error));
+            QCOMPARE(rawCount(path, "SELECT is_read FROM items"), 0);
+            QCOMPARE(rawExec(path, QString("PRAGMA user_version = %1").arg(known)), QString());
+        }
+        // The next transaction, and a write outside of one, go on as usual.
+        QVERIFY2(store.transaction([&] { return store.setRead(article, true); }), qPrintable(store.lastError()));
+        QCOMPARE(rawCount(path, "SELECT is_read FROM items"), 1);
+        QVERIFY(!store.setStarred(article, true));
+        QVERIFY2(store.setRead(article, false), qPrintable(store.lastError()));
+        QCOMPARE(rawCount(path, "SELECT is_read FROM items"), 0);
+    }
+
+    // The library is migrated by a newer readstr between a batch's read and
+    // its write: the window says why it stopped, and a command fails, each
+    // after one try. What the user then changes fails the same way.
+    void newerLibraryIsSaidInTheWindowAndTheCommandLine()
+    {
+        QTemporaryDir dir;
+        const EnvironmentGuard guard({"READSTR_HOME"});
+        qputenv("READSTR_HOME", dir.path().toUtf8());
+        int known = 0;
+        {
+            Store store;
+            QVERIFY(store.open());
+            known = store.schemaVersion();
+            const qint64 feed = store.addFeed("https://a.invalid/feed", "A");
+            ParsedItem item;
+            item.guid = "one";
+            item.title = "One";
+            QCOMPARE(store.saveItems(feed, {item}), 1);
+        }
+        const QString path = Paths::databaseFile();
+        QCOMPARE(rawExec(path, "INSERT INTO library_update (id, refilter, reindex, after, last_item)"
+                               " VALUES (1, 1, 1, 0, 100)"),
+                 QString());
+        std::atomic<int> batches = 0;
+        Store::filterWriteHook = [&] {
+            ++batches;
+            rawExec(path, QString("PRAGMA user_version = %1").arg(known + 1));
+        };
+        const auto unhook = qScopeGuard([] { Store::filterWriteHook = nullptr; });
+
+        QString out, err;
+        QCOMPARE(run({"articles"}, out, err), 1);
+        QCOMPARE(err, "readstr articles: cannot update the library: " + newerLibrary() + "\n");
+        QCOMPARE(batches.load(), 1);
+
+        QCOMPARE(rawExec(path, QString("PRAGMA user_version = %1").arg(known)), QString());
+        Backend backend;
+        QTRY_COMPARE(backend.status(), "Cannot update the library: " + newerLibrary());
+        QVERIFY(backend.statusError());
+        QCOMPARE(batches.load(), 2);
+        QCOMPARE(backend.articles()->count(), 1);
+        backend.selectArticle(0);
+        backend.toggleStar();
+        QTRY_COMPARE(backend.status(), "Cannot change the article: " + newerLibrary());
+        QVERIFY(backend.statusError());
+        QCOMPARE(rawCount(path, "SELECT count(*) FROM items WHERE is_starred OR is_read"), 0);
+        QCOMPARE(rawCount(path, "SELECT count(*) FROM library_update"), 1);
     }
 
     // Search
@@ -38252,6 +38550,137 @@ fi
         QVERIFY(backend.publishError().isEmpty());
     }
 
+    // The library became newer while a publish waited for its signature:
+    // read articles turned off then stay off though that cannot be saved,
+    // and are not sent; left on, the publish ends with the first event it
+    // cannot record.
+    void backendPublishStopsOnceTheLibraryIsNewer_data()
+    {
+        QTest::addColumn<bool>("turnOff");
+        QTest::newRow("reads turned off") << true;
+        QTest::newRow("reads left on") << false;
+    }
+
+    void backendPublishStopsOnceTheLibraryIsNewer()
+    {
+        QFETCH(bool, turnOff);
+        QTemporaryDir dir;
+        FakeRelay relay;
+        relay.honourFilters = true;
+        const EnvironmentGuard guard({"READSTR_HOME"});
+        qputenv("READSTR_HOME", dir.path().toUtf8());
+        seedSyncAccount(true);
+        int known = 0;
+        {
+            Store store;
+            QVERIFY(store.open());
+            known = store.schemaVersion();
+            QVERIFY(store.setPublishReads(syncPubkey(), true));
+            const qint64 feed = store.addFeed("https://a.invalid/feed", "A");
+            QVERIFY(store.recordFetch(feed, {}, {}, {}));
+            ParsedItem item;
+            item.guid = "one";
+            item.title = "One";
+            QCOMPARE(store.saveItems(feed, {item}), 1);
+            QVERIFY(store.setRead(store.articles({}).constFirst().id, true));
+        }
+        const QString path = Paths::databaseFile();
+        FakeKeyStore keys;
+        keys.keys.insert(syncNpub(), QByteArray(32, '\1'));
+        Backend backend;
+        backend.setRelays({relay.url()});
+        backend.setPublishDelays(30, 30);
+        backend.setKeyStore(&keys);
+        QTRY_VERIFY(backend.signingKeyStored());
+        QVERIFY(backend.publishReads());
+        keys.hold = true;
+        backend.publishNow();
+        QTRY_VERIFY_WITH_TIMEOUT(keys.held() > 0, 10000);
+        QCOMPARE(rawExec(path, QString("PRAGMA user_version = %1").arg(known + 1)), QString());
+        if (turnOff) {
+            backend.setPublishReads(false);
+            QTRY_COMPARE(backend.status(),
+                         "Read status is not published until Readstr restarts, as turning it off cannot be saved: "
+                             + newerLibrary());
+            QVERIFY(!backend.publishReads());
+        }
+        keys.hold = false;
+        keys.release();
+        QTRY_VERIFY_WITH_TIMEOUT(!backend.publishing(), 10000);
+        QTest::qWait(300);
+        QCOMPARE(relay.published.size(), 1);
+        QCOMPARE(relay.published.first().value("kind").toInt(), Sync::subscriptionsKind);
+        QVERIFY2(backend.publishError().contains("cannot record it: " + newerLibrary()),
+                 qPrintable(backend.publishError()));
+        QCOMPARE(backend.publishReads(), !turnOff);
+        if (!turnOff)
+            return;
+
+        // Nor does a later publish, which reads the account again, send them.
+        QCOMPARE(rawExec(path, QString("PRAGMA user_version = %1").arg(known)), QString());
+        backend.publishNow();
+        QTRY_VERIFY_WITH_TIMEOUT(!backend.publishing(), 10000);
+        QVERIFY(!backend.publishReads());
+        for (const QJsonObject &event : std::as_const(relay.published))
+            QVERIFY(event.value("kind").toInt() != Sync::readStatusKind);
+    }
+
+    // The library became newer once the subscription list was recorded: what
+    // is left is not sent, and the window says why. With nothing left,
+    // nothing was held back, so there is nothing to say.
+    void backendPublishStopsWhenTheLibraryIsNewerAfterARecord_data()
+    {
+        QTest::addColumn<bool>("readsLeft");
+        QTest::newRow("read status left") << true;
+        QTest::newRow("nothing left") << false;
+    }
+
+    void backendPublishStopsWhenTheLibraryIsNewerAfterARecord()
+    {
+        QFETCH(bool, readsLeft);
+        QTemporaryDir dir;
+        FakeRelay relay;
+        relay.honourFilters = true;
+        const EnvironmentGuard guard({"READSTR_HOME"});
+        qputenv("READSTR_HOME", dir.path().toUtf8());
+        seedSyncAccount(true);
+        int known = 0;
+        {
+            Store store;
+            QVERIFY(store.open());
+            known = store.schemaVersion();
+            QVERIFY(store.setPublishReads(syncPubkey(), readsLeft));
+            const qint64 feed = store.addFeed("https://a.invalid/feed", "A");
+            QVERIFY(store.recordFetch(feed, {}, {}, {}));
+            ParsedItem item;
+            item.guid = "one";
+            item.title = "One";
+            QCOMPARE(store.saveItems(feed, {item}), 1);
+            QVERIFY(store.setRead(store.articles({}).constFirst().id, true));
+        }
+        const QString path = Paths::databaseFile();
+        // Between the record and the write of the list's tags, on the
+        // backend's worker, so what it did is read once the publish ended.
+        QString migrated = "not run";
+        Sync::mirrorHook = [&] { migrated = rawExec(path, QString("PRAGMA user_version = %1").arg(known + 1)); };
+        const auto unhook = qScopeGuard([] { Sync::mirrorHook = nullptr; });
+        FakeKeyStore keys;
+        keys.keys.insert(syncNpub(), QByteArray(32, '\1'));
+        Backend backend;
+        backend.setRelays({relay.url()});
+        backend.setPublishDelays(30, 30);
+        backend.setKeyStore(&keys);
+        QTRY_VERIFY(backend.signingKeyStored());
+        backend.publishNow();
+        QTRY_VERIFY_WITH_TIMEOUT(!backend.publishing(), 10000);
+        QTest::qWait(300);
+        QCOMPARE(migrated, QString());
+        QCOMPARE(relay.published.size(), 1);
+        QCOMPARE(relay.published.first().value("kind").toInt(), Sync::subscriptionsKind);
+        QCOMPARE(backend.publishError(), readsLeft ? "Cannot publish to Nostr: " + newerLibrary() : QString());
+        QCOMPARE(rawCount(path, "SELECT count(*) FROM sync_remote"), 1);
+    }
+
     // Nothing is published on its own for an npub until "Publish now" was
     // pressed once for it, so a library never goes out under an account the
     // user did not confirm, as after switching npubs; from then on changes
@@ -44086,6 +44515,11 @@ private:
         }
         QSqlDatabase::removeDatabase("snapshot");
         return rows;
+    }
+
+    static QString newerLibrary()
+    {
+        return QStringLiteral("the library was updated by a newer Readstr; restart Readstr to go on using it");
     }
 
     // Runs `sql` over a connection of its own, as another process would:

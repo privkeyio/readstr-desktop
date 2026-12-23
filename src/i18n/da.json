@@ -197,6 +197,7 @@
   "Last published %1": "Sidst offentliggjort %1",
   "Publish now": "Offentliggør nu",
   "Cannot change what is published: %1": "Kan ikke ændre, hvad der offentliggøres: %1",
+  "Read status is not published until Readstr restarts, as turning it off cannot be saved: %1": "Læsestatus offentliggøres ikke, før Readstr genstartes, da det ikke kan gemmes, at det er slået fra: %1",
   "the pull before it failed: %1": "hentningen forinden fejlede: %1",
   "the relays hold a subscription list this app cannot read, so it is not replaced": "relæerne har en abonnementsliste, som denne app ikke kan læse, så den erstattes ikke",
   "the relays hold a read status this app cannot read, so it is not replaced": "relæerne har en læsestatus, som denne app ikke kan læse, så den erstattes ikke",

@@ -2036,6 +2036,8 @@ void Backend::reloadSyncAccount() {
     const bool confirmed = !changed && m_syncAccount.publishConfirmed;
     m_syncAccount = account;
     m_syncAccount.publishConfirmed = account.publishConfirmed || confirmed;
+    if (!account.pubkey.isEmpty() && account.pubkey == m_readsOffPubkey)
+        m_syncAccount.publishReads = false;
     if (changed) {
         resetPublish();
         // Undone or redone now, a change to the views would put back the
@@ -2060,7 +2062,7 @@ void Backend::reloadSyncAccount() {
             if (((account.publishPending & publishBit(kind))
                  || (kind == Sync::viewsKind && (account.publishPending & viewsEditedBit))
                  || (kind == Sync::subscriptionsKind && (account.publishPending & subscriptionsEditedBit)))
-                && (kind != Sync::readStatusKind || account.publishReads))
+                && (kind != Sync::readStatusKind || m_syncAccount.publishReads))
                 m_publishKinds << kind;
         resetSigning();
         checkSigningKey();
@@ -3023,14 +3025,20 @@ void Backend::setPublishReads(bool publish) {
     if (!m_storeOpen || m_syncAccount.pubkey.isEmpty() || publish == m_syncAccount.publishReads)
         return;
     m_syncAccount.publishReads = publish;
+    m_readsOffPubkey = publish ? QString() : m_syncAccount.pubkey;
     emit syncChanged();
     const QString failure = tr("Cannot change what is published: %1");
     writeOnWorker([publish, pubkey = m_syncAccount.pubkey](Store &store) {
         return store.setPublishReads(pubkey, publish) ? 1 : -1;
     }, failure,
                   [this, failure, publish](const WriteResult &result) {
+                      // Off holds in this window though it is not saved
+                      // (reloadSyncAccount()), but a restart reads "on" again.
                       if (!result.error.isEmpty())
-                          setStatus(failure.arg(result.error), true);
+                          setStatus(publish ? failure.arg(result.error)
+                                            : tr("Read status is not published until Readstr restarts, as turning it off cannot be saved: %1")
+                                                  .arg(result.error),
+                                    true);
                       reloadSyncAccount();
                       if (result.error.isEmpty() && publish)
                           schedulePublish(Sync::readStatusKind);
@@ -3272,6 +3280,11 @@ void Backend::publishNext(const std::shared_ptr<PublishRun> &run) {
                     written.error = Sync::recordPublished(store, pubkey, event, builtAt, &superseded,
                                                           &written.reload, viewsEdits, subscriptionEdits);
                     written.changed = superseded ? 1 : 0;
+                    // Checked though the record was made: the list's tags may
+                    // have been refused after it, or the library migrated since.
+                    written.newerLibrary = store.isNewer();
+                    if (written.newerLibrary && written.error.isEmpty())
+                        written.stopped = store.lastError();
                     return written;
                 },
                 [self, run, event](const WriteResult &written) {
@@ -3291,6 +3304,14 @@ void Backend::publishNext(const std::shared_ptr<PublishRun> &run) {
                     // the library lacked them, show without waiting for a pull.
                     if (written.reload)
                         self->reloadLibrary();
+                    // The rest could not be recorded.
+                    if (written.newerLibrary) {
+                        if (run->next < run->events.size() && !written.stopped.isEmpty())
+                            run->errors << written.stopped;
+                        for (qsizetype i = run->next; i < run->events.size(); ++i)
+                            run->failed << run->events.at(i).kind;
+                        return self->publishDone(run);
+                    }
                     self->publishNext(run);
                 });
         }, stillWanted, HintSource::Own);
