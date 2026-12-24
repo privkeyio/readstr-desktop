@@ -119,6 +119,16 @@ QString withObjectsReplaced(QString text) {
     return text.replace(QChar::ObjectReplacementCharacter, QChar::ReplacementCharacter);
 }
 
+// Whether Qt starts no line for `text`: blanks it collapses, though not a
+// no-break space, and a byte-order mark, which it drops. A pre keeps blanks.
+bool isEmptyToQt(QStringView text, bool preformatted) {
+    return std::all_of(text.cbegin(), text.cend(), [preformatted](QChar character) {
+        return character == QChar::ByteOrderMark
+               || (!preformatted && character.isSpace() && character != QChar::Nbsp
+                   && character != QChar::ParagraphSeparator);
+    });
+}
+
 // Inside a pre Qt drops a carriage return and draws a form feed with no
 // width at all, so "cry&#13;pto" would show as "crypto" where the rules read
 // two words; and how wide it draws a vertical tab or NEL is up to the font.
@@ -385,6 +395,13 @@ public:
         const bool spaced = std::any_of(points.cbegin(), word, [](uint point) { return QChar::isSpace(point); });
         if ((spaced || word != points.cend()) && takeImageGap() && !spaced)
             decoded.prepend(QLatin1Char(' '));
+        // The line breaks around the blocks in a pre are no line of it.
+        const bool breaks = code && !inlines.contains(m_open.back()) && decoded.count('\n') == decoded.size();
+        // Blanks of the author's in a pre stay after the line break that
+        // stands in for the blocks that go, but for those directly in an empty
+        // list.
+        if (!breaks && !isEmptyToQt(decoded, code) && !isBlankInEmptyList(decoded) && dropEmptyBlocks() && code)
+            partFromQtBlock();
         for (const QChar character : decoded)
             if (!isSpace(character)) {
                 partFromQtBlock();
@@ -424,10 +441,12 @@ public:
         const QString &name = tag.name;
         if (name == QLatin1String("br")) {
             endRuby();
+            filled();
             m_out += QLatin1String("<br>");
             boundary();
         } else if (name == QLatin1String("hr")) {
             endRuby();
+            filled();
             m_out += QLatin1String("<hr>");
             boundary();
         } else if (name == QLatin1String("img")) {
@@ -465,6 +484,7 @@ public:
         if (name == QLatin1String("br")) {
             // Browsers read a stray </br> as <br>.
             endRuby();
+            filled();
             m_out += QLatin1String("<br>");
             boundary();
         } else if (!m_flatOpen.isEmpty() && tableParts.contains(name)) {
@@ -507,6 +527,19 @@ public:
     }
 
 private:
+    // Where a tag starts in the output, with m_qtText and m_qtLine as they
+    // were before it.
+    struct BlockStart {
+        qsizetype at = 0;
+        bool qtText = false;
+        bool qtLine = false;
+    };
+    // Empty blocks written one after the other, and where the last ends.
+    struct EmptyBlock {
+        BlockStart start;
+        qsizetype end = 0;
+    };
+
     void boundary() {
         m_imageGap = false;
         m_boundary = true;
@@ -531,6 +564,126 @@ private:
             return;
         m_out += QLatin1String("<br>");
         boundary();
+    }
+
+    // Something Qt shows, or keeps a line for, is written next, so no block
+    // open or ended by now is empty.
+    void filled() {
+        m_filledAt = m_out.size();
+        m_emptyBlocks.clear();
+        m_emptyCellEnd = -1;
+        m_tableEndsEmpty = false;
+    }
+
+    qsizetype lastEmptyEnd() const {
+        return m_emptyBlocks.isEmpty() ? -1 : m_emptyBlocks.back().end;
+    }
+
+    static bool isList(const QString &name) {
+        return name == QLatin1String("ul") || name == QLatin1String("ol");
+    }
+
+    // Whether `text` is blanks right in a list that holds nothing yet, which
+    // even no-break spaces do not have Qt start a line for.
+    bool isBlankInEmptyList(QStringView text) const {
+        const qsizetype list = shownBelow(m_open.size());
+        return list >= 0 && isList(m_open.at(list)) && m_starts.at(list).at >= m_filledAt && !(m_boundary && m_qtText)
+               && std::all_of(text.cbegin(), text.cend(), [](QChar character) { return character.isSpace(); });
+    }
+
+    // Whether only the starts of lists follow the last empty block. Qt starts
+    // no block for those, so an inline tag there is still on that block's line.
+    bool inListAfterEmptyBlock() const {
+        const qsizetype end = qMax(m_emptyCellEnd, lastEmptyEnd());
+        bool list = false;
+        for (qsizetype k = m_open.size() - 1; end >= 0 && k >= 0; --k) {
+            // One closed early has no start of its own to go by.
+            if (m_early.at(k) || inlines.contains(m_open.at(k)))
+                continue;
+            if (m_starts.at(k).at < end)
+                break;
+            if (!isList(m_open.at(k)))
+                return false;
+            list = true;
+        }
+        return list;
+    }
+
+    // Where the innermost block Qt has open starts.
+    qsizetype innermostBlock() const {
+        for (qsizetype k = m_open.size() - 1; k >= 0; --k)
+            if (!m_early.at(k) && !inlines.contains(m_open.at(k)))
+                return m_starts.at(k).at;
+        return 0;
+    }
+
+    // Notes the end tag just written of the block that began at `start`. An
+    // empty one joins those before it with only blanks between, so there are
+    // never more of them than a few for each open tag.
+    void blockEnded(const QString &name, const BlockStart &start) {
+        const bool empty = start.at >= m_filledAt;
+        if (name == QLatin1String("td") || name == QLatin1String("th"))
+            m_emptyCellEnd = empty ? m_out.size() : -1;
+        if (name == QLatin1String("table")) {
+            m_tableEndsEmpty = !m_emptyBlocks.isEmpty();
+            m_emptyBlocks.clear();
+        } else if (!empty || tableParts.contains(name)) {
+            // What follows starts a block whatever stood before those in it.
+            for (EmptyBlock &block : m_emptyBlocks)
+                block.start.qtText = false;
+            // Past the end of a block around it, the empty block a table
+            // ended in is as an empty cell to what follows.
+            if (m_tableEndsEmpty)
+                m_emptyCellEnd = m_out.size();
+        } else {
+            EmptyBlock ended{start, m_out.size()};
+            while (lastEmptyEnd() > start.at)
+                m_emptyBlocks.removeLast();
+            if (!m_emptyBlocks.isEmpty()) {
+                const EmptyBlock &last = m_emptyBlocks.back();
+                const QStringView between = QStringView(m_out).mid(last.end, start.at - last.end);
+                if (std::all_of(between.cbegin(), between.cend(), [](QChar character) {
+                        return character.isSpace() || character == QChar::ByteOrderMark;
+                    })) {
+                    ended.start = last.start;
+                    m_emptyBlocks.removeLast();
+                }
+            }
+            m_emptyBlocks.append(ended);
+        }
+    }
+
+    // Qt gives the text right after the end of an empty block that block's
+    // line, but starts another at the next inline tag: `<p></p>cry<b>pto</b>`
+    // showed "cry" and "pto" on two lines where the filter rules and the
+    // search read "crypto". Before such text the empty blocks go, which
+    // showed nothing of their own there, and it is parted from the text
+    // before them as if they had not been written. Those in a table have to
+    // stay, so past one that ends in an empty cell or block an empty inline
+    // tag has Qt start the line, as the one open() writes does in a list
+    // after an empty block. Each character is dropped or moved once, so this
+    // stays linear. Returns whether any went.
+    bool dropEmptyBlocks() {
+        bool dropped = false;
+        if (!m_emptyBlocks.isEmpty() || m_emptyCellEnd >= 0) {
+            const qsizetype inside = innermostBlock();
+            const bool afterCell = m_emptyCellEnd > inside;
+            if (!m_emptyBlocks.isEmpty()
+                && isEmptyToQt(QStringView(m_out).mid(m_emptyBlocks.back().end), shownOpen(QStringLiteral("pre"))))
+                m_emptyBlocks.back().end = m_out.size();
+            while (!m_emptyBlocks.isEmpty() && m_emptyBlocks.back().start.at >= inside) {
+                const EmptyBlock block = m_emptyBlocks.takeLast();
+                m_out.remove(block.start.at, block.end - block.start.at);
+                m_boundary = true;
+                m_qtText = block.start.qtText;
+                m_qtLine = block.start.qtLine;
+                dropped = true;
+            }
+            if (afterCell)
+                m_out += QLatin1String("<b></b>");
+        }
+        filled();
+        return dropped;
     }
 
     // Whether a shown image that parts the words beside it in what the
@@ -665,6 +818,7 @@ private:
     void forget(qsizetype at) {
         QString name = m_open.takeAt(at);
         m_early.removeAt(at);
+        m_starts.removeAt(at);
         --m_earlyCount;
         for (qsizetype k = m_captions.size() - 1; k >= 0 && m_captions.at(k).at >= at; --k) {
             if (m_captions.at(k).at == at)
@@ -761,6 +915,7 @@ private:
         endRuby();
         if (m_boundary)
             return;
+        filled();
         m_out += QLatin1String("<br>");
         boundary();
     }
@@ -828,6 +983,7 @@ private:
         }
         m_open << tag.name;
         m_early << true;
+        m_starts << BlockStart{};
         ++m_earlyCount;
         separate();
         return false;
@@ -868,8 +1024,19 @@ private:
         if (full)
             forget(forgotten);
         const bool qtText = m_qtText;
+        // After the end of a block Qt starts a line for an inline tag, and
+        // it keeps what is in a table. In a list after that end it takes a
+        // second inline tag, or the text after the first is on another line.
+        if (inlines.contains(tag.name) && inListAfterEmptyBlock()) {
+            m_out += QLatin1String("<b></b>");
+            filled();
+        } else if (tableParts.contains(tag.name)
+                   || (inlines.contains(tag.name) && qMax(m_emptyCellEnd, lastEmptyEnd()) > innermostBlock())) {
+            filled();
+        }
         m_open << tag.name;
         m_early << false;
+        m_starts << BlockStart{m_out.size(), m_qtText, m_qtLine};
         m_out += opening;
         if (tag.name == QLatin1String("table") || tag.name == QLatin1String("tr"))
             m_looseAt = m_out.size();
@@ -947,19 +1114,26 @@ private:
     // Closes the tags above m_open[parent] the way Qt would, leaving them in
     // m_open, so the author's end tags still end what they ended before.
     void closeEarly(qsizetype parent) {
-        bool block = false;
+        bool block = false, runsOn = false;
         for (qsizetype k = m_open.size() - 1; k > parent; --k) {
             if (m_early.at(k))
                 continue;
             m_out += QLatin1String("</") + m_open.at(k) + '>';
             m_early[k] = true;
             ++m_earlyCount;
-            block |= !inlines.contains(m_open.at(k));
+            if (!inlines.contains(m_open.at(k))) {
+                block = true;
+                runsOn = !m_tableCell && m_open.at(k) == QLatin1String("table");
+                blockEnded(m_open.at(k), m_starts.at(k));
+            }
         }
         if (block) {
             const bool qtLine = m_qtLine;
             boundary();
             m_qtLine = qtLine;
+            // As in closeFrom(), for when the block opened next is dropped.
+            if (runsOn)
+                m_qtText = qtLine;
         }
     }
 
@@ -967,11 +1141,14 @@ private:
     // early; returns whether it was.
     bool popOpen() {
         const QString name = m_open.takeLast();
+        const BlockStart start = m_starts.takeLast();
         if (m_early.takeLast()) {
             --m_earlyCount;
             return true;
         }
         m_out += QLatin1String("</") + name + '>';
+        if (!inlines.contains(name))
+            blockEnded(name, start);
         return false;
     }
 
@@ -1112,6 +1289,7 @@ private:
             const bool own = m_earlyCount == m_open.size();
             if (!own)
                 partFromQtBlock();
+            filled();
             // Never wider than the text, and as tall as that makes it.
             m_out += QLatin1String(own ? "<p><img src=\"" : "<img src=\"")
                      + local->file.toString(QUrl::FullyEncoded).toHtmlEscaped() + QLatin1Char('"');
@@ -1176,10 +1354,14 @@ private:
         // around it, which a link holding the image or embed would run into
         // it.
         const QString padding = m_imageLabels ? QString() : QStringLiteral(" ");
-        partFromQtBlock();
-        const QString gap = takeImageGap() ? QStringLiteral(" ") : QString();
         // Inside a link the label is part of that link already.
-        if (shownOpen(QStringLiteral("a"))) {
+        const bool linked = shownOpen(QStringLiteral("a"));
+        if (linked)
+            dropEmptyBlocks();
+        partFromQtBlock();
+        filled();
+        const QString gap = takeImageGap() ? QStringLiteral(" ") : QString();
+        if (linked) {
             keepLooseText();
             m_out += gap + padding + label.toHtmlEscaped() + padding;
         } else
@@ -1223,6 +1405,15 @@ private:
     // so by openTablePart(), and how many were.
     QList<bool> m_early;
     qsizetype m_earlyCount = 0;
+    // Where each tag in m_open starts; unused for one closed early.
+    QList<BlockStart> m_starts;
+    // See dropEmptyBlocks(): what is empty starts at m_filledAt or after it.
+    qsizetype m_filledAt = 0;
+    QList<EmptyBlock> m_emptyBlocks;
+    // Where the last cell ended if it was empty and nothing followed it.
+    // Past a block around the table, also for one that ended in an empty block.
+    qsizetype m_emptyCellEnd = -1;
+    bool m_tableEndsEmpty = false;
     bool m_boundary = true;
     // Whether what is written next would go on in a block of Qt's that
     // holds something: a boundary() is a break there too, but for the
