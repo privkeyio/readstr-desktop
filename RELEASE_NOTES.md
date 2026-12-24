@@ -1,72 +1,66 @@
-# v0.4.0
+# v0.4.1
 
-The fourth release of Readstr for Omarchy, a native desktop feed reader built
-with C++ and Qt Quick. A Nostr video's thumbnail now follows the same choice
-as an article's images, so nothing is fetched for it unless you ask, and
-articles with long runs of unclosed tags keep their paragraphs apart. From
-this version on, a Readstr left running stops writing to a library that a
-newer one has upgraded. `readstr version` reports 0.4.0.
+The fifth release of Readstr for Omarchy, a native desktop feed reader built
+with C++ and Qt Quick. It is a small release of fixes: words in some articles
+no longer run together or break in two, a cached image that has been deleted
+shows as a link, and very large video thumbnails are kept smaller. `readstr
+version` reports 0.4.1.
 
-**Quit Readstr before you update, or restart it right after.** A 0.3.0 or
-older window that is left running does not notice that 0.4.0 has upgraded the
-library, and keeps writing to it by its old rules. Articles it saves then keep
-the old search words and filter results, and it still fetches a video's
-thumbnail when you open it, whatever your image settings.
+**Quit Readstr before you update, or restart it right after.** What a window
+left running does once 0.4.1 has upgraded the library depends on its version:
 
-The first time 0.4.0 opens a library, it moves it to a new schema version
-(25). It then goes through the stored articles in batches after the window
+- 0.4.0 notices, and stops writing. It still shows what is there, but it saves
+  no new articles, and a change you make, such as starring an article, fails
+  with "the library was updated by a newer Readstr; restart Readstr to go on
+  using it".
+- 0.3.0 and older do not notice, and keep writing to the library by their old
+  rules. Articles they save then keep the old search words and filter results.
+  They also still fetch a video's thumbnail when you open it, whatever your
+  image settings.
+
+The first time 0.4.1 opens a library, it moves it to a new schema version
+(26). It then goes through the stored articles in batches after the window
 opens, and works out the filter rules and the search index again only for
-those that the fix for unclosed tags may affect: articles with many tags, and
-every Nostr article. The status bar shows the progress, and until it is done a
-search may miss some articles. Your rules may then hide or highlight some of
-those articles that they did not before, or the other way around. Read and
-starred marks do not change. From 0.1.0, every article is updated. A command
-that opens the library finishes the update before it answers, except
-`readstr count`, which fails until the library has been updated.
+those that the fix for deeply nested articles may affect: articles with many
+tags, quotes, lists, or descriptions, and every Nostr long-form article. This
+is the same from 0.2.0, 0.3.0, and 0.4.0. From 0.1.0, every article is
+updated. The status bar shows the progress, and until it is done a search may
+miss some articles. Your rules may then hide or highlight some of those
+articles that they did not before, or the other way around. Read and starred
+marks do not change. A command that opens the library finishes the update
+before it answers, except `readstr count`, which fails until the library has
+been updated.
 
-There is no way back: 0.3.0 and earlier refuse to open a library that 0.4.0
+There is no way back: 0.4.0 and earlier refuse to open a library that 0.4.1
 has opened, saying it "was written by a newer readstr". If you may want to go
 back, close Readstr and copy `~/.local/share/readstr` before you upgrade.
 
-## Changes since v0.3.0
-
-Images:
-
-- A Nostr video's thumbnail is loaded only when its article may load images:
-  with "Load images for this article" (`I`), the feed's **Remote images**
-  choice, or the "Load remote images" setting. Before, opening a video always
-  fetched it. With images off, which is the default, a thumbnail that is
-  already cached is not shown either. The video plays with or without it.
-- A cached video thumbnail that is damaged and does not decode is deleted and
-  fetched again, once, when images are shown. Before, it stayed in the cache
-  and the video had no thumbnail.
-- Holding `I` loads the images of one article, not also those of the next one
-  you move to.
-- Unsubscribing from the command line while the window shows an article of that
-  feed no longer makes the window fetch the article's images when the feed's
-  choice was "Never" and "Load remote images" is on.
+## Changes since v0.4.0
 
 Feeds and reading:
 
-- An article that never closes its paragraphs or list items keeps each one
-  apart, however many there are. Before, those past the 64th could run on in
-  the last one, with their words joined. The same goes for descriptions
-  (`<dd>`) outside a list (`<dl>`), which ran together past the 8th. The
-  reader, filter rules, and search all read the text the new way.
+- Words around a quote, list, paragraph, or table that is nested too deep to
+  be shown as one stay apart. Readstr shows at most 8 quotes, lists, and
+  descriptions (`<dd>`) inside each other, and 64 tags of any kind. Before,
+  the words on either side of one past that could run together, so "cry" and
+  "pto" read as "crypto". The same goes for text after a table cell past the
+  32nd in its row. The reader, filter rules, and search all read the text the
+  new way.
+- A word that follows an empty paragraph, list item, or other empty block, and
+  is partly bold, a link, or the like, stays on one line. Before, the reader
+  could break it in two, though search and the filter rules read it whole.
 
-The library:
+Images:
 
-- From this version on, a running Readstr refuses to write once a newer one
-  has upgraded the library's schema. It still shows what is there, and
-  a change you make fails with "the library was updated by a newer Readstr;
-  restart Readstr to go on using it".
-- Publishing to Nostr stops then too, at the first change it cannot record.
-- If you turn off publishing your read articles and that cannot be saved, they
-  are still not published until Readstr restarts, and the status bar says so.
-  Before, it could go back on at once. The library still has it on, so turn it
-  off again after the restart.
-- When a library from a newer version cannot be opened, the error now suggests
-  restarting Readstr if it was just updated.
+- When an image's cached copy is deleted while its article is open, the image
+  turns back into its link the next time the text is laid out, such as when
+  the theme changes. Before, a "missing image" icon was stretched over its
+  place.
+- A video thumbnail is kept at no more than 4 megapixels and 2 MiB, as an
+  article's images already were. A very tall one is scaled down, keeping its
+  proportions, and one that is still too large is not kept, so the video has
+  no thumbnail. A larger one that an earlier version cached is deleted and
+  fetched again when you open its video with images shown.
 
 ## What it does
 
@@ -108,7 +102,7 @@ The library:
 - Ships a bar widget for the Omarchy shell that shows the unread count and
   opens Readstr when clicked.
 
-See [README.md](https://github.com/privkeyio/readstr-desktop/blob/v0.4.0/README.md)
+See [README.md](https://github.com/privkeyio/readstr-desktop/blob/v0.4.1/README.md)
 for the details and the limits of each feature.
 
 ## Requirements
@@ -143,9 +137,9 @@ Readstr is not in the Omarchy package repository yet, so
 the package from the release's source code with makepkg:
 
 ```sh
-curl -L -o readstr-desktop-0.4.0.tar.gz https://github.com/privkeyio/readstr-desktop/archive/refs/tags/v0.4.0.tar.gz
-tar -xzf readstr-desktop-0.4.0.tar.gz
-cd readstr-desktop-0.4.0/pkgbuild
+curl -L -o readstr-desktop-0.4.1.tar.gz https://github.com/privkeyio/readstr-desktop/archive/refs/tags/v0.4.1.tar.gz
+tar -xzf readstr-desktop-0.4.1.tar.gz
+cd readstr-desktop-0.4.1/pkgbuild
 makepkg -si
 ```
 
@@ -181,7 +175,7 @@ The bar widget:
 The library:
 
 - 0.3.0 and older do not check for a newer library once they are running, so
-  one left open keeps writing after 0.4.0 has upgraded it. Quit it, or restart
+  one left open keeps writing after 0.4.1 has upgraded it. Quit it, or restart
   it. Articles it saved in between keep the old search words and filter
   results.
 
@@ -263,6 +257,10 @@ Feeds and reading:
   Latin-1 feed is corrected only when Readstr downloads the feed again with
   that article still in it. A feed that has not changed is not downloaded
   again, and an article that has left the feed stays as it was.
+- A stray closing tag inside a word, such as `cry</li>pto` with no list item
+  open, parts the word only in saved views. The reader, search, and filter
+  rules read "crypto", but a saved view that looks for "crypto" does not find
+  it there.
 - Some markup does not render: MathML is dropped, KaTeX shows its flattened
   copy, and MathJax shows its TeX source. Table cells lose `colspan` and
   `rowspan`, and a table's caption shows as ordinary text. Code blocks have
