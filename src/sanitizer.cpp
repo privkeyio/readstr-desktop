@@ -395,8 +395,10 @@ public:
         const bool spaced = std::any_of(points.cbegin(), word, [](uint point) { return QChar::isSpace(point); });
         if ((spaced || word != points.cend()) && takeImageGap() && !spaced)
             decoded.prepend(QLatin1Char(' '));
-        // The line breaks around the blocks in a pre are no line of it.
-        const bool breaks = code && !inlines.contains(m_open.back()) && decoded.count('\n') == decoded.size();
+        // The line breaks around the blocks in a pre are no line of it. Qt
+        // shows nothing for up to two of them, but blank lines for more.
+        const bool breaks = code && !inlines.contains(m_open.back()) && decoded.size() <= 2
+                            && decoded.count('\n') == decoded.size();
         // Blanks of the author's in a pre stay after the line break that
         // stands in for the blocks that go, but for those directly in an empty
         // list.

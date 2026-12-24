@@ -16388,6 +16388,13 @@ private slots:
         QTest::newRow("inline tag in it") << "<p><b></b></p>cry<b>pto</b>" << "cry<b>pto</b>";
         QTest::newRow("caption") << "<figcaption></figcaption>cry<b>pto</b>" << "cry<b>pto</b>";
         QTest::newRow("line break in a pre") << "<pre>\n</pre>cry<b>pto</b>" << "cry<b>pto</b>";
+        // Qt shows nothing for two line feeds, but blank lines for three.
+        QTest::newRow("two line feeds in a pre") << "<pre>\n\n</pre>cry<b>pto</b>" << "cry<b>pto</b>";
+        QTest::newRow("two line feeds in a pre after text")
+            << "before<pre>\n\n</pre>cry<b>pto</b>" << "before<br>cry<b>pto</b>";
+        QTest::newRow("three line feeds in a pre") << "<pre>\n\n\n</pre>cry<b>pto</b>" << "<pre>\n\n\n</pre>cry<b>pto</b>";
+        QTest::newRow("three line feeds in a pre after text")
+            << "before<pre>\n\n\n</pre>cry<b>pto</b>" << "before<pre>\n\n\n</pre>cry<b>pto</b>";
         QTest::newRow("several") << "<h1></h1> <p></p><ul><li></li></ul>cry<b>pto</b>" << "cry<b>pto</b>";
         QTest::newRow("nested") << "<blockquote><p></p> <p></p></blockquote>cry<b>pto</b>" << "cry<b>pto</b>";
         QTest::newRow("end of an inline tag after it") << "<b><p></p>cry</b>pto" << "<b>cry</b>pto";
