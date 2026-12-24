@@ -577,7 +577,13 @@ const QList<QStringList> migrations = {
     {
         // No change to the schema: migrate() has the filter flags and the
         // index of each article that may have lost its blocks to the
-        // sanitizer's limits worked out again (closedEarlyVersion).
+        // sanitizer's limits worked out again; the next migration does that
+        // now.
+    },
+    {
+        // No change to the schema: migrate() has the filter flags and the
+        // index of each article that may have met one of the sanitizer's
+        // limits worked out again (droppedBlockVersion).
     },
 };
 
@@ -656,12 +662,14 @@ static_assert(searchIndexVersion < libraryUpdateVersion && windows1252ReferenceV
 constexpr int viewsEditedVersion = 22;
 
 // The migration after which the articles whose markup may have met one of the
-// sanitizer's limits (mayPassLimits()) are filtered and indexed again: both
-// counted the tags Qt had closed already, so past 64 unclosed paragraphs or
-// list items, or 8 descriptions in no list, every later one ran on in the
-// last ("w63w64w65").
-constexpr int closedEarlyVersion = 25;
-static_assert(windows1252ReferenceVersion < closedEarlyVersion && libraryUpdateVersion < closedEarlyVersion,
+// sanitizer's limits (mayPassLimits()) are filtered and indexed again: a block
+// dropped at one parted no words ("crypto" for cry<blockquote>pto), where the
+// reader now parts them. That does migration 25's work too, for which the
+// limits counted the tags Qt had closed already, so past 64 unclosed
+// paragraphs or list items, or 8 descriptions in no list, every later one ran
+// on in the last ("w63w64w65").
+constexpr int droppedBlockVersion = 26;
+static_assert(windows1252ReferenceVersion < droppedBlockVersion && libraryUpdateVersion < droppedBlockVersion,
               "a later migration's work is added to what library_update holds");
 
 // The articles each kind of work in library_update is owed for. Every one
@@ -671,7 +679,7 @@ enum Owed { OwedNone = 0, OwedEvery = 1, OwedPastLimits = 2 };
 // Whether the sanitizer may have met its depth or its indent limit in an
 // article, which takes minTagsPastDepth start tags or more of the indenting
 // ones than maxIndentDepth; only one that did reads differently since
-// closedEarlyVersion. The tags of a Nostr article (one with an address) are
+// droppedBlockVersion. The tags of a Nostr article (one with an address) are
 // those its Markdown renders to, so each of those may have.
 bool mayPassLimits(const QString &content, const QString &address) {
     if (!address.isEmpty())
@@ -1369,7 +1377,7 @@ bool Store::migrate() {
             refiltered = version + 1;
         if (!indexed && reindexesSearch(version + 1))
             indexed = version + 1;
-        pastLimits |= version + 1 == closedEarlyVersion;
+        pastLimits |= version + 1 == droppedBlockVersion;
     }
     // Recorded in the transaction that writes user_version, so the library
     // is never at this version without the work it is owed. Work still left
@@ -1382,7 +1390,7 @@ bool Store::migrate() {
             const QString message = error.text();
             rollback();
             return fail(QStringLiteral("migration %1 failed: %2")
-                            .arg(refiltered ? refiltered : indexed ? indexed : closedEarlyVersion)
+                            .arg(refiltered ? refiltered : indexed ? indexed : droppedBlockVersion)
                             .arg(message));
         };
         if (!query.exec(QStringLiteral("SELECT MAX(id) FROM items")) || !query.next())
