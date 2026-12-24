@@ -15557,7 +15557,7 @@ private slots:
         QTest::newRow("rt at the end") << QString::fromUtf8("<ruby>漢<rt>kan") << QString::fromUtf8("漢(kan)");
         QTest::newRow("stray rt end") << "a</rt>b</rp>c" << "abc";
         // Nor does a fallback or annotation left open run past its block.
-        QTest::newRow("rp left open") << "<p><rp>(</p>after" << "<p></p>after";
+        QTest::newRow("rp left open") << "<p><rp>(</p>after" << "after";
         QTest::newRow("ruby left open")
             << QString::fromUtf8("<p><ruby>漢<rp>(<rt>kan<rp>)</p>more") << QString::fromUtf8("<p>漢(kan)</p>more");
         QTest::newRow("stray rp") << "a<rp>b<p>c</p>" << "a<p>c</p>";
@@ -15654,7 +15654,7 @@ private slots:
         // Nor does an annotation's left-open fallback hide the rest.
         QCOMPARE(Sanitizer::toRichText(QString::fromUtf8("<ruby>漢<rp>(<rt>kan<rp>)</ruby>after"), QUrl(), options),
                  QString::fromUtf8("漢(kan)after"));
-        QCOMPARE(Sanitizer::toRichText("<p><rp>(</p>after", QUrl(), options), QString("<p></p>after"));
+        QCOMPARE(Sanitizer::toRichText("<p><rp>(</p>after", QUrl(), options), QString("after"));
         QCOMPARE(Sanitizer::toRichText(QString::fromUtf8("<p><ruby>漢<rp>(<rt>kan<rp>)</p>more"), QUrl(), options),
                  QString::fromUtf8("<p>漢(kan)</p>more"));
     }
@@ -16152,10 +16152,10 @@ private slots:
             QCOMPARE(FeedParser::plainText(Sanitizer::toRichText(items, QUrl())).simplified(), words.join(' '));
         }
         // One whose container ended has no end tag left to match.
-        QCOMPARE(Sanitizer::toRichText("<p><blockquote>" + QString("<p>").repeated(count)
+        QCOMPARE(Sanitizer::toRichText("<p><blockquote>" + QString("<p>w").repeated(count)
                                            + "</blockquote>b</p>c<p>d</p>e</p>f",
                                        QUrl()),
-                 "<p><blockquote>" + QString("<p></p>").repeated(count) + "</blockquote>b</p>c<p>d</p>ef");
+                 "<p><blockquote>" + QString("<p>w</p>").repeated(count) + "</blockquote>b</p>c<p>d</p>ef");
         // Nor has one inside a paragraph that has ended, or a description
         // the next one ended.
         const int depth = Sanitizer::maxDepth;
@@ -16228,7 +16228,7 @@ private slots:
     {
         QTest::addColumn<QString>("html");
         QTest::addColumn<QString>("expected");
-        QTest::newRow("paragraph in a paragraph") << "<p><p></p>cry</p>pto" << "<p></p><p></p>cry<br>pto";
+        QTest::newRow("paragraph in a paragraph") << "<p><p></p>cry</p>pto" << "cry<br>pto";
         QTest::newRow("past inline tags") << "<p><b><p>x</p>cry</b></p>pto" << "<p><b></b></p><p>x</p>cry<br>pto";
         QTest::newRow("after text") << "<p>a<p>b</p>c</p>d" << "<p>a</p><p>b</p>c<br>d";
         QTest::newRow("end left out") << "<p>a<p>b" << "<p>a</p><p>b</p>";
@@ -16236,7 +16236,7 @@ private slots:
                                      << "<p><a href=\"https://x.example/\"></a></p><p>x</p>cry<br>pto";
         QTest::newRow("in a caption") << "<figure><figcaption><p>x</p>cry</figcaption></figure>pto"
                                       << "<p><em></em></p><p>x</p>cry<br>pto";
-        QTest::newRow("list item in a list item") << "<li><li></li>cry</li>pto" << "<li></li><li></li>cry<br>pto";
+        QTest::newRow("list item in a list item") << "<li><li></li>cry</li>pto" << "cry<br>pto";
         QTest::newRow("list item end left out") << "<ul><li>a<li>cry</li>pto</ul>"
                                                 << "<ul><li>a</li><li>cry</li>pto</ul>";
         QTest::newRow("list item in an inline tag") << "<li><b><li>x</li>cry</b></li>pto"
@@ -16246,7 +16246,7 @@ private slots:
         QTest::newRow("term in a list item") << "<li><dt>x</dt>cry</li>pto" << "<li></li><dt>x</dt>cry<br>pto";
         QTest::newRow("description in a paragraph") << "<p><dd>x</dd>cry</p>pto" << "<p></p><dd>x</dd>cry<br>pto";
         // Qt holds a term or a description in a list only, never in a term.
-        QTest::newRow("description in a term") << "<dt><dd></dd>cry</dt>pto" << "<dt></dt><dd></dd>cry<br>pto";
+        QTest::newRow("description in a term") << "<dt><dd></dd>cry</dt>pto" << "cry<br>pto";
         QTest::newRow("description in a quote in a term")
             << "<dl><dt><blockquote><dd>a</dd>cry</blockquote>pto</dt>d</dl>e"
             << "<dl><dt><blockquote></blockquote></dt><dd>a</dd>cry<br>pto<br>d</dl>e";
@@ -16366,6 +16366,157 @@ private slots:
             QCOMPARE(document.toPlainText().simplified(),
                      FeedParser::plainText(out, FeedParser::InlineTags::Join).simplified());
         }
+    }
+
+    // Qt gives the text right after an empty block that block's line, and what
+    // the next inline tag starts another: `<p></p>cry<b>pto</b>` showed "cry"
+    // and "pto" on two lines where the filter rules and the search read
+    // "crypto". The empty blocks before such text go; the ones before
+    // anything else, and those a table holds, stay, and an empty inline tag
+    // has Qt start the line where one of those would split the word.
+    void sanitizerDropsEmptyBlocksBeforeText_data()
+    {
+        QTest::addColumn<QString>("html");
+        QTest::addColumn<QString>("expected");
+        QTest::newRow("paragraph") << "<p></p>cry<b>pto</b>" << "cry<b>pto</b>";
+        QTest::newRow("blank") << "<p> </p>\ncry<b>pto</b>" << "\ncry<b>pto</b>";
+        QTest::newRow("no-break space by name") << "<p>&nbsp;</p>cry<b>pto</b>" << "cry<b>pto</b>";
+        QTest::newRow("wide space") << "<p>&#8195;</p>cry<b>pto</b>" << "cry<b>pto</b>";
+        QTest::newRow("control character") << "<p>&#1;</p>cry<b>pto</b>" << "cry<b>pto</b>";
+        QTest::newRow("byte-order mark") << "<p>&#65279;</p>cry<b>pto</b>" << "cry<b>pto</b>";
+        QTest::newRow("dropped content") << "<p><script>x</script><svg>y</svg></p>cry<b>pto</b>" << "cry<b>pto</b>";
+        QTest::newRow("inline tag in it") << "<p><b></b></p>cry<b>pto</b>" << "cry<b>pto</b>";
+        QTest::newRow("caption") << "<figcaption></figcaption>cry<b>pto</b>" << "cry<b>pto</b>";
+        QTest::newRow("line break in a pre") << "<pre>\n</pre>cry<b>pto</b>" << "cry<b>pto</b>";
+        // Qt shows nothing for two line feeds, but blank lines for three.
+        QTest::newRow("two line feeds in a pre") << "<pre>\n\n</pre>cry<b>pto</b>" << "cry<b>pto</b>";
+        QTest::newRow("two line feeds in a pre after text")
+            << "before<pre>\n\n</pre>cry<b>pto</b>" << "before<br>cry<b>pto</b>";
+        QTest::newRow("three line feeds in a pre") << "<pre>\n\n\n</pre>cry<b>pto</b>" << "<pre>\n\n\n</pre>cry<b>pto</b>";
+        QTest::newRow("three line feeds in a pre after text")
+            << "before<pre>\n\n\n</pre>cry<b>pto</b>" << "before<pre>\n\n\n</pre>cry<b>pto</b>";
+        QTest::newRow("several") << "<h1></h1> <p></p><ul><li></li></ul>cry<b>pto</b>" << "cry<b>pto</b>";
+        QTest::newRow("nested") << "<blockquote><p></p> <p></p></blockquote>cry<b>pto</b>" << "cry<b>pto</b>";
+        QTest::newRow("end of an inline tag after it") << "<b><p></p>cry</b>pto" << "<b>cry</b>pto";
+        QTest::newRow("in an inline tag") << "<b><p></p></b><p></p>cry<i>pto</i>" << "<b></b>cry<i>pto</i>";
+        QTest::newRow("after text") << "a<p></p>cry<b>pto</b>" << "a<br>cry<b>pto</b>";
+        QTest::newRow("after a paragraph") << "<p>a</p><p></p>cry<b>pto</b>" << "<p>a</p>cry<b>pto</b>";
+        QTest::newRow("last in a block") << "<blockquote>a<p></p></blockquote><p></p>cry<b>pto</b>"
+                                         << "<blockquote>a</blockquote>cry<b>pto</b>";
+        QTest::newRow("in a list item") << "<ul><li><p></p>cry<b>pto</b></li></ul>"
+                                        << "<ul><li>cry<b>pto</b></li></ul>";
+        QTest::newRow("last list item") << "<ul><li>a</li><li></li></ul>cry<b>pto</b>"
+                                        << "<ul><li>a</li></ul>cry<b>pto</b>";
+        QTest::newRow("before the block the text is in") << "<p></p><blockquote><p></p>cry<b>pto</b></blockquote>"
+                                                         << "<p></p><blockquote>cry<b>pto</b></blockquote>";
+        QTest::newRow("in a cell") << "<table><tr><td><p></p>cry<b>pto</b></td></tr></table>"
+                                   << "<table><tr><td>cry<b>pto</b></td></tr></table>";
+        QTest::newRow("in a table") << "<table> <p></p>cry<b>pto</b><tr><td>x</td></tr></table>"
+                                    << "<table> <b></b>cry<b>pto</b><tr><td>x</td></tr></table>";
+        QTest::newRow("after a table") << "<table><tr><td>a</td></tr></table><p></p>cry<b>pto</b>"
+                                       << "<table><tr><td>a</td></tr></table>cry<b>pto</b>";
+        QTest::newRow("after a table with no cell") << "<table><b>a</b><dd></dd>cry</table>pto"
+                                                    << "<table><b>a</b></table><br>cry<br>pto";
+        QTest::newRow("empty cell") << "<table><tr><td></td>cry<b>pto</b></tr></table>"
+                                    << "<table><tr><td></td><b></b>cry<b>pto</b></tr></table>";
+        QTest::newRow("table ending in an empty cell")
+            << "<blockquote><table><tr><td></td></tr></table></blockquote>cry<b>pto</b>"
+            << "<blockquote><table><tr><td></td></tr></table></blockquote><b></b>cry<b>pto</b>";
+        // The empty block a table ends in, once a block around it has ended.
+        const QString ends = "</table></blockquote>cry<b>pto</b>", kept = "</table></blockquote><b></b>cry<b>pto</b>";
+        for (const char *table : {"<tr><td>a<p></p></td></tr>", "<tr><td>a</td><p></p></tr>", "<p></p>",
+                                  "<tr><td><ul><li>a</li><li></li></ul></td></tr>"})
+            QTest::addRow("table in a quote: %s", table) << "<blockquote><table>" + QString(table) + ends
+                                                         << "<blockquote><table>" + QString(table) + kept;
+        QTest::newRow("table in a list item") << "<ul><li><table><tr><td>a<p></p></td></tr></table></li></ul>cry<b>pto</b>"
+                                              << "<ul><li><table><tr><td>a<p></p></td></tr></table></li></ul><b></b>"
+                                                 "cry<b>pto</b>";
+        QTest::newRow("table in a list") << "<ul><table><p></p></table></ul>cry<b>pto</b>"
+                                         << "<ul><table><p></p></table></ul><b></b>cry<b>pto</b>";
+        // Qt starts no block for a list, so an inline tag in one is still on
+        // the line of the empty block before it.
+        QTest::newRow("before a list") << "<p></p><ul><b>cry</b>pto</ul>" << "<p></p><ul><b></b><b>cry</b>pto</ul>";
+        QTest::newRow("before a numbered list")
+            << "<p></p><ol><a href=\"https://x.example/\">cry</a>pto</ol>"
+            << "<p></p><ol><b></b><a href=\"https://x.example/\">cry</a>pto</ol>";
+        QTest::newRow("empty list before a list") << "<ul></ul><ul><i>cry</i>pto</ul>"
+                                                  << "<ul></ul><ul><b></b><i>cry</i>pto</ul>";
+        QTest::newRow("before a list in a list") << "<p></p><ul><ul><b>cry</b>pto</ul></ul>"
+                                                 << "<p></p><ul><ul><b></b><b>cry</b>pto</ul></ul>";
+        QTest::newRow("before a list, in a row closed early")
+            << "<p><table><p></p><ul><tr><b>cry</b>pto</ul>"
+            << "<p><table></table></p><p></p><ul><b></b><b>cry</b>pto</ul>";
+        // Nor a line for the blanks in one, no-break spaces among them.
+        QTest::newRow("no-break space in a list") << "<ul>&#160;</ul>cry<b>pto</b>" << "cry<b>pto</b>";
+        QTest::newRow("no-break space in a numbered list") << "<ol>&#160;</ol>cry<b>pto</b>" << "cry<b>pto</b>";
+        QTest::newRow("no-break space after a list item") << "<ul><li></li>&#160;</ul>cry<b>pto</b>" << "cry<b>pto</b>";
+        QTest::newRow("blank in a list in a pre") << "<pre><ul> </ul></pre>cry<b>pto</b>" << "cry<b>pto</b>";
+        // The author's blanks and line feeds in a pre stay, after the break.
+        QTest::newRow("indent in a pre") << "<pre>w1<p></p>  <span>cry</span></pre>" << "<pre>w1<br>  cry</pre>";
+        QTest::newRow("indent in a list in a pre") << "<pre><ul><li></li>  <span>cry</span><b>pto</b></ul></pre>"
+                                                   << "<pre><ul>  cry<b>pto</b></ul></pre>";
+        QTest::newRow("line feeds in a pre") << "<pre>a<p></p>\n\n<!---->b</pre>" << "<pre>a\n\n<br>b</pre>";
+        QTest::newRow("image's description in a link")
+            << "<a href=\"https://x.example/\"><p></p><img src=\"https://i.example/i.png\" alt=\"cry\"> <b>pto</b></a>"
+            << "<a href=\"https://x.example/\"> cry  <b>pto</b></a>";
+        // What Qt already shows on one line stays as it was.
+        for (const char *html : {"<p>a</p>cry<b>pto</b>", "<p></p><p>cry<b>pto</b></p>", "<p></p><b>cry</b>pto",
+                                 "<p></p><br>cry<b>pto</b>", "<p></p><hr>cry<b>pto</b>", "<p><br></p>cry<b>pto</b>",
+                                 "<pre> </pre>cry<b>pto</b>", "<pre>a</pre>cry<b>pto</b>",
+                                 "<ul><li></li><li>a</li><li></li></ul><p>cry<b>pto</b></p>",
+                                 "<table><tr><td></td><td>a</td><td></td></tr></table><p>cry<b>pto</b></p>",
+                                 "<p>a</p><p></p><p> </p><h1>cry<b>pto</b></h1>",
+                                 "<p></p><a href=\"https://x.example/\">cry</a>pto", "a<p></p>",
+                                 "<table><tr><td>a<p></p></td></tr></table>cry<b>pto</b>",
+                                 "<p></p><ul>cry<b>pto</b></ul>", "<p>a</p><ul><b>cry</b>pto</ul>",
+                                 "<p></p><blockquote><ul><b>cry</b>pto</ul></blockquote>",
+                                 "<p></p><ul><li><b>cry</b>pto</li></ul>"})
+            QTest::newRow(html) << html << html;
+        QTest::newRow("no-break space") << "<p>&#160;</p>cry<b>pto</b>" << QString(u"<p>\u00A0</p>cry<b>pto</b>");
+    }
+
+    void sanitizerDropsEmptyBlocksBeforeText()
+    {
+        QFETCH(QString, html);
+        QFETCH(QString, expected);
+        const QUrl base("https://blog.example.com/");
+        Sanitizer::Options index;
+        index.imageLabels = false;
+        const QString sanitized = Sanitizer::toRichText(html, base, index);
+        QCOMPARE(sanitized, expected);
+        for (const QString &out : {sanitized, Sanitizer::toRichText(html, base)}) {
+            QTextDocument document;
+            document.setHtml(out);
+            QCOMPARE(document.toPlainText().simplified(),
+                     FeedParser::plainText(out, FeedParser::InlineTags::Join).simplified());
+        }
+    }
+
+    // An empty block of each kind, in and after blocks, lists, and tables,
+    // before a word an inline tag parts: the reader shows the one word the
+    // filter rules and the search read, on one line.
+    void emptyBlocksSplitNoWordTheIndexJoins()
+    {
+        const QUrl base("https://blog.example.com/");
+        for (const QString empty : {"p", "h1", "h6", "ul", "ol", "li", "blockquote", "pre", "dl", "dt", "dd"})
+            for (const QString around :
+                 {"%1%2", "a%1%2", "<p>a</p>%1%2", "<div>%1%2</div>", "<li>%1%2</li>", "<ul><li>a%1%2</li></ul>",
+                  "<blockquote>%1%2</blockquote>", "<table><tr><td>%1%2</td></tr></table>", "<pre>%1%2</pre>",
+                  "<h2>%1%2</h2>", "%1<ul>%2</ul>", "<table><tr><td>a%1</td></tr></table>%2",
+                  "<blockquote><table><tr><td>a%1</td></tr></table></blockquote>%2",
+                  "<ul><li><table><tr><td>a%1</td></tr></table></li></ul>%2",
+                  "<blockquote><table><tr><td>a</td>%1</tr></table></blockquote>%2",
+                  "<h2><table>%1</table></h2>%2", "<blockquote><table>%1</table></blockquote><ul>%2</ul>"})
+                for (const QString word : {"cry<b>pto</b>", "cry<a href=\"/x\">pto</a>", "cry<code>pto</code>",
+                                           "cr<i>y</i>pto", "cry<del>pto</del>", "<b>cry</b>pto"}) {
+                    const QString html = around.arg("<" + empty + "></" + empty + ">", word);
+                    const QString out = Sanitizer::toRichText(html, base);
+                    QTextDocument document;
+                    document.setHtml(out);
+                    const QString shown = document.toPlainText().simplified();
+                    QVERIFY2(shown.split(' ').contains("crypto"), qPrintable(html + " -> " + out + " -> " + shown));
+                    QCOMPARE(shown, FeedParser::plainText(out, FeedParser::InlineTags::Join).simplified());
+                }
     }
 
     // Qt drops the text right after a table's or a row's start tag, up to
@@ -16632,6 +16783,17 @@ private slots:
         QTest::newRow("loose table text") << QString("<table>x").repeated(n / 8);
         QTest::newRow("loose row text") << "<table>" + QString("<tr>x").repeated(n / 5);
         QTest::newRow("blanks in a table") << "<table>" + QString(" <!---->").repeated(n / 8) + "x";
+        // Empty blocks dropped before text, one by one, all at once, and
+        // with long blanks between them.
+        QTest::newRow("empty blocks before text") << QString("<p></p>x").repeated(n / 8);
+        QTest::newRow("empty blocks in inline tags") << QString("<h1><b><p></p></b> </h1>x").repeated(n / 25);
+        QTest::newRow("empty blocks") << QString("<p></p>").repeated((n - 1) / 7) + "x";
+        QTest::newRow("empty blocks after blanks") << "<b><p></p>" + QString(n / 2, ' ') + "</b>"
+                                                          + QString("<p></p>").repeated(n / 16) + "x";
+        QTest::newRow("empty blocks and no-break spaces in a list")
+            << "<ul>" + QString("<li></li>&#160;").repeated((n - 5) / 15) + "x";
+        QTest::newRow("lists after empty blocks") << QString("<p></p><ul><b>x</b>x</ul>").repeated(n / 25);
+        QTest::newRow("empty blocks left open") << QString("<li><p>").repeated(n / 8) + "</li>x";
     }
 
     void sanitizerStaysFastOnHostileInput()
