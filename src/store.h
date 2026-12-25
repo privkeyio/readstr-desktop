@@ -513,6 +513,16 @@ public:
     // includeWords, when it has any, and none of its excludeWords.
     static bool matchesWords(const ArticleFilter &filter, const Article &article);
     std::optional<Article> article(qint64 id);
+    // The start of article `id`'s text, for a couple of lines in the list:
+    // plain text, from the first previewSource characters of what the
+    // reader shows, so nothing it leaves out is in it. Empty when there is
+    // none, or it cannot be read, which leaves lastError() as it was.
+    QString preview(qint64 id);
+    static constexpr int maxPreviewLength = 300;
+    static constexpr int previewSource = 32 * 1024;
+    // For an article that shows nothing in those, as one that begins with a
+    // long style sheet, this many are read instead.
+    static constexpr int previewSourceMost = 128 * 1024;
     // Whether there is such an article; null, with lastError() set, when it
     // cannot be read.
     std::optional<bool> hasArticle(qint64 id);
@@ -895,4 +905,7 @@ private:
     QString m_error;
     QStringList m_filterSource;
     KeywordFilter::Rules m_filterRules;
+    // The previews made last, by article id, each with a hash of what it was
+    // made from, as the window asks for them again at every reload.
+    QHash<qint64, std::pair<size_t, QString>> m_previews;
 };

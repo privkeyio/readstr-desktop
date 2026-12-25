@@ -3287,6 +3287,53 @@ std::optional<Article> Store::article(qint64 id) {
     return articleFrom(query);
 }
 
+QString Store::preview(qint64 id) {
+    StoreQuery query(m_db);
+    query.prepare(QStringLiteral("SELECT substr(content, 1, ?), address, url, summary FROM items WHERE id = ?"));
+    query.addBindValue(previewSourceMost);
+    query.addBindValue(id);
+    if (!query.exec() || !query.next())
+        return {};
+    const QString content = query.value(0).toString(), address = query.value(1).toString();
+    const QString url = query.value(2).toString(), summary = query.value(3).toString();
+    const size_t source = qHashMulti(QHashSeed::globalSeed(), content, address, url, summary);
+    if (const auto made = m_previews.constFind(id); made != m_previews.cend() && made->first == source)
+        return made->second;
+    const auto shown = [&url](const QString &html) {
+        Sanitizer::Options options;
+        options.imageLabels = false;
+        // A footnote's number would run into the word before it, and a space
+        // would part what the reader does not.
+        static const QRegularExpression note(QStringLiteral("<sup>(?:<a [^>]*>)?([0-9]{1,3})(?:</a>)?</sup>"));
+        QString rich = Sanitizer::toRichText(html, QUrl(url), options), text;
+        qsizetype from = 0;
+        for (auto notes = note.globalMatch(rich); notes.hasNext();) {
+            const QRegularExpressionMatch match = notes.next();
+            text += QStringView(rich).mid(from, match.capturedStart() - from);
+            for (const QChar digit : match.capturedView(1))
+                text += QStringView(u"\u2070\u00B9\u00B2\u00B3\u2074\u2075\u2076\u2077\u2078\u2079").at(digit.digitValue());
+            from = match.capturedEnd();
+        }
+        text = FeedParser::plainText(text + QStringView(rich).mid(from), FeedParser::InlineTags::Join);
+        return text.remove(QChar(0x200B));
+    };
+    QString text;
+    if (content.isEmpty()) {
+        // The reader shows the summary only for an article with no text.
+        text = FeedParser::cleanText(summary);
+    } else if (address.isEmpty()) {
+        text = shown(content.left(previewSource));
+        if (text.isEmpty() && content.size() > previewSource)
+            text = shown(content);
+    } else {
+        // Laying out Markdown costs more.
+        text = FeedParser::cleanText(Markdown::plainText(Markdown::start(content, 2 * 1024)));
+    }
+    if (m_previews.size() >= 1000)
+        m_previews.clear();
+    return m_previews.insert(id, {source, FeedParser::limited(text, maxPreviewLength)})->second;
+}
+
 std::optional<bool> Store::hasArticle(qint64 id) {
     StoreQuery query(m_db);
     query.prepare(QStringLiteral("SELECT 1 FROM items WHERE id = ?"));

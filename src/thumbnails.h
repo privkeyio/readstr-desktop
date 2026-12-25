@@ -16,7 +16,8 @@
 
 // Remote images, fetched only for what is open in the reader, since a fetch
 // from the list would tell the image's host what the user scrolled past: a
-// video's thumbnail, or an article's images once the user asks for them. A
+// video's thumbnail, or an article's images once the user asks for them; and
+// the feeds' icons, all together, when the user has their images loaded. A
 // new fetch, or cancel(), drops the one before it, in flight or waiting to be
 // decoded. It comes through a Fetcher of its own, so it waits on no refresh:
 // http(s) only, never this machine or the local network, no cookies, at most
@@ -73,6 +74,12 @@ public:
         // Past either, the least recently used are removed.
         qint64 cacheMaxBytes = 64 * 1024 * 1024;
         int cacheMaxAgeDays = 30;
+        // For a site's icon: an ICO file is read too, by this class rather
+        // than by an image reader of Qt's (its PNG frames as any PNG, its
+        // uncompressed 24 and 32 bit ones here), and what is kept is a PNG,
+        // with its transparency. Nothing is looked up past a proxy that looks
+        // names up itself (Fetcher::Limits::noLookupsPastProxy).
+        bool icons = false;
     };
 
     explicit Thumbnails(QObject *parent = nullptr) : Thumbnails(QStringLiteral("thumbnails"), parent) {}
@@ -90,11 +97,15 @@ public:
     // Where `url`'s image is cached, or empty when there is no cache
     // directory or `url` is not a valid one. Its fragment names no other
     // image, so it is left out.
-    static QString cachePath(const QUrl &url, const QString &cacheName = QStringLiteral("thumbnails"));
+    static QString cachePath(const QUrl &url, const QString &cacheName = QStringLiteral("thumbnails"),
+                             const QString &suffix = QStringLiteral(".jpg"));
     // The cached image as a file: URL, or an empty URL when there is none.
     // A hit is marked as used now, so the cache removes the least recently
     // used first.
-    static QUrl cached(const QUrl &url, const QString &cacheName = QStringLiteral("thumbnails"));
+    static QUrl cached(const QUrl &url, const QString &cacheName = QStringLiteral("thumbnails"),
+                       const QString &suffix = QStringLiteral(".jpg"));
+    // What an image kept under Limits::icons is named with.
+    static QString iconSuffix() { return QStringLiteral(".png"); }
     // The cached thumbnail, fetching and caching it first when there is none.
     // `done` runs later on this object's thread with its file: URL, or an
     // empty URL when it cannot be had. It never runs once this object is

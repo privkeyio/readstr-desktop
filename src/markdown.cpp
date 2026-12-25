@@ -236,6 +236,58 @@ QString toRichText(const QString &markdown, const Sanitizer::Images &images) {
     return cut && !html.endsWith(ellipsis) ? html + ellipsis : html;
 }
 
+QString start(const QString &markdown, qsizetype length) {
+    if (markdown.size() <= length)
+        return markdown;
+    QString text = markdown.left(length);
+    if (text.back().isHighSurrogate())
+        text.chop(1);
+    // The last space, unless most of the text would go with it, as it would
+    // in a script written without any.
+    for (qsizetype i = text.size() - 1; i > text.size() / 2; --i)
+        if (text.at(i).isSpace()) {
+            text.truncate(i);
+            break;
+        }
+    // A definition, "[label]: address", whose title is cut short.
+    const qsizetype line = text.lastIndexOf('\n') + 1;
+    if (QStringView(text).mid(line).trimmed().startsWith('[') && text.indexOf(QLatin1String("]:"), line) >= 0)
+        text.truncate(line);
+    const qsizetype target = text.lastIndexOf(QLatin1String("]("));
+    if (target < 0 || text.indexOf(QLatin1String("\n\n"), target) >= 0)
+        return text;
+    // Closed, or no link at all, as words follow its address, it is kept.
+    const bool angled = target + 2 < text.size() && text.at(target + 2) == '<';
+    int depth = 1;
+    QChar quote;
+    for (qsizetype i = target + 2; i < text.size(); ++i) {
+        const QChar character = text.at(i);
+        const bool afterSpace = i > target + 2 && text.at(i - 1).isSpace();
+        if (!quote.isNull()) {
+            if (character == quote)
+                quote = QChar();
+        } else if (afterSpace && (character == '"' || character == '\'')) {
+            quote = character;
+        } else if (character == ')' && --depth == 0) {
+            return text;
+        } else if (character == '(') {
+            ++depth;
+        } else if (afterSpace && !angled && !character.isSpace()) {
+            return text;
+        }
+    }
+    // Back to the bracket that opens it, an image it is around included.
+    qsizetype open = target;
+    for (depth = 1; open > 0 && depth > 0;) {
+        --open;
+        depth += text.at(open) == ']' ? 1 : text.at(open) == '[' ? -1 : 0;
+    }
+    while (open > 0 && (text.at(open - 1) == '!' || text.at(open - 1) == '['))
+        --open;
+    text.truncate(open);
+    return text;
+}
+
 QString plainText(const QString &markdown) {
     QString text = FeedParser::plainText(toRichText(markdown), FeedParser::InlineTags::Join);
     text.remove(QChar(0x200B));

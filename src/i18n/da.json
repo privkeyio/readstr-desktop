@@ -265,7 +265,7 @@
   "Settings": "Indstillinger",
   "Settings…": "Indstillinger…",
   "Load remote images": "Indlæs eksterne billeder",
-  "Shows the images of the article you open. Fetching them tells their sites that you read it. When this is off, images are links, and an article's images can be loaded for it alone.": "Viser billederne i den artikel, du åbner. Når de hentes, får deres websteder at vide, at du læser den. Når dette er slået fra, er billeder links, og en artikels billeder kan indlæses for den alene.",
+  "Shows the images of the article you open, and the feeds' icons in the sidebar. Fetching an article's images tells their sites that you read it, and fetching the icons tells the feeds' sites that you follow them. When this is off, images are links, no icons are fetched, and an article's images can be loaded for it alone.": "Viser billederne i den artikel, du åbner, og feedenes ikoner i sidepanelet. Når en artikels billeder hentes, får deres websteder at vide, at du læser den, og når ikonerne hentes, får feedenes websteder at vide, at du følger dem. Når dette er slået fra, er billeder links, ingen ikoner hentes, og en artikels billeder kan indlæses for den alene.",
   "Close": "Luk",
   "Load images for this article": "Indlæs billederne i denne artikel",
   "Cannot read the settings, so the defaults apply: %1": "Kan ikke læse indstillingerne, så standardindstillingerne gælder: %1",

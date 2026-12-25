@@ -44366,6 +44366,12 @@ fi
             {"wordpress-gutenberg", "Outdoors", {"science"}, {"Lichen or moss? A field guide", "Wet stones"}, 2},
             {"substack", "", {}, {"A short history of the barometer", "Fog, explained badly"}, 1},
         };
+        const QStringList lines{
+            "It started as a note in the margin and grew from there, as these things do.",
+            "Three attempts, two of them instructive, and one that finally held.",
+            "A short one this week, with a longer list of links at the end.",
+            "Everything here was tried at least once before it was written down.",
+        };
         int unread = 0;
         {
             Store store;
@@ -44389,7 +44395,7 @@ fi
                     item.title = shelf.more.at(i);
                     item.guid = url + "#" + QString::number(i);
                     item.url = item.guid;
-                    item.summary = "<p>" + item.title + ".</p>";
+                    item.summary = lines.at(age % lines.size());
                     // Older than the fixture's article, by whole days, so
                     // each feed's newest headline leads the list.
                     item.published = start.addDays(-1 - i).addSecs(-3600 * age);
@@ -44434,6 +44440,745 @@ fi
         QTRY_COMPARE(backend.sources()->row(all).count, unread - 1);
         // Quality 0 is the strongest compression Qt's PNG writer has.
         QVERIFY(loaded.window->grabWindow().save(output, "PNG", 0));
+    }
+
+    // The list's preview: the start of an article as the reader shows it,
+    // without what the reader leaves out.
+    void guiPreviewIsWhatTheReaderShows()
+    {
+        QTemporaryDir dir;
+        const EnvironmentGuard guard({"READSTR_HOME"});
+        qputenv("READSTR_HOME", dir.path().toUtf8());
+        const auto item = [](const QString &guid, const QString &content, const QString &summary = {}) {
+            ParsedItem parsed;
+            parsed.guid = guid;
+            parsed.title = guid;
+            parsed.url = "https://blog.invalid/" + guid;
+            parsed.content = content;
+            parsed.summary = summary;
+            return parsed;
+        };
+        QList<ParsedItem> items{
+            item("hidden",
+                 "<!-- c1 --><style>p{c2}</style><script>c3()</script><form>c4</form><svg><text>c5</text></svg>"
+                 "<template>c6</template><p onclick=\"c7\">Real <b>te</b>xt</p><p>goes &amp; on</p>",
+                 "c4 c5 Real text"),
+            item("escaped", "<p>Use &lt;b&gt; for bold</p>"),
+            item("summary", "", "Just <i>this</i>\n line"),
+            item("nothing", "<script>only()</script>", "only()"),
+            item("long", "<p>" + QString("word ").repeated(50000) + "</p>"),
+            // Hidden past what the preview reads, so the end of it is not
+            // there to be found.
+            item("unclosed", "<p>Seen</p><form>" + QString("secret ").repeated(20000) + "</form>"),
+            item("tag", "<p>Seen</p><p title=\"" + QString("secret ").repeated(20000) + "\">"),
+            item("bidi", QString("<p>a\u202Eb</p>")),
+            item("image", "<img src=\"https://img.invalid/x.png\" alt=\"A cat\"><p>Text</p>"),
+        };
+        ParsedItem markdown = item("markdown", "# Heading\n\nSome *words* and [a link](https://secret.invalid/)\n"
+                                               + QString("[more](https://secret.invalid/) ").repeated(2000));
+        markdown.address = "30023:" + QString(64, 'a') + ":d";
+        items << markdown;
+        Store store;
+        QVERIFY(store.open());
+        const qint64 feed = store.addFeed("https://blog.invalid/feed", "Blog");
+        QCOMPARE(store.saveItems(feed, items), int(items.size()));
+        QHash<QString, QString> previews;
+        for (const Article &article : store.articles({}))
+            previews.insert(article.guid, store.preview(article.id));
+        QCOMPARE(previews.value("hidden"), QString("Real text goes & on"));
+        QCOMPARE(previews.value("escaped"), QString("Use <b> for bold"));
+        QCOMPARE(previews.value("summary"), QString("Just <i>this</i> line"));
+        QCOMPARE(previews.value("nothing"), QString());
+        QVERIFY(previews.value("long").startsWith("word word"));
+        QVERIFY(previews.value("long").size() <= Store::maxPreviewLength);
+        QCOMPARE(previews.value("unclosed"), QString("Seen"));
+        QCOMPARE(previews.value("tag"), QString("Seen"));
+        QCOMPARE(previews.value("bidi"), QString("ab"));
+        QCOMPARE(previews.value("image"), QString("A cat Text"));
+        QVERIFY(previews.value("markdown").startsWith("Heading Some words and a link more more"));
+        QVERIFY(!previews.value("markdown").contains("secret"));
+        QCOMPARE(store.preview(999999), QString());
+        QVERIFY(store.lastError().isEmpty());
+    }
+
+    // A preview is read only for a row that is looked at, and once.
+    void guiPreviewsAreReadOnceForTheRowsShown()
+    {
+        ArticleModel model;
+        QList<qint64> asked;
+        model.setPreviewSource([&asked](qint64 id) {
+            asked << id;
+            return QString::number(id);
+        });
+        QList<Article> articles(1000);
+        for (int i = 0; i < articles.size(); ++i)
+            articles[i].id = i + 1;
+        model.setArticles(articles);
+        QVERIFY(asked.isEmpty());
+        QCOMPARE(model.data(model.index(4), ArticleModel::PreviewRole).toString(), QString("5"));
+        QCOMPARE(model.data(model.index(4), ArticleModel::PreviewRole).toString(), QString("5"));
+        QCOMPARE(asked, QList<qint64>{5});
+        model.setFlags(4, true, false);
+        QCOMPARE(model.data(model.index(4), ArticleModel::PreviewRole).toString(), QString("5"));
+        QCOMPARE(asked.size(), 1);
+        model.setArticles(articles);
+        model.data(model.index(4), ArticleModel::PreviewRole);
+        QCOMPARE(asked.size(), 2);
+    }
+
+    // The window shows two lines of it at most, as plain text, and asks for
+    // those of the rows it shows alone.
+    void guiArticleListShowsPlainPreviews()
+    {
+        QTemporaryDir dir;
+        const EnvironmentGuard guard({"READSTR_HOME"});
+        qputenv("READSTR_HOME", dir.path().toUtf8());
+        const QStringList contents{"<p>&lt;b&gt;bold&lt;/b&gt; " + QString("and on ").repeated(200) + "</p>", "<p>Short</p>",
+                             "<script>nothing</script>"};
+        {
+            Store store;
+            QVERIFY(store.open());
+            QList<ParsedItem> items;
+            for (int i = 0; i < 200; ++i) {
+                ParsedItem item;
+                item.guid = item.title = QString::number(i);
+                item.content = contents.value(i, "<p>Filler</p>");
+                item.published = QDateTime(QDate(2026, 1, 1), QTime(12, 0), QTimeZone::UTC).addDays(-i);
+                items << item;
+            }
+            QCOMPARE(store.saveItems(store.addFeed("https://blog.invalid/feed", "Blog"), items), 200);
+        }
+        write(dir.path() + "/language", "en");
+        QTest::failOnWarning(QRegularExpression("Binding loop|qrc:/"));
+        LoadedWindow loaded(dir.path() + "/language");
+        QVERIFY(loaded.window);
+        QVERIFY(QTest::qWaitForWindowExposed(loaded.window));
+        const auto labels = [&loaded] {
+            QHash<int, QQuickItem *> found;
+            QList<QQuickItem *> items{loaded.window->contentItem()};
+            while (!items.isEmpty()) {
+                QQuickItem *item = items.takeLast();
+                if (item->objectName() == "articlePreview") {
+                    const QQuickItem *row = item;
+                    while (row && !row->property("feedTitle").isValid())
+                        row = row->parentItem();
+                    if (row)
+                        found.insert(row->property("index").toInt(), item);
+                }
+                items << item->childItems();
+            }
+            return found;
+        };
+        QTRY_VERIFY(labels().contains(2));
+        const QHash<int, QQuickItem *> shown = labels();
+        QVERIFY(shown.size() < 40);
+        QVERIFY(shown.value(0)->property("text").toString().startsWith("<b>bold</b> and on"));
+        QCOMPARE(shown.value(0)->property("textFormat").toInt(), int(Qt::PlainText));
+        QCOMPARE(shown.value(0)->property("lineCount").toInt(), 2);
+        QCOMPARE(shown.value(1)->property("text").toString(), QString("Short"));
+        QVERIFY(!shown.value(2)->isVisible());
+    }
+
+    // The reader's text keeps to a column in the middle, its lines apart by
+    // a distance an image's line does not multiply.
+    void guiReaderKeepsACentredColumn()
+    {
+        QTemporaryDir dir;
+        const EnvironmentGuard guard({"READSTR_HOME"});
+        qputenv("READSTR_HOME", dir.path().toUtf8());
+        FakeHttpServer server;
+        server.serve("/tall.png", png(400, 1000), "image/png");
+        seedImageArticles({"<p>" + QString("Several words. ").repeated(200) + "</p><ul><li>One</li></ul>"
+                               "<table><tr><td>Cell</td></tr></table><pre>a\nb</pre>"
+                               "<div>Bare text</div>More of it<br><br>and more",
+                           "<p><img src=\"" + server.url("/tall.png").toString() + "\"></p>"});
+        write(dir.path() + "/language", "en");
+        QTest::failOnWarning(QRegularExpression("Binding loop|qrc:/"));
+        LoadedWindow loaded(dir.path() + "/language");
+        QVERIFY(loaded.window);
+        QVERIFY(QTest::qWaitForWindowExposed(loaded.window));
+        Thumbnails::Limits limits = Backend::imageLimits();
+        limits.publicHostsOnly = false;
+        loaded.backend->setImageLimits(limits);
+        loaded.backend->selectArticle(0);
+        QQuickItem *body = loaded.window->findChild<QQuickItem *>("articleBody");
+        QVERIFY(body);
+        QQuickItem *column = body->parentItem();
+        QQuickItem *flick = column->parentItem()->parentItem();
+        for (const int width : {2000, 900, 1200}) {
+            loaded.window->resize(width, 760);
+            QTRY_COMPARE(loaded.window->contentItem()->width(), qreal(width));
+            QTRY_COMPARE(column->width(), qMin(flick->width() - 64, 680.0));
+            QTRY_COMPARE(column->x(), (flick->width() - column->width()) / 2);
+            QTRY_COMPARE(body->width(), column->width());
+        }
+        const QTextDocument *document =
+            body->property("textDocument").value<QQuickTextDocument *>()->textDocument();
+        int blocks = 0;
+        for (QTextBlock block = document->begin(); block.isValid(); block = block.next()) {
+            if (block.text().isEmpty())
+                continue;
+            ++blocks;
+            QCOMPARE(block.blockFormat().lineHeightType(), int(QTextBlockFormat::LineDistanceHeight));
+            QCOMPARE(block.blockFormat().lineHeight(), block.text().size() == 1 ? 3.0 : 7.0);
+        }
+        QVERIFY(blocks >= 4);
+
+        loaded.backend->selectArticle(1);
+        loaded.backend->loadArticleImages();
+        QTRY_VERIFY(loaded.backend->articleHtml().contains("<img src=\"file:"));
+        QTRY_VERIFY(body->property("contentHeight").toReal() >= 1000);
+        QVERIFY(body->property("contentHeight").toReal() < 1100);
+    }
+
+    // A feed's icon is asked for only when its remote images are loaded, all
+    // at once, once each, and shown from the cache alone.
+    void guiIconsFollowTheRemoteImagesSetting()
+    {
+        QTemporaryDir dir;
+        const EnvironmentGuard guard({"READSTR_HOME"});
+        qputenv("READSTR_HOME", dir.path().toUtf8());
+        FakeHttpServer one, two;
+        one.serve("/favicon.ico", png(200, 200), "image/png");
+        two.serve("/favicon.ico", "<svg xmlns='http://www.w3.org/2000/svg'/>", "image/svg+xml");
+        const QString npub = Nip19::npub(QString(64, 'a'));
+        qint64 first = 0, second = 0, sibling = 0, nostr = 0;
+        {
+            Store store;
+            QVERIFY(store.open());
+            first = store.addFeed(one.url("/a/feed").toString(), "First");
+            sibling = store.addFeed(one.url("/b/feed").toString(), "Sibling");
+            second = store.addFeed(two.url("/feed").toString(), "Second");
+            nostr = store.addFeed(npub, "Author");
+            for (const qint64 feed : {first, sibling, second, nostr})
+                QVERIFY(feed > 0 && store.recordFetch(feed, {}, {}, {}));
+        }
+        const auto icon = [](Backend &backend, qint64 feed) {
+            SourceModel *sources = backend.sources();
+            return sources->data(sources->index(sources->rowOf(SourceModel::Kind::Feed, feed)), SourceModel::FeedIconRole)
+                .toUrl();
+        };
+        Thumbnails::Limits limits = Backend::iconLimits();
+        QVERIFY(limits.publicHostsOnly);
+        limits.publicHostsOnly = false;
+        {
+            Backend backend;
+            backend.setIconLimits(limits);
+            // Off, as it is by default: nothing is asked for.
+            QTest::qWait(200);
+            QVERIFY(one.requests.isEmpty());
+            QVERIFY(two.requests.isEmpty());
+            QVERIFY(icon(backend, first).isEmpty());
+
+            // On for one feed: its site alone, and not its sibling's row.
+            backend.settings()->setFeedRemoteImages(one.url("/a/feed").toString(), true);
+            QTRY_VERIFY(icon(backend, first).isLocalFile());
+            QVERIFY(icon(backend, sibling).isEmpty());
+            QCOMPARE(one.requests.size(), 1);
+            QCOMPARE(one.requests.first().path, QByteArray("/favicon.ico"));
+            QVERIFY(two.requests.isEmpty());
+            const QString file = icon(backend, first).toLocalFile();
+            QVERIFY(file.startsWith(dir.path() + "/cache/icons/"));
+            QCOMPARE(mode(file), 0600);
+            QCOMPARE(QImage(file).size(), QSize(64, 64));
+
+            // On for all: the one held already is not asked for again, one
+            // that is no image is no icon, and is asked for once.
+            backend.settings()->setLoadRemoteImages(true);
+            QTRY_VERIFY(icon(backend, sibling).isLocalFile());
+            QTRY_COMPARE(two.requests.size(), 1);
+            QTest::qWait(200);
+            QVERIFY(backend.unsubscribe(sibling));
+            QTRY_COMPARE(backend.sources()->rowOf(SourceModel::Kind::Feed, sibling), -1);
+            QTest::qWait(200);
+            QCOMPARE(two.requests.size(), 1);
+            QCOMPARE(one.requests.size(), 1);
+            QVERIFY(icon(backend, second).isEmpty());
+            QVERIFY(icon(backend, nostr).isEmpty());
+
+            // Never for one: hidden, though it is cached.
+            backend.settings()->setFeedRemoteImages(one.url("/a/feed").toString(), false);
+            QVERIFY(icon(backend, first).isEmpty());
+            backend.settings()->clearFeedRemoteImages(one.url("/a/feed").toString());
+            QVERIFY(icon(backend, first).isLocalFile());
+            backend.settings()->setLoadRemoteImages(false);
+            QVERIFY(icon(backend, first).isEmpty());
+        }
+        // The next start shows it from the cache, and asks for nothing while
+        // the setting is off, nor of this machine with the app's own limits.
+        one.requests.clear();
+        two.requests.clear();
+        Backend backend;
+        QVERIFY(icon(backend, first).isEmpty());
+        backend.settings()->setLoadRemoteImages(true);
+        QVERIFY(icon(backend, first).isLocalFile());
+        QTest::qWait(300);
+        QVERIFY(one.requests.isEmpty());
+        QVERIFY(two.requests.isEmpty());
+    }
+
+    // Turning images off while icons are on their way drops them.
+    void guiIconsStopWhenTurnedOff()
+    {
+        QTemporaryDir dir;
+        const EnvironmentGuard guard({"READSTR_HOME"});
+        qputenv("READSTR_HOME", dir.path().toUtf8());
+        FakeHttpServer server;
+        server.route("/favicon.ico", [](const FakeHttpServer::Request &) {
+            FakeHttpServer::Response response{200, {{"Content-Type", "image/png"}}, png(16, 16)};
+            response.delayMs = 300;
+            return response;
+        });
+        seedFetchedFeed(server.url("/feed").toString());
+        Backend backend;
+        Thumbnails::Limits limits = Backend::iconLimits();
+        limits.publicHostsOnly = false;
+        backend.setIconLimits(limits);
+        backend.settings()->setLoadRemoteImages(true);
+        QTRY_COMPARE(server.requests.size(), 1);
+        backend.settings()->setLoadRemoteImages(false);
+        QTest::qWait(600);
+        QVERIFY(QDir(dir.path() + "/cache/icons").entryList(QDir::Files).isEmpty());
+    }
+
+    void guiIconUrlsNameTheSiteAlone()
+    {
+        Feed feed;
+        feed.url = "https://feeds.invalid/x?key=secret";
+        feed.siteUrl = "https://user:pass@www.blog.invalid/path?q=1#f";
+        QCOMPARE(Backend::iconUrl(feed), QUrl("https://www.blog.invalid/favicon.ico"));
+        for (const char *site : {"", "javascript:alert(1)", "file:///etc/passwd", "not a url"}) {
+            feed.siteUrl = site;
+            QCOMPARE(Backend::iconUrl(feed), QUrl("https://feeds.invalid/favicon.ico"));
+        }
+        feed.url = Nip19::npub(QString(64, 'a'));
+        feed.siteUrl = "https://njump.me/x";
+        QVERIFY(Backend::iconUrl(feed).isEmpty());
+    }
+
+    // An ICO's frames are read within its bounds, whatever it claims.
+    void guiIconsReadIcoFiles()
+    {
+        const auto le = [](quint32 value, int bytes) {
+            QByteArray out;
+            for (int i = 0; i < bytes; ++i)
+                out += char(value >> (8 * i) & 0xff);
+            return out;
+        };
+        const auto bitmap = [&le](int side, int bits, const QByteArray &pixel, char mask) {
+            QByteArray out = le(40, 4) + le(side, 4) + le(side * 2, 4) + le(1, 2) + le(bits, 2) + QByteArray(24, 0);
+            for (int y = 0; y < side; ++y) {
+                QByteArray row = pixel.repeated(side);
+                row.append(QByteArray((4 - row.size() % 4) % 4, 0));
+                out += row;
+            }
+            return out + QByteArray((side + 31) / 32 * 4 * side, mask);
+        };
+        const auto ico = [&le](const QList<std::pair<int, QByteArray>> &frames) {
+            QByteArray head = le(0, 2) + le(1, 2) + le(frames.size(), 2), body;
+            for (const auto &[side, frame] : frames) {
+                head += le(side & 0xff, 1) + le(side & 0xff, 1) + le(0, 2) + le(1, 2) + le(32, 2)
+                        + le(frame.size(), 4) + le(6 + 16 * frames.size() + body.size(), 4);
+                body += frame;
+            }
+            return head + body;
+        };
+        const Thumbnails::Limits limits = Backend::iconLimits();
+        const QByteArray red("\x00\x00\xff\x80", 4), blue("\xff\x00\x00", 3), clear("\x00\x00\xff\x00", 4);
+
+        const QByteArray whole = ico({{16, bitmap(16, 32, red, 0)}});
+        const QImage image = Thumbnails::decode(whole, limits);
+        QCOMPARE(image.size(), QSize(16, 16));
+        QCOMPARE(image.pixel(3, 3), qRgba(255, 0, 0, 128));
+        // Without an alpha of its own, the mask says what is transparent.
+        QCOMPARE(qAlpha(Thumbnails::decode(ico({{16, bitmap(16, 32, clear, 0)}}), limits).pixel(0, 0)), 255);
+        QCOMPARE(qAlpha(Thumbnails::decode(ico({{16, bitmap(16, 32, clear, char(0xff))}}), limits).pixel(0, 0)), 0);
+        QCOMPARE(Thumbnails::decode(ico({{17, bitmap(17, 24, blue, 0)}}), limits).pixel(16, 16), qRgb(0, 0, 255));
+        // The smallest frame that is large enough, PNG or not.
+        QCOMPARE(Thumbnails::decode(ico({{16, bitmap(16, 32, red, 0)}, {256, png(256, 256)}, {128, bitmap(128, 32, red, 0)}}),
+                                    limits).pixel(5, 5), qRgba(255, 0, 0, 128));
+        QCOMPARE(Thumbnails::decode(ico({{16, bitmap(16, 32, red, 0)}, {0, png(256, 256)}}), limits).size(), QSize(64, 64));
+        // One that cannot be read leaves the next.
+        QCOMPARE(Thumbnails::decode(ico({{16, bitmap(16, 32, red, 0)}, {64, "junk"}}), limits).size(), QSize(16, 16));
+
+        // Cut short anywhere, or with any one byte another, it is read
+        // within its bytes or refused.
+        for (qsizetype size = 0; size < whole.size(); ++size)
+            Thumbnails::decode(whole.left(size), limits);
+        for (qsizetype i = 0; i < 62; ++i)
+            for (const int value : {0, 1, 0x7f, 0x80, 0xff}) {
+                QByteArray changed = whole;
+                changed[i] = char(value);
+                const QImage read = Thumbnails::decode(changed, limits);
+                QVERIFY(read.width() <= 64 && read.height() <= 64);
+            }
+        QVERIFY(Thumbnails::decode(ico({{16, bitmap(16, 32, red, 0).left(200)}}), limits).isNull());
+        // For an icon alone: nowhere else is an ICO read.
+        QVERIFY(Thumbnails::decode(whole, Thumbnails::Limits{}).isNull());
+        QVERIFY(Thumbnails::decode(whole, Backend::imageLimits()).isNull());
+
+        // Kept with its transparency.
+        QTemporaryDir dir;
+        const EnvironmentGuard guard({"READSTR_HOME"});
+        qputenv("READSTR_HOME", dir.path().toUtf8());
+        FakeHttpServer server;
+        server.serve("/favicon.ico", whole, "image/x-icon");
+        Thumbnails::Limits open = limits;
+        open.publicHostsOnly = false;
+        Thumbnails thumbnails("icons", open);
+        const QUrl file = fetchThumbnail(thumbnails, server.url("/favicon.ico"));
+        QVERIFY(file.isLocalFile());
+        QCOMPARE(file, Thumbnails::cached(server.url("/favicon.ico"), "icons", Thumbnails::iconSuffix()));
+        QCOMPARE(qAlpha(QImage(file.toLocalFile()).pixel(3, 3)), 128);
+    }
+
+    // The sidebar: every feed's title starts at the same place, after its
+    // icon or the letter that stands in for it.
+    void guiSidebarShowsIconsOrPlaceholders()
+    {
+        QTemporaryDir dir;
+        const EnvironmentGuard guard({"READSTR_HOME"});
+        qputenv("READSTR_HOME", dir.path().toUtf8());
+        FakeHttpServer server;
+        server.serve("/favicon.ico", png(32, 32), "image/png");
+        seedFetchedFeed(server.url("/feed").toString(), "<b>With</b>");
+        seedFetchedFeed("https://without.invalid/feed", "without");
+        write(dir.path() + "/language", "en");
+        QTest::failOnWarning(QRegularExpression("Binding loop|qrc:/"));
+        LoadedWindow loaded(dir.path() + "/language");
+        QVERIFY(loaded.window);
+        QVERIFY(QTest::qWaitForWindowExposed(loaded.window));
+        Thumbnails::Limits limits = Backend::iconLimits();
+        limits.publicHostsOnly = false;
+        loaded.backend->setIconLimits(limits);
+        const auto part = [&loaded](const QString &title, const QString &name) -> QQuickItem * {
+            for (QQuickItem *row : sourceRows(loaded.window)) {
+                if (row->property("title").toString() != title)
+                    continue;
+                QList<QQuickItem *> items{row};
+                while (!items.isEmpty()) {
+                    QQuickItem *item = items.takeLast();
+                    if (item->objectName() == name)
+                        return item;
+                    items << item->childItems();
+                }
+            }
+            return nullptr;
+        };
+        const QString with = "<b>With</b>";
+        QTRY_VERIFY(part(with, "feedIconPlaceholder") && part("without", "feedIconPlaceholder"));
+        QVERIFY(part(with, "feedIconPlaceholder")->isVisible());
+        QVERIFY(server.requests.isEmpty());
+        const QPointF place = part(with, "feedIcon")->mapToScene({});
+        QCOMPARE(part("without", "feedIcon")->mapToScene({}).x(), place.x());
+
+        loaded.backend->settings()->setLoadRemoteImages(true);
+        QTRY_VERIFY(part(with, "feedIconImage")->isVisible());
+        QVERIFY(!part(with, "feedIconPlaceholder")->isVisible());
+        QVERIFY(part("without", "feedIconPlaceholder")->isVisible());
+        QCOMPARE(part(with, "feedIcon")->mapToScene({}), place);
+        QCOMPARE(part(with, "feedIcon")->width(), 16.0);
+
+        loaded.backend->settings()->setLoadRemoteImages(false);
+        QTRY_VERIFY(part(with, "feedIconPlaceholder")->isVisible());
+        QVERIFY(!part(with, "feedIconImage")->isVisible());
+    }
+
+    // An undo of an unsubscribe puts back the feed before its choice of
+    // images, and its site is not asked for the icon in between.
+    void guiIconsWaitForTheChoiceAnUndoPutsBack()
+    {
+        QTemporaryDir dir;
+        const EnvironmentGuard guard({"READSTR_HOME"});
+        qputenv("READSTR_HOME", dir.path().toUtf8());
+        // Asking for the icon begins with looking its site's name up.
+        FakeResolver nowhere([](const QString &) { return QList<QHostAddress>(); });
+        const QString url = "https://blog.invalid/feed";
+        const qint64 feed = seedFetchedFeed(url);
+        Backend backend;
+        backend.settings()->setFeedRemoteImages(url, false);
+        backend.settings()->setLoadRemoteImages(true);
+        for (int i = 0; i < 3; ++i) {
+            QVERIFY(backend.unsubscribe(feed));
+            backend.undo();
+            // The worker does both before the window hears of either.
+            QThread::msleep(100);
+            QTRY_VERIFY(backend.sources()->rowOf(SourceModel::Kind::Feed, feed) >= 0);
+            QTRY_COMPARE(backend.settings()->feedRemoteImages().value(url), QJsonValue(false));
+            QTest::qWait(50);
+            QCOMPARE(nowhere.asked, QStringList());
+        }
+        // Once it is back, its choice is followed as before.
+        backend.settings()->clearFeedRemoteImages(url);
+        QTRY_COMPARE(nowhere.asked, QStringList{"blog.invalid"});
+    }
+
+    // Turning images off hides the icons and drops those on their way, even
+    // when the library cannot be read just then.
+    void guiIconsGoThoughTheLibraryCannotBeRead()
+    {
+        QTemporaryDir dir;
+        const EnvironmentGuard guard({"READSTR_HOME"});
+        qputenv("READSTR_HOME", dir.path().toUtf8());
+        FakeHttpServer server, slow;
+        server.serve("/favicon.ico", png(16, 16), "image/png");
+        slow.route("/favicon.ico", [](const FakeHttpServer::Request &) {
+            FakeHttpServer::Response response{200, {{"Content-Type", "image/png"}}, png(16, 16)};
+            response.delayMs = 400;
+            return response;
+        });
+        seedImageArticles({"<p>One</p><img src=\"https://img.invalid/a.png\" alt=a>"});
+        const qint64 feed = seedFetchedFeed(server.url("/feed").toString());
+        seedFetchedFeed(slow.url("/feed").toString());
+        Backend backend;
+        backend.setIconLimits(openIconLimits());
+        // The open article's own feed keeps its images, so the article is
+        // looked for when the setting changes.
+        backend.settings()->setFeedRemoteImages("https://blog.invalid/feed", true);
+        backend.selectArticle(0);
+        backend.settings()->setLoadRemoteImages(true);
+        SourceModel *sources = backend.sources();
+        const auto icon = [sources, feed] {
+            return sources->data(sources->index(sources->rowOf(SourceModel::Kind::Feed, feed)), SourceModel::FeedIconRole)
+                .toUrl();
+        };
+        QTRY_VERIFY(icon().isLocalFile());
+        QTRY_COMPARE(slow.requests.size(), 1);
+        const QString connection = "breaks-items";
+        {
+            QSqlDatabase db = QSqlDatabase::addDatabase("QSQLITE", connection);
+            db.setDatabaseName(Paths::databaseFile());
+            QVERIFY(db.open());
+            QSqlQuery query(db);
+            QVERIFY2(query.exec("ALTER TABLE items RENAME TO gone"), qPrintable(query.lastError().text()));
+        }
+        QSqlDatabase::removeDatabase(connection);
+        backend.settings()->setLoadRemoteImages(false);
+        QVERIFY(backend.statusError());
+        QVERIFY(icon().isEmpty());
+        QTest::qWait(600);
+        QCOMPARE(QDir(dir.path() + "/cache/icons").entryList(QDir::Files).size(), 1);
+    }
+
+    // Behind a proxy that looks names up itself, such as Tor, no icon is
+    // asked for but an overlay site's: the check that a site is public would
+    // look every feed's name up here.
+    void guiIconsLookNoSiteUpBehindANameResolvingProxy()
+    {
+        class Everywhere : public QNetworkProxyFactory {
+        public:
+            explicit Everywhere(const QNetworkProxy &proxy) : m_proxy(proxy) {}
+            QList<QNetworkProxy> queryProxy(const QNetworkProxyQuery &) override { return {m_proxy}; }
+
+        private:
+            QNetworkProxy m_proxy;
+        };
+        QTemporaryDir dir;
+        const EnvironmentGuard guard({"READSTR_HOME"});
+        qputenv("READSTR_HOME", dir.path().toUtf8());
+        FakeSocks5 socks;
+        const auto restore = qScopeGuard([] { QNetworkProxyFactory::setApplicationProxyFactory(nullptr); });
+        FakeResolver nowhere([](const QString &) { return QList<QHostAddress>{QHostAddress("93.184.216.34")}; });
+        seedFetchedFeed("https://one.invalid/feed");
+        seedFetchedFeed("https://two.invalid/feed");
+        seedFetchedFeed("http://three.onion/feed");
+        QNetworkProxyFactory::setApplicationProxyFactory(
+            new Everywhere(QNetworkProxy(QNetworkProxy::Socks5Proxy, "127.0.0.1", socks.serverPort())));
+        {
+            Backend backend;
+            backend.settings()->setLoadRemoteImages(true);
+            QTRY_VERIFY(!socks.requests.isEmpty());
+            QTest::qWait(300);
+            QCOMPARE(nowhere.asked, QStringList());
+            QCOMPARE(socks.requests, QList<QByteArray>{"three.onion:80"});
+        }
+        // A proxy that leaves the lookup to us changes nothing.
+        QTcpServer http;
+        QVERIFY(http.listen(QHostAddress::LocalHost));
+        QNetworkProxyFactory::setApplicationProxyFactory(
+            new Everywhere(QNetworkProxy(QNetworkProxy::HttpProxy, "127.0.0.1", http.serverPort())));
+        Backend backend;
+        QTRY_COMPARE(nowhere.asked.size(), 2);
+    }
+
+    // A feed that names another site at each refresh has one of them asked
+    // for its icon until the next start, and one never fetched none yet.
+    void guiIconsAskOneSiteForEachFeed()
+    {
+        QTemporaryDir dir;
+        const EnvironmentGuard guard({"READSTR_HOME"});
+        qputenv("READSTR_HOME", dir.path().toUtf8());
+        FakeHttpServer first, second, unfetched;
+        Store store;
+        QVERIFY(store.open());
+        const qint64 feed = seedFetchedFeed("https://blog.invalid/feed");
+        QVERIFY(store.addFeed(unfetched.url("/feed").toString(), "Unfetched") > 0);
+        ParsedFeed details;
+        details.siteUrl = first.url("/").toString();
+        QVERIFY(store.updateFeedDetails(feed, details));
+        Backend backend;
+        backend.setIconLimits(openIconLimits());
+        backend.settings()->setLoadRemoteImages(true);
+        QTRY_COMPARE(first.requests.size(), 1);
+        for (int i = 0; i < 3; ++i) {
+            details.siteUrl = second.url("/").toString();
+            QVERIFY(store.updateFeedDetails(feed, details));
+            backend.settings()->setFeedRemoteImages("https://blog.invalid/feed", i % 2);
+            QTest::qWait(100);
+        }
+        QVERIFY(second.requests.isEmpty());
+        QVERIFY(unfetched.requests.isEmpty());
+    }
+
+    // A site without an icon is asked again when its own feed's images are
+    // turned on or it is refreshed, not when another feed's choice changes.
+    void guiIconsAreAskedForAgainForThatFeedAlone()
+    {
+        QTemporaryDir dir;
+        const EnvironmentGuard guard({"READSTR_HOME"});
+        qputenv("READSTR_HOME", dir.path().toUtf8());
+        FakeHttpServer one, two;
+        const auto asked = [](const FakeHttpServer &server) {
+            return std::count_if(server.requests.cbegin(), server.requests.cend(),
+                                 [](const FakeHttpServer::Request &request) { return request.path == "/favicon.ico"; });
+        };
+        const QString url = one.url("/feed").toString();
+        const qint64 feed = seedFetchedFeed(url);
+        seedFetchedFeed(two.url("/feed").toString());
+        Backend backend;
+        backend.setIconLimits(openIconLimits());
+        backend.settings()->setLoadRemoteImages(true);
+        QTRY_COMPARE(asked(one), 1);
+        QTRY_COMPARE(asked(two), 1);
+        QTest::qWait(200);
+        backend.settings()->setFeedRemoteImages(url, false);
+        QTest::qWait(200);
+        QCOMPARE(asked(one), 1);
+        backend.settings()->setFeedRemoteImages(url, true);
+        QTRY_COMPARE(asked(one), 2);
+        QTest::qWait(200);
+        QCOMPARE(asked(two), 1);
+        backend.refreshFeed(feed);
+        QTRY_COMPARE(asked(one), 3);
+        QTest::qWait(200);
+        QCOMPARE(asked(two), 1);
+    }
+
+    // Icons still on their way are not asked for again when another feed's
+    // is wanted too; that one follows them.
+    void guiIconsOnTheirWayAreKept()
+    {
+        QTemporaryDir dir;
+        const EnvironmentGuard guard({"READSTR_HOME"});
+        qputenv("READSTR_HOME", dir.path().toUtf8());
+        FakeHttpServer slow, other;
+        slow.route("/favicon.ico", [](const FakeHttpServer::Request &) {
+            FakeHttpServer::Response response{200, {{"Content-Type", "image/png"}}, png(16, 16)};
+            response.delayMs = 400;
+            return response;
+        });
+        other.serve("/favicon.ico", png(16, 16), "image/png");
+        const QString first = slow.url("/feed").toString(), second = other.url("/feed").toString();
+        seedFetchedFeed(first);
+        seedFetchedFeed(second);
+        Backend backend;
+        backend.setIconLimits(openIconLimits());
+        backend.settings()->setFeedRemoteImages(first, true);
+        QTRY_COMPARE(slow.requests.size(), 1);
+        backend.settings()->setFeedRemoteImages(second, true);
+        QTRY_COMPARE(QDir(dir.path() + "/cache/icons").entryList(QDir::Files).size(), 2);
+        QCOMPARE(slow.requests.size(), 1);
+        QCOMPARE(other.requests.size(), 1);
+    }
+
+    // Damaged PNG frames cost as much to decode as whole ones, so an ICO of
+    // many is given up on, while frames of a kind not read cost nothing.
+    void guiIconsGiveUpOnDamagedIcoFrames()
+    {
+        const auto le = [](quint32 value, int bytes) {
+            QByteArray out;
+            for (int i = 0; i < bytes; ++i)
+                out += char(value >> (8 * i) & 0xff);
+            return out;
+        };
+        const auto ico = [&le](const QByteArray &bad, int count) {
+            const QByteArray good = png(16, 16);
+            QByteArray head = le(0, 2) + le(1, 2) + le(count + 1, 2);
+            const int start = 6 + 16 * (count + 1);
+            for (int i = 0; i < count; ++i)
+                head += le(64, 1) + le(64, 1) + le(0, 6) + le(bad.size(), 4) + le(start, 4);
+            head += le(16, 1) + le(16, 1) + le(0, 6) + le(good.size(), 4) + le(start + bad.size(), 4);
+            return head + bad + good;
+        };
+        const QByteArray damaged = png(64, 64).chopped(40), palette = le(40, 4) + QByteArray(60, 0);
+        const Thumbnails::Limits limits = Backend::iconLimits();
+        QVERIFY(Thumbnails::decode(damaged, limits).isNull());
+        QCOMPARE(Thumbnails::decode(ico(damaged, 2), limits).size(), QSize(16, 16));
+        QVERIFY(Thumbnails::decode(ico(damaged, 15), limits).isNull());
+        QCOMPARE(Thumbnails::decode(ico(palette, 15), limits).size(), QSize(16, 16));
+    }
+
+    // What the preview reads is the start of the text, cut where that shows
+    // nothing the reader hides and still leaves something to show.
+    void guiPreviewsOfLongTextsAreNotBlank()
+    {
+        QTemporaryDir dir;
+        const EnvironmentGuard guard({"READSTR_HOME"});
+        qputenv("READSTR_HOME", dir.path().toUtf8());
+        Store store;
+        QVERIFY(store.open());
+        const qint64 feed = store.addFeed("https://blog.invalid/feed", "Blog");
+        const QString words = QString("word ").repeated(3000), address = QString("secret").repeated(3000);
+        const QString hidden = QString("secret ").repeated(10000);
+        struct Case {
+            const char *name;
+            QString content;
+            bool markdown;
+            QString starts;
+        };
+        const QList<Case> cases{
+            {"one paragraph", words, true, "word word"},
+            {"title first", "# Title\n\n" + words, true, "Title word word"},
+            {"no spaces", "# \u6807\u9898\n\n" + QString(9000, QChar(0x5b57)), true, "\u6807\u9898 \u5b57\u5b57"},
+            {"link", "Seen [here](https://a.invalid/" + address + ") after", true, "Seen"},
+            {"titled link", "Seen [here](https://a.invalid/ \"" + hidden + "\") after", true, "Seen"},
+            {"linked image", "Seen [![x](https://a.invalid/x)](https://a.invalid/" + address + ")", true, "Seen"},
+            {"definition", "Seen\n\n[a]: https://a.invalid/ \"" + hidden + "\"\n", true, "Seen"},
+            {"angled link", "Seen [here](<https://a.invalid/ " + hidden + ">) after", true, "Seen"},
+            {"no link", "call[f](x " + words, true, "call[f](x word"},
+            {"links closed", QString("[more](https://secret.invalid/(a)) ").repeated(400), true, "more more"},
+            {"style", "<style>" + hidden + "</style><p>Seen</p>", false, "Seen"},
+            {"comment", "<!--" + hidden + "--><p>Seen</p>", false, "Seen"},
+            {"data", "<img src=\"data:image/png;base64," + address.repeated(3) + "\"><p>Seen</p>", false, "Seen"},
+            {"endless", "<style>" + hidden.repeated(6), false, ""},
+            {"footnote", "<p>its length<sup>1</sup>. And<sup><a href=\"https://a.invalid/#2\">23</a></sup> 10<sup>th</sup></p>",
+             false, "its length\u00B9. And\u00B2\u00B3 10th"},
+        };
+        QList<ParsedItem> items;
+        for (const Case &one : cases) {
+            ParsedItem item;
+            item.guid = item.title = one.name;
+            item.content = one.content;
+            if (one.markdown)
+                item.address = "30023:" + QString(64, 'a') + ":" + one.name;
+            items << item;
+        }
+        QCOMPARE(store.saveItems(feed, items), int(items.size()));
+        QHash<QString, qint64> ids;
+        for (const Article &article : store.articles({}))
+            ids.insert(article.guid, article.id);
+        for (const Case &one : cases) {
+            const QString preview = store.preview(ids.value(one.name));
+            QVERIFY2(preview.startsWith(one.starts) && preview.isEmpty() == one.starts.isEmpty()
+                         && !preview.contains("secret") && preview.contains('[') == one.starts.contains('[') && !preview.contains('!'),
+                     qPrintable(QString("%1: %2").arg(one.name, preview)));
+        }
+
+        // Kept from one list to the next, but not past a change of the text.
+        ParsedItem changed = items.last();
+        changed.content = "<p>Changed</p>";
+        QVERIFY(store.saveItems(feed, {changed}) >= 0);
+        QCOMPARE(store.preview(ids.value(changed.guid)), QString("Changed"));
     }
 
 private:
@@ -45109,6 +45854,24 @@ private:
         return result.value_or(QUrl());
     }
 
+    // A feed fetched once, whose icon is asked for, as its site is known.
+    static qint64 seedFetchedFeed(const QString &url, const QString &title = "Feed")
+    {
+        Store store;
+        if (!store.open())
+            qFatal("cannot open the library: %s", qPrintable(store.lastError()));
+        const qint64 feed = store.addFeed(url, title);
+        if (feed <= 0 || !store.recordFetch(feed, {}, {}, {}))
+            qFatal("cannot seed the feed: %s", qPrintable(store.lastError()));
+        return feed;
+    }
+    // The app's limits for icons, but for reaching a server on 127.0.0.1.
+    static Thumbnails::Limits openIconLimits()
+    {
+        Thumbnails::Limits limits = Backend::iconLimits();
+        limits.publicHostsOnly = false;
+        return limits;
+    }
     // A blog with an article for each of `contents`, the first newest.
     static void seedImageArticles(const QStringList &contents)
     {

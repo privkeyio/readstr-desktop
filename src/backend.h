@@ -327,8 +327,10 @@ public:
     Q_INVOKABLE void loadArticleImages();
     // Lays out each paragraph of a shown article in the direction of its
     // own first strong character, as dir="auto" would on the web; the text
-    // item otherwise gives every paragraph the direction of the first.
-    Q_INVOKABLE void orientParagraphs(QQuickTextDocument *document) const;
+    // item otherwise gives every paragraph the direction of the first. The
+    // lines of those the style sheet did not space are set `lineDistance`
+    // pixels apart, when there is one.
+    Q_INVOKABLE void orientParagraphs(QQuickTextDocument *document, qreal lineDistance = 0) const;
     Q_INVOKABLE void markViewRead();
     Q_INVOKABLE void addFeed(const QString &address);
     Q_INVOKABLE void clearAddError();
@@ -533,6 +535,12 @@ public:
     // the rest stay links.
     static constexpr qint64 maxArticleImagePixels = 40 * 1000 * 1000;
     void setImageLimits(const Thumbnails::Limits &limits) { m_images->setLimits(limits); }
+    // The feeds' icons: small, and cached apart, as PNG.
+    static Thumbnails::Limits iconLimits();
+    void setIconLimits(const Thumbnails::Limits &limits) { m_icons->setLimits(limits); }
+    // Where a feed's icon is asked for: /favicon.ico of its site, or of the
+    // feed's own address when it names no site. Empty for a Nostr author.
+    static QUrl iconUrl(const Feed &feed);
     void setFetchLimits(const Fetcher::Limits &limits) { m_fetcher->setLimits(limits); }
     void setRelayLimits(const RelayPool::Limits &limits) { m_relays->setLimits(limits); }
     // Lowers undoBytes, snapshotBytes, and snapshotItems, so tests reach them.
@@ -706,6 +714,17 @@ private:
     static QString undoFailure(bool undo);
 
     void applyPending(Article &article) const;
+    // Shows the icons of `feeds` whose remote images are loaded, as the
+    // settings say for each, from the cache, and fetches those it lacks, all
+    // together and not as they scroll by, which would tell the sites what the
+    // user looks at. Any other feed's is neither fetched nor shown.
+    // With `enabled`, a feed whose images were just turned on has its site
+    // asked again though it had no icon before.
+    void updateIcons(const QList<Feed> &feeds, bool enabled = false);
+    // The same for the feeds as the library has them now, or for none, which
+    // hides every icon, when it cannot be read.
+    void reloadIcons(bool enabled = false);
+    void showIcons();
     // `writeRead`, when set, writes the read flag in place of setRead(), as
     // an undo does to put back the read time too. `finished` is called once
     // the write is done, or at once when there is nothing to write.
@@ -945,6 +964,7 @@ private:
     std::unique_ptr<RelayPool> m_syncRelays;
     std::unique_ptr<Thumbnails> m_thumbnails;
     std::unique_ptr<Thumbnails> m_images;
+    std::unique_ptr<Thumbnails> m_icons;
     Settings m_settings;
     QThread m_thread;
     LibraryWorker *m_worker = nullptr;
@@ -1003,6 +1023,19 @@ private:
     qint64 m_imagesAskedFor = 0;
     quint64 m_imagesRequest = 0;
     QTimer m_imagesArrived;
+    // The icons the feeds are shown with, by feed id; the one address each
+    // feed has had asked for, which it keeps until the next start, so that
+    // a feed naming another site at every refresh cannot have them all
+    // asked; the local files had so far; those on their way, and whether
+    // more are to follow them; and those that could not be had, which are
+    // not asked for again until the feed's images are turned on, it is
+    // refreshed on its own, or the next start.
+    QHash<qint64, QUrl> m_iconUrls;
+    QHash<qint64, QUrl> m_iconAddresses;
+    QHash<QUrl, QUrl> m_iconFiles;
+    QSet<QUrl> m_iconsAsked;
+    bool m_iconsMore = false;
+    QSet<QUrl> m_iconsFailed;
     qint64 m_viewLastId = 0;
     bool m_viewScanCapped = false;
     int m_maxViewScanned = maxViewScanned;

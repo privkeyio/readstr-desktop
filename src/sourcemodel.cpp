@@ -5,6 +5,7 @@
 #include <QSet>
 #include <QUrl>
 #include <limits>
+#include <utility>
 
 #include "feedparser.h"
 #include "library.h"
@@ -23,7 +24,8 @@ QHash<int, QByteArray> SourceModel::roleNames() const {
             {UrlRole, "url"},           {CategoryRole, "category"}, {CountRole, "unread"},
             {LastErrorRole, "lastError"}, {SelectableRole, "selectable"}, {NostrRole, "nostr"},
             {IncompleteRole, "incomplete"}, {ViewIdRole, "viewId"}, {IconRole, "icon"},
-            {UnsupportedRole, "unsupported"}, {UnknownSourceRole, "unknownSource"}, {ColorRole, "categoryColor"}};
+            {UnsupportedRole, "unsupported"}, {UnknownSourceRole, "unknownSource"}, {ColorRole, "categoryColor"},
+            {FeedIconRole, "feedIcon"}};
 }
 
 QVariant SourceModel::data(const QModelIndex &index, int role) const {
@@ -58,6 +60,7 @@ QVariant SourceModel::data(const QModelIndex &index, int role) const {
     case UnsupportedRole: return row.unsupported;
     case UnknownSourceRole: return row.unknownSource;
     case ColorRole: return row.color;
+    case FeedIconRole: return row.kind == Kind::Feed ? m_icons.value(row.feedId) : QUrl();
     default: return {};
     }
 }
@@ -227,6 +230,15 @@ void SourceModel::setLibrary(const QList<Feed> &feeds, const LibraryCounts &coun
             m_rows[i] = after;
             emit dataChanged(index(int(i)), index(int(i)));
         }
+    }
+}
+
+void SourceModel::setIcons(const QHash<qint64, QUrl> &icons) {
+    const QHash<qint64, QUrl> before = std::exchange(m_icons, icons);
+    for (qsizetype i = 0; i < m_rows.size(); ++i) {
+        const Row &row = m_rows.at(i);
+        if (row.kind == Kind::Feed && before.value(row.feedId) != m_icons.value(row.feedId))
+            emit dataChanged(index(int(i)), index(int(i)), {FeedIconRole});
     }
 }
 

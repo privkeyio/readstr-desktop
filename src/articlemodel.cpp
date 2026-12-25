@@ -13,7 +13,8 @@ QHash<int, QByteArray> ArticleModel::roleNames() const {
     return {{ArticleIdRole, "articleId"}, {FeedIdRole, "feedId"},   {FeedTitleRole, "feedTitle"},
             {TitleRole, "title"},         {UrlRole, "url"},         {AuthorRole, "author"},
             {SummaryRole, "summary"},     {PublishedRole, "published"}, {ReadRole, "read"},
-            {StarredRole, "starred"},     {HighlightedRole, "highlighted"}};
+            {StarredRole, "starred"},     {HighlightedRole, "highlighted"},
+            {PreviewRole, "preview"}};
 }
 
 QVariant ArticleModel::data(const QModelIndex &index, int role) const {
@@ -37,6 +38,12 @@ QVariant ArticleModel::data(const QModelIndex &index, int role) const {
     case ReadRole: return article.read;
     case StarredRole: return article.starred;
     case HighlightedRole: return article.highlighted;
+    case PreviewRole: {
+        auto preview = m_previews.constFind(article.id);
+        if (preview == m_previews.cend())
+            preview = m_previews.insert(article.id, m_previewSource ? m_previewSource(article.id) : QString());
+        return *preview;
+    }
     default: return {};
     }
 }
@@ -45,6 +52,7 @@ void ArticleModel::setArticles(const QList<Article> &articles) {
     const bool countChanges = articles.size() != m_articles.size();
     beginResetModel();
     m_articles = articles;
+    m_previews.clear();
     endResetModel();
     if (countChanges)
         emit countChanged();

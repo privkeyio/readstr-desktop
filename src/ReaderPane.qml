@@ -12,6 +12,9 @@ Rectangle {
 
     color: theme.background
 
+    // The widest the text runs, about 80 characters of it.
+    readonly property int columnWidth: 680
+
     function scrollPage(direction) {
         const page = Math.max(40, flick.height - 60)
         const bottom = Math.max(0, flick.contentHeight - flick.height)
@@ -50,7 +53,7 @@ Rectangle {
 
         ColumnLayout {
             id: column
-            width: Math.min(flick.width - 64, 760)
+            width: Math.min(flick.width - 64, pane.columnWidth)
             x: (flick.width - width) / 2
             y: 36
             spacing: 10
@@ -222,11 +225,18 @@ Rectangle {
                 // The style is ours; the markup after it is the sanitizer's.
                 // Code wraps, as the reader has no sideways scrolling and a
                 // long line would otherwise run off the column and be lost.
+                // The lines are spaced by a distance rather than a proportion,
+                // which would grow with an image on the line. No rule reaches
+                // text in no tag of its own, so orientParagraphs() spaces it.
+                readonly property int lineDistance: 7
                 text: "<style>a { color: " + theme.accent + "; } pre, code { font-family: monospace; }"
                       + " pre { white-space: pre-wrap; }"
+                      + " p, li, dt, dd, h1, h2, h3, h4, h5, h6, blockquote, th, td"
+                      + " { -qt-line-height-type: line-distance; line-height: " + lineDistance + "px; }"
+                      + " pre { -qt-line-height-type: line-distance; line-height: 3px; }"
                       + " th, td { padding: 4px 16px 4px 0; } th { text-align: left; }</style>"
                       + backend.articleHtml
-                onTextChanged: backend.orientParagraphs(textDocument)
+                onTextChanged: backend.orientParagraphs(textDocument, lineDistance)
                 onLinkActivated: (link) => backend.openLink(link)
 
                 HoverHandler {

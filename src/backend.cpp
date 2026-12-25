@@ -69,6 +69,8 @@ QString richText(const Article &article, const Sanitizer::Images &images) {
     return Sanitizer::toRichText(article.content, QUrl(article.url), options);
 }
 
+QString iconCache() { return QStringLiteral("icons"); }
+
 // What a keyring call would have answered had there been a keyring to ask.
 KeyStore::Result keyStoreUnavailable() {
     KeyStore::Result result;
@@ -117,7 +119,9 @@ QList<qint64> feedsWithEvery(const QHash<qint64, QStringList> &tagsOf, const QSt
 Backend::Backend(FilePicker *picker, QObject *parent)
     : QObject(parent), m_fetcher(std::make_unique<Fetcher>()), m_relays(std::make_unique<RelayPool>()),
       m_syncRelays(std::make_unique<RelayPool>()), m_thumbnails(std::make_unique<Thumbnails>()),
-      m_images(std::make_unique<Thumbnails>(QStringLiteral("images"), imageLimits())), m_picker(picker) {
+      m_images(std::make_unique<Thumbnails>(QStringLiteral("images"), imageLimits())),
+      m_icons(std::make_unique<Thumbnails>(iconCache(), iconLimits())), m_picker(picker) {
+    m_articles.setPreviewSource([this](qint64 id) { return m_storeOpen ? m_store.preview(id) : QString(); });
     m_openUrl = [](const QUrl &url) { return QDesktopServices::openUrl(url); };
     m_writeClipboard = [](const QString &text) { QGuiApplication::clipboard()->setText(text, QClipboard::Clipboard); };
     m_launch = &Backend::launchPlayer;
@@ -147,6 +151,9 @@ Backend::Backend(FilePicker *picker, QObject *parent)
         emit articleHtmlChanged();
     });
     const auto imagesSettingChanged = [this] {
+        // First, and whatever the library says of the article below, so
+        // turning images off always takes the icons with it.
+        reloadIcons(true);
         // `readstr unsubscribe` removes a feed and then its choice of
         // images, which must not fetch those of an article that is gone,
         // nor of one that may be.
@@ -261,6 +268,7 @@ Backend::~Backend() {
     m_syncRelays.reset();
     m_thumbnails.reset();
     m_images.reset();
+    m_icons.reset();
     m_thread.quit();
     m_thread.wait();
     // The user's own changes still queued behind a refresh are not lost
@@ -563,6 +571,7 @@ void Backend::reloadLibrary() {
         loadViews();
     }
     m_sources.setLibrary(feeds, counts, m_views);
+    updateIcons(feeds);
     m_feedTags = tagsByFeed(feeds);
     if (m_feedCount != feeds.size()) {
         m_feedCount = int(feeds.size());
@@ -612,6 +621,7 @@ void Backend::reloadCounts() {
         rulesChanged = view && !SavedViews::listsSame(*view, *viewBefore);
     }
     m_sources.setLibrary(feeds, *counts, m_views);
+    updateIcons(feeds);
     const int row = m_sources.rowOf(selected);
     // A tag that another process, or a pull, gave to other feeds lists
     // theirs, as a view whose rules changed does, though its spellings may
@@ -749,6 +759,133 @@ Thumbnails::Limits Backend::imageLimits() {
     return limits;
 }
 
+Thumbnails::Limits Backend::iconLimits() {
+    Thumbnails::Limits limits;
+    limits.maxBytes = 512 * 1024;
+    // Four times the side it is shown at, for a scaled display.
+    limits.maxWidth = 64;
+    limits.maxStoredPixels = 64 * 64;
+    limits.maxStoredBytes = 64 * 1024;
+    limits.maxDimension = 2048;
+    limits.allocationLimitMb = 32;
+    limits.maxTotalBytes = 64 * 1024 * 1024;
+    limits.cacheMaxBytes = 16 * 1024 * 1024;
+    limits.icons = true;
+    return limits;
+}
+
+QUrl Backend::iconUrl(const Feed &feed) {
+    if (Library::isNostrFeed(feed))
+        return {};
+    for (const QString &address : {feed.siteUrl, feed.url}) {
+        const QUrl site = Sanitizer::webUrl(address, QUrl());
+        if (site.isEmpty())
+            continue;
+        QUrl icon;
+        icon.setScheme(site.scheme());
+        icon.setHost(site.host());
+        icon.setPort(site.port());
+        icon.setPath(QStringLiteral("/favicon.ico"));
+        return icon;
+    }
+    return {};
+}
+
+void Backend::showIcons() {
+    QHash<qint64, QUrl> icons;
+    for (auto it = m_iconUrls.cbegin(); it != m_iconUrls.cend(); ++it)
+        if (const QUrl file = m_iconFiles.value(it.value()); file.isValid())
+            icons.insert(it.key(), file);
+    m_sources.setIcons(icons);
+}
+
+void Backend::reloadIcons(bool enabled) {
+    QList<Feed> feeds = m_storeOpen ? m_store.feeds() : QList<Feed>();
+    if (!m_store.lastError().isEmpty())
+        feeds.clear();
+    hideRemoving(feeds);
+    updateIcons(feeds, enabled);
+}
+
+void Backend::updateIcons(const QList<Feed> &feeds, bool enabled) {
+    const QHash<qint64, QUrl> before = std::exchange(m_iconUrls, {});
+    QList<QUrl> missing;
+    QSet<QUrl> wanted;
+    const auto had = [this](const QUrl &url) {
+        // A later prune may have taken a file found earlier.
+        if (const QUrl found = m_iconFiles.value(url); !found.isEmpty()) {
+            if (QFileInfo(found.toLocalFile()).isFile())
+                return true;
+            m_iconFiles.remove(url);
+        }
+        // Not Thumbnails::cached(), which dates a hit as used: an icon goes
+        // by its age, so one a site has changed is fetched again in time.
+        const QString path = Thumbnails::cachePath(url, iconCache(), Thumbnails::iconSuffix());
+        if (path.isEmpty() || !QFileInfo(path).isFile())
+            return false;
+        m_iconFiles.insert(url, QUrl::fromLocalFile(path));
+        return true;
+    };
+    // Read once, as this runs at every change to the library's counts.
+    const bool all = m_settings.loadRemoteImages();
+    const QJsonObject own = m_settings.feedRemoteImages();
+    for (const Feed &feed : feeds) {
+        // A feed an undo is putting back is in the library before its own
+        // choice is in the settings, so until the undo is done it has none.
+        if (m_unsubscribed.contains(feed.id) || !own.value(feed.url).toBool(all))
+            continue;
+        QUrl url = iconUrl(feed);
+        if (url.isEmpty())
+            continue;
+        const QUrl address = m_iconAddresses.value(feed.id);
+        if (!address.isEmpty() && address != url && !had(url))
+            url = address;
+        m_iconUrls.insert(feed.id, url);
+        if (enabled && !before.contains(feed.id))
+            m_iconsFailed.remove(url);
+        // Its site is not known before its first refresh.
+        const bool unknown = feed.siteUrl.isEmpty() && !feed.lastFetchedAt.isValid();
+        if (unknown || m_iconsFailed.contains(url) || had(url))
+            continue;
+        m_iconAddresses.insert(feed.id, url);
+        if (!wanted.contains(url)) {
+            wanted.insert(url);
+            missing << url;
+        }
+    }
+    showIcons();
+    // Those on their way are left to come, and the rest follow them; only
+    // one no longer wanted has them dropped. One already saved is not on its
+    // way, though its callback may still be queued.
+    m_iconsAsked.removeIf([this](const QUrl &url) { return m_iconFiles.contains(url); });
+    if (!m_iconsAsked.isEmpty() && wanted.contains(m_iconsAsked)) {
+        m_iconsMore = wanted.size() > m_iconsAsked.size();
+        return;
+    }
+    m_iconsMore = false;
+    m_iconsAsked = wanted;
+    if (missing.isEmpty()) {
+        m_icons->cancel();
+        return;
+    }
+    // In no set order, so that large ones that are no icon, asked for again
+    // at every start, do not use up maxTotalBytes before the same others.
+    std::shuffle(missing.begin(), missing.end(), *QRandomGenerator::global());
+    m_icons->fetchEach(missing, [this](const QUrl &url, const QUrl &file) {
+        if (m_closing)
+            return;
+        m_iconsAsked.remove(url);
+        if (file.isValid()) {
+            m_iconFiles.insert(url, file);
+            showIcons();
+        } else {
+            m_iconsFailed.insert(url);
+        }
+        if (m_iconsAsked.isEmpty() && m_iconsMore)
+            reloadIcons();
+    });
+}
+
 bool Backend::articleHasImages() const {
     return !m_articleImages.isEmpty() || (articleIsVideo() && !m_article.thumbnailUrl.isEmpty());
 }
@@ -786,7 +923,7 @@ QString Backend::articleHtml() {
     return m_articleHtml;
 }
 
-void Backend::orientParagraphs(QQuickTextDocument *document) const {
+void Backend::orientParagraphs(QQuickTextDocument *document, qreal lineDistance) const {
     QTextDocument *text = document ? document->textDocument() : nullptr;
     if (!text)
         return;
@@ -796,10 +933,13 @@ void Backend::orientParagraphs(QQuickTextDocument *document) const {
     // once there is one to make, as even an empty edit counts as a change.
     QTextCursor edit;
     for (QTextBlock block = text->begin(); block.isValid(); block = block.next()) {
-        if (block.blockFormat().layoutDirection() != Qt::LayoutDirectionAuto)
-            continue;
+        QTextBlockFormat format;
+        if (lineDistance > 0 && block.length() > 1
+            && block.blockFormat().lineHeightType() == QTextBlockFormat::SingleHeight)
+            format.setLineHeight(lineDistance, QTextBlockFormat::LineDistanceHeight);
+        const bool oriented = block.blockFormat().layoutDirection() != Qt::LayoutDirectionAuto;
         Qt::LayoutDirection direction = Qt::LayoutDirectionAuto;
-        for (const char32_t point : block.text().toUcs4()) {
+        for (const char32_t point : oriented ? QList<uint>() : block.text().toUcs4()) {
             const QChar::Direction kind = QChar::direction(point);
             if (kind == QChar::DirL)
                 direction = Qt::LeftToRight;
@@ -808,10 +948,10 @@ void Backend::orientParagraphs(QQuickTextDocument *document) const {
             if (direction != Qt::LayoutDirectionAuto)
                 break;
         }
-        if (direction == Qt::LayoutDirectionAuto)
+        if (direction != Qt::LayoutDirectionAuto)
+            format.setLayoutDirection(direction);
+        if (format.propertyCount() == 0)
             continue;
-        QTextBlockFormat format;
-        format.setLayoutDirection(direction);
         if (edit.isNull()) {
             edit = QTextCursor(text);
             edit.beginEditBlock();
@@ -1909,6 +2049,7 @@ void Backend::refreshFeed(qint64 feedId) {
         setStatus(tr("Cannot refresh: %1").arg(m_store.lastError()), true);
         return;
     }
+    m_iconsFailed.remove(m_iconAddresses.value(feedId));
     refresh({*feed});
 }
 

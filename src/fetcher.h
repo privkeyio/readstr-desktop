@@ -118,6 +118,13 @@ public:
         // headers give an error status or a type other than image/*, rather
         // than downloading a body nobody will look at.
         bool images = false;
+        // With publicHostsOnly, refuses any host but an overlay one whose
+        // request would go through a nameResolvingProxy(), Tor's for one, on
+        // the first request and on every redirect: the lookup that checks
+        // its addresses is made here, past the proxy, and for requests the
+        // user did not ask for one by one, such as every feed's icon, would
+        // tell whoever answers our DNS all of their names.
+        bool noLookupsPastProxy = false;
         // The redirect limit an error names, when it differs from
         // maxRedirects: a fetch that starts over gets only what is left of
         // the limit, but its error still names the limit asked for. Unset

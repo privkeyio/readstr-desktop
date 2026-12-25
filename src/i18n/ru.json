@@ -285,7 +285,7 @@
   "Settings": "Настройки",
   "Settings…": "Настройки…",
   "Load remote images": "Загружать внешние изображения",
-  "Shows the images of the article you open. Fetching them tells their sites that you read it. When this is off, images are links, and an article's images can be loaded for it alone.": "Показывает изображения открытой статьи. Их загрузка сообщает их сайтам, что вы её читаете. Когда это выключено, изображения показываются ссылками, и изображения статьи можно загрузить только для неё.",
+  "Shows the images of the article you open, and the feeds' icons in the sidebar. Fetching an article's images tells their sites that you read it, and fetching the icons tells the feeds' sites that you follow them. When this is off, images are links, no icons are fetched, and an article's images can be loaded for it alone.": "Показывает изображения открытой статьи и значки лент на боковой панели. Загрузка изображений статьи сообщает их сайтам, что вы её читаете, а загрузка значков сообщает сайтам лент, что вы на них подписаны. Когда это выключено, изображения показываются ссылками, значки не загружаются, и изображения статьи можно загрузить только для неё.",
   "Close": "Закрыть",
   "Load images for this article": "Загрузить изображения этой статьи",
   "Cannot read the settings, so the defaults apply: %1": "Не удаётся прочитать настройки, поэтому действуют значения по умолчанию: %1",
