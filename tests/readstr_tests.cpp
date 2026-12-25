@@ -8684,8 +8684,34 @@ private slots:
                  (QJsonObject{{odd, true}}));
     }
 
-    // `readstr unsubscribe` forgets the feed's choice of images, as the
-    // window does, and leaves the others'.
+    // `readstr unsubscribe` keeps the feed's Never, as the window does, for
+    // when it is subscribed to again.
+    void cliUnsubscribeKeepsNever()
+    {
+        QTemporaryDir dir;
+        const EnvironmentGuard guard({"READSTR_HOME"});
+        qputenv("READSTR_HOME", dir.path().toUtf8());
+        FakeHttpServer server;
+        server.serve("/feed.xml", fixture("rss2.xml"));
+        const QString feed = server.url("/feed.xml").toString();
+        const QJsonObject never{{feed, false}};
+        QString out, err;
+        QCOMPARE(run({"subscribe", feed}, out, err), 0);
+        Settings().setFeedRemoteImages(feed, false);
+        Store store;
+        QVERIFY(store.open());
+        err.clear();
+        QCOMPARE(run({"unsubscribe", QString::number(store.feeds().first().id)}, out, err), 0);
+        QVERIFY2(err.isEmpty(), qPrintable(err));
+        QVERIFY(store.feeds().isEmpty());
+        QCOMPARE(Settings().feedRemoteImages(), never);
+        QCOMPARE(run({"subscribe", feed}, out, err), 0);
+        QCOMPARE(store.feeds().first().url, feed);
+        QCOMPARE(Settings().feedRemoteImages(), never);
+    }
+
+    // `readstr unsubscribe` forgets the feed's Always, as the window does,
+    // and leaves the others' choices.
     void cliUnsubscribeForgetsTheFeedsImages()
     {
         QTemporaryDir dir;
@@ -37521,8 +37547,9 @@ fi
         QTRY_VERIFY(backend.articleHtml().contains("<img src=\"file:"));
         QCOMPARE(Settings().feedRemoteImages(), (QJsonObject{{"https://other.invalid/feed", true}}));
 
-        // Gone with the feed, and back with it on an undo; the other stays.
-        settings->setFeedRemoteImages(feed, false);
+        // Always goes with the feed, and is back with it on an undo; the
+        // other stays.
+        settings->setFeedRemoteImages(feed, true);
         Store store;
         QVERIFY(store.open());
         const qint64 id = store.feeds().first().id;
@@ -37533,7 +37560,7 @@ fi
         QTRY_COMPARE(backend.status(), QString("Undid: unsubscribed from Blog"));
         QVERIFY(store.feed(id));
         QCOMPARE(Settings().feedRemoteImages(),
-                 (QJsonObject{{"https://other.invalid/feed", true}, {feed, false}}));
+                 (QJsonObject{{"https://other.invalid/feed", true}, {feed, true}}));
         backend.redo();
         QTRY_COMPARE(backend.status(), QString("Redid: unsubscribed from Blog"));
         QCOMPARE(Settings().feedRemoteImages(), (QJsonObject{{"https://other.invalid/feed", true}}));
@@ -37552,28 +37579,33 @@ fi
         // The take itself, with the file newer than what was read.
         {
             Settings window;
-            window.setFeedRemoteImages(feed, true);
-            Settings().setFeedRemoteImages(feed, false);
-            QCOMPARE(window.feedRemoteImages().value(feed), QJsonValue(true));
-            QCOMPARE(window.takeFeedRemoteImages(feed), std::optional<bool>(false));
+            window.setFeedRemoteImages(feed, false);
+            Settings().setFeedRemoteImages(feed, true);
+            QCOMPARE(window.feedRemoteImages().value(feed), QJsonValue(false));
+            QCOMPARE(window.takeFeedRemoteImages(feed), std::optional<bool>(true));
             QVERIFY(Settings().feedRemoteImages().isEmpty());
             QCOMPARE(window.takeFeedRemoteImages(feed), std::nullopt);
+            // Never is neither taken nor replaced by what was.
+            Settings().setFeedRemoteImages(feed, false);
+            window.restoreFeedRemoteImages(feed, true);
+            QCOMPARE(window.takeFeedRemoteImages(feed), std::nullopt);
+            QCOMPARE(Settings().feedRemoteImages(), (QJsonObject{{feed, false}}));
         }
         Backend backend;
-        backend.settings()->setFeedRemoteImages(feed, true);
+        QCOMPARE(backend.settings()->feedRemoteImages().value(feed), QJsonValue(false));
         Store store;
         QVERIFY(store.open());
         const qint64 id = store.feeds().first().id;
-        // Never, from the CLI, before the window has read it again.
-        Settings().setFeedRemoteImages(feed, false);
-        QCOMPARE(backend.settings()->feedRemoteImages().value(feed), QJsonValue(true));
+        // Always, from the CLI, before the window has read it again.
+        Settings().setFeedRemoteImages(feed, true);
+        QCOMPARE(backend.settings()->feedRemoteImages().value(feed), QJsonValue(false));
         QVERIFY(backend.unsubscribe(id));
         QTRY_COMPARE(backend.status(), QString("Unsubscribed from Blog"));
         QVERIFY(Settings().feedRemoteImages().isEmpty());
         backend.undo();
         QTRY_COMPARE(backend.status(), QString("Undid: unsubscribed from Blog"));
-        QCOMPARE(Settings().feedRemoteImages(), (QJsonObject{{feed, false}}));
-        QVERIFY(!backend.settings()->loadRemoteImagesFor(feed));
+        QCOMPARE(Settings().feedRemoteImages(), (QJsonObject{{feed, true}}));
+        QVERIFY(backend.settings()->loadRemoteImagesFor(feed));
     }
 
     // A feed's choice of images stays while its unsubscribe is on its way,
@@ -37609,7 +37641,7 @@ fi
         QVERIFY(!backend.settings()->loadRemoteImagesFor(feed));
         QTRY_COMPARE(backend.status(), QString("Unsubscribed from Blog"));
         QVERIFY(!backend.articleImagesShown());
-        QVERIFY(Settings().feedRemoteImages().isEmpty());
+        QCOMPARE(Settings().feedRemoteImages(), (QJsonObject{{feed, false}}));
         backend.undo();
         QTRY_COMPARE(backend.status(), QString("Undid: unsubscribed from Blog"));
         QCOMPARE(Settings().feedRemoteImages(), (QJsonObject{{feed, false}}));
@@ -37634,8 +37666,9 @@ fi
         QVERIFY(!backend.settings()->loadRemoteImagesFor(feed));
         QCOMPARE(rawExec(path, "DROP TRIGGER refuse"), QString());
 
-        // One too large to undo goes with its choice, and the undo queued
+        // One too large to undo goes with its Always, and the undo queued
         // behind it, skipped, brings neither back.
+        backend.settings()->setFeedRemoteImages(feed, true);
         backend.setUndoBudget(Backend::undoBytes, 100, Backend::snapshotItems);
         QVERIFY(backend.unsubscribe(id));
         backend.undo();
@@ -37702,12 +37735,12 @@ fi
         };
 
         // The worker saved the delete, but the window never hears back.
-        Settings().setFeedRemoteImages(feed, false);
+        Settings().setFeedRemoteImages(feed, true);
         auto backend = std::make_unique<Backend>();
         const auto join = qScopeGuard([&backend] { backend.reset(); });
         QVERIFY(backend->unsubscribe(id));
         QVERIFY(waitForFeed(id, false));
-        QCOMPARE(Settings().feedRemoteImages(), (QJsonObject{{feed, false}}));
+        QCOMPARE(Settings().feedRemoteImages(), (QJsonObject{{feed, true}}));
         backend.reset();
         QVERIFY(Settings().feedRemoteImages().isEmpty());
 
@@ -37715,7 +37748,7 @@ fi
         backend = std::make_unique<Backend>();
         QVERIFY(store.addFeed(feed, "Blog") > 0);
         const qint64 again = store.feeds().first().id;
-        Settings().setFeedRemoteImages(feed, false);
+        Settings().setFeedRemoteImages(feed, true);
         QVERIFY(backend->unsubscribe(again));
         QTRY_COMPARE(backend->status(), QString("Unsubscribed from Blog"));
         QVERIFY(Settings().feedRemoteImages().isEmpty());
@@ -37723,7 +37756,7 @@ fi
         QVERIFY(waitForFeed(again, true));
         QVERIFY(Settings().feedRemoteImages().isEmpty());
         backend.reset();
-        QCOMPARE(Settings().feedRemoteImages(), (QJsonObject{{feed, false}}));
+        QCOMPARE(Settings().feedRemoteImages(), (QJsonObject{{feed, true}}));
 
         // Closed at once, the closing likely does the write itself.
         backend = std::make_unique<Backend>();
@@ -37752,11 +37785,183 @@ fi
         backend.settings()->setFeedRemoteImages("https://a.invalid/" + QString(300, 'a'), false);
         QVERIFY2(backend.settings()->error().startsWith("cannot write "), qPrintable(backend.settings()->error()));
     }
-    static void writeFullSettings(const QString &feed)
+    static void writeFullSettings(const QString &feed, bool load = true)
     {
         QVERIFY(QDir().mkpath(QFileInfo(Paths::settingsFile()).absolutePath()));
         write(Paths::settingsFile(), "{\"future\":\"" + QByteArray(64 * 1024 - 100, 'x')
-                                         + "\",\"feedRemoteImages\":{\"" + feed.toUtf8() + "\":true}}");
+                                         + "\",\"feedRemoteImages\":{\"" + feed.toUtf8()
+                                         + (load ? "\":true}}" : "\":false}}"));
+    }
+
+    // Never stays in the settings file however far an unsubscribe or its
+    // undo got when the window is killed: the files alone are checked, once
+    // the worker is done and before the window hears of it.
+    void backendKeepsNeverThroughAnUnsubscribe()
+    {
+        QTemporaryDir dir;
+        const EnvironmentGuard guard({"READSTR_HOME"});
+        qputenv("READSTR_HOME", dir.path().toUtf8());
+        seedImageArticles({"<p>One</p>"});
+        const QString feed = "https://blog.invalid/feed";
+        const QJsonObject never{{feed, false}};
+        Settings().setLoadRemoteImages(true);
+        Settings().setFeedRemoteImages(feed, false);
+        auto backend = std::make_unique<Backend>();
+        const auto join = qScopeGuard([&backend] { backend.reset(); });
+        Store store;
+        QVERIFY(store.open());
+        const qint64 id = store.feeds().first().id;
+        // Waits for the worker without taking this thread's events.
+        const auto waitForFeed = [&store, id](bool there) {
+            QDeadlineTimer deadline(5000);
+            while (bool(store.feed(id)) != there && !deadline.hasExpired())
+                QThread::msleep(5);
+            return bool(store.feed(id)) == there;
+        };
+        QSignalSpy changed(backend->settings(), &Settings::feedRemoteImagesChanged);
+
+        QVERIFY(backend->unsubscribe(id));
+        QVERIFY(waitForFeed(false));
+        QCOMPARE(Settings().feedRemoteImages(), never);
+        QTRY_COMPARE(backend->status(), QString("Unsubscribed from Blog"));
+        QCOMPARE(Settings().feedRemoteImages(), never);
+        backend->undo();
+        QVERIFY(waitForFeed(true));
+        QCOMPARE(Settings().feedRemoteImages(), never);
+        QTRY_COMPARE(backend->status(), QString("Undid: unsubscribed from Blog"));
+        QCOMPARE(Settings().feedRemoteImages(), never);
+
+        // Keys pressed before the window hears of any of it. The last redo
+        // is refused, which replaces the status of the undo before.
+        for (int i = 0; i < 2; ++i) {
+            backend->redo();
+            backend->undo();
+            backend->redo();
+            QCOMPARE(backend->status(), QString("Still undoing: unsubscribed from Blog"));
+            QTRY_COMPARE(backend->status(), QString("Undid: unsubscribed from Blog"));
+            QVERIFY(store.feed(id));
+            QCOMPARE(Settings().feedRemoteImages(), never);
+        }
+        QCOMPARE(changed.size(), 0);
+
+        // Closed before the window hears of the unsubscribe, or of its undo.
+        backend->redo();
+        QVERIFY(waitForFeed(false));
+        backend.reset();
+        QCOMPARE(Settings().feedRemoteImages(), never);
+        QVERIFY(store.addFeed(feed, "Blog") > 0);
+        const qint64 again = store.feeds().first().id;
+        backend = std::make_unique<Backend>();
+        QVERIFY(backend->unsubscribe(again));
+        backend->undo();
+        backend.reset();
+        QVERIFY(store.feed(again));
+        QCOMPARE(Settings().feedRemoteImages(), never);
+
+        // One too large to undo.
+        backend = std::make_unique<Backend>();
+        backend->setUndoBudget(Backend::undoBytes, 100, Backend::snapshotItems);
+        QVERIFY(backend->unsubscribe(again));
+        QTRY_COMPARE(backend->status(), QString("Unsubscribed from Blog (too large to undo)"));
+        QCOMPARE(Settings().feedRemoteImages(), never);
+    }
+
+    // An undo puts Always back over no choice, but never over a Never
+    // chosen since.
+    void backendUndoLeavesANeverChosenSince()
+    {
+        QTemporaryDir dir;
+        const EnvironmentGuard guard({"READSTR_HOME"});
+        qputenv("READSTR_HOME", dir.path().toUtf8());
+        seedImageArticles({"<p>One</p>"});
+        const QString feed = "https://blog.invalid/feed";
+        const QJsonObject never{{feed, false}};
+        Settings().setFeedRemoteImages(feed, true);
+        Backend backend;
+        Store store;
+        QVERIFY(store.open());
+        const qint64 id = store.feeds().first().id;
+
+        // Chosen once the feed is back: the Always taken before is not what
+        // the next undo puts back.
+        QVERIFY(backend.unsubscribe(id));
+        QTRY_COMPARE(backend.status(), QString("Unsubscribed from Blog"));
+        QVERIFY(Settings().feedRemoteImages().isEmpty());
+        backend.undo();
+        QTRY_COMPARE(backend.status(), QString("Undid: unsubscribed from Blog"));
+        QCOMPARE(Settings().feedRemoteImages(), (QJsonObject{{feed, true}}));
+        backend.settings()->setFeedRemoteImages(feed, false);
+        backend.redo();
+        backend.undo();
+        backend.redo();
+        QCOMPARE(backend.status(), QString("Still undoing: unsubscribed from Blog"));
+        QTRY_COMPARE(backend.status(), QString("Undid: unsubscribed from Blog"));
+        QCOMPARE(Settings().feedRemoteImages(), never);
+
+        // Chosen elsewhere while the feed is gone.
+        backend.settings()->setFeedRemoteImages(feed, true);
+        backend.redo();
+        QTRY_COMPARE(backend.status(), QString("Redid: unsubscribed from Blog"));
+        QVERIFY(Settings().feedRemoteImages().isEmpty());
+        Settings().setFeedRemoteImages(feed, false);
+        backend.undo();
+        QTRY_COMPARE(backend.status(), QString("Undid: unsubscribed from Blog"));
+        QCOMPARE(Settings().feedRemoteImages(), never);
+        QVERIFY(!backend.settings()->loadRemoteImagesFor(feed));
+    }
+
+    // With settings that cannot be written, an unsubscribe and its undo
+    // have nothing to save for a feed set to Never.
+    void backendKeepsNeverWithSettingsThatCannotBeSaved()
+    {
+        QTemporaryDir dir;
+        const EnvironmentGuard guard({"READSTR_HOME"});
+        qputenv("READSTR_HOME", dir.path().toUtf8());
+        seedImageArticles({"<p>One</p>"});
+        const QString feed = "https://blog.invalid/feed";
+        const QJsonObject never{{feed, false}};
+        writeFullSettings(feed, false);
+        Backend backend;
+        failSettingsWrites(backend);
+        Store store;
+        QVERIFY(store.open());
+        const qint64 id = store.feeds().first().id;
+        QVERIFY(backend.unsubscribe(id));
+        QTRY_COMPARE(backend.status(), QString("Unsubscribed from Blog"));
+        QVERIFY(!store.feed(id));
+        QCOMPARE(Settings().feedRemoteImages(), never);
+        backend.undo();
+        QTRY_COMPARE(backend.status(), QString("Undid: unsubscribed from Blog"));
+        QVERIFY(store.feed(id));
+        QCOMPARE(Settings().feedRemoteImages(), never);
+        QCOMPARE(backend.settings()->feedRemoteImages().value(feed), QJsonValue(false));
+    }
+
+    // A feed subscribed to again after an unsubscribe in the window still
+    // has its Never, but not its Always.
+    void backendKeepsOnlyNeverForAFeedSubscribedToAgain()
+    {
+        QTemporaryDir dir;
+        const EnvironmentGuard guard({"READSTR_HOME"});
+        qputenv("READSTR_HOME", dir.path().toUtf8());
+        FakeHttpServer server;
+        server.serve("/feed.xml", fixture("rss2.xml"));
+        const QString feed = server.url("/feed.xml").toString();
+        QString out, err;
+        Store store;
+        QVERIFY(store.open());
+        for (const bool load : {false, true}) {
+            QCOMPARE(run({"subscribe", feed}, out, err), 0);
+            Settings().setFeedRemoteImages(feed, load);
+            Backend backend;
+            const qint64 id = store.feeds().first().id;
+            QVERIFY(backend.unsubscribe(id));
+            QTRY_VERIFY(backend.status().startsWith("Unsubscribed from "));
+            QVERIFY(!store.feed(id));
+            QCOMPARE(run({"subscribe", feed}, out, err), 0);
+            QCOMPARE(store.feeds().first().url, feed);
+            QCOMPARE(Settings().feedRemoteImages(), load ? QJsonObject{} : (QJsonObject{{feed, false}}));
+        }
     }
 
     // An unsubscribe, or its undo, whose change to the feed's choice of
@@ -44898,9 +45103,9 @@ fi
         QVERIFY(!part(with, "feedIconImage")->isVisible());
     }
 
-    // An undo of an unsubscribe puts back the feed before its choice of
-    // images, and its site is not asked for the icon in between.
-    void guiIconsWaitForTheChoiceAnUndoPutsBack()
+    // An unsubscribe and its undo leave the feed's Never, so its site is not
+    // asked for the icon in between.
+    void guiIconsKeepToNeverThroughAnUndo()
     {
         QTemporaryDir dir;
         const EnvironmentGuard guard({"READSTR_HOME"});

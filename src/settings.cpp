@@ -159,7 +159,8 @@ void Settings::setError(const QString &error, bool unreadable) {
     emit errorChanged();
 }
 
-bool Settings::change(const QString &key, const QJsonValue &value, const QString &feedUrl, QJsonValue *previous) {
+bool Settings::change(const QString &key, const QJsonValue &value, const QString &feedUrl, QJsonValue *previous,
+                      bool keepNever) {
     // From the file as it is now, so what was changed elsewhere since it
     // was last read is neither lost nor written back over. A file that
     // cannot be read is replaced with what this session holds.
@@ -180,9 +181,10 @@ bool Settings::change(const QString &key, const QJsonValue &value, const QString
     QJsonValue next = value;
     if (!feedUrl.isEmpty()) {
         QJsonObject feeds = merged.value(key).toObject();
+        const QJsonValue own = feeds.value(feedUrl);
         if (previous)
-            *previous = feeds.value(feedUrl);
-        feedChanged = feeds.value(feedUrl) != value;
+            *previous = own;
+        feedChanged = own != value && !(keepNever && own == QJsonValue(false));
         if (value.isUndefined())
             feeds.remove(feedUrl);
         else
@@ -250,15 +252,19 @@ void Settings::clearFeedRemoteImages(const QString &feedUrl) {
 }
 
 std::optional<bool> Settings::takeFeedRemoteImages(const QString &feedUrl) {
-    const QJsonValue own = changeFeedRemoteImages(feedUrl, QJsonValue(QJsonValue::Undefined));
-    return own.isBool() ? std::optional<bool>(own.toBool()) : std::nullopt;
+    const QJsonValue own = changeFeedRemoteImages(feedUrl, QJsonValue(QJsonValue::Undefined), true);
+    return own.toBool() ? std::optional<bool>(true) : std::nullopt;
 }
 
-QJsonValue Settings::changeFeedRemoteImages(const QString &feedUrl, const QJsonValue &load) {
+void Settings::restoreFeedRemoteImages(const QString &feedUrl, bool load) {
+    changeFeedRemoteImages(feedUrl, load, true);
+}
+
+QJsonValue Settings::changeFeedRemoteImages(const QString &feedUrl, const QJsonValue &load, bool keepNever) {
     if (feedUrl.isEmpty())
         return QJsonValue(QJsonValue::Undefined);
     QJsonValue previous(QJsonValue::Undefined);
-    change(QLatin1String(feedRemoteImagesKey), load, feedUrl, &previous);
+    change(QLatin1String(feedRemoteImagesKey), load, feedUrl, &previous, keepNever);
     return previous;
 }
 
