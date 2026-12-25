@@ -17928,6 +17928,215 @@ private slots:
         QCOMPARE(titles(filter).size(), 5);
     }
 
+    // A tag the reader shows nothing for, such as the end of a block that is
+    // not open, parts no words in a view either, so a feed cannot put one in
+    // a word or phrase to get it past a view's mute words; one the reader
+    // starts a line or shows a label for still does.
+    void savedViewWordsPartWhereTheReaderPartsThem_data()
+    {
+        QTest::addColumn<QString>("html");
+        for (const char *name : {"li", "td", "th", "tr", "p", "h1", "blockquote", "ul", "ol", "dl", "dd", "pre",
+                                 "table", "figcaption", "summary", "div", "section", "br", "tbody", "label", "x"}) {
+            QTest::addRow("stray </%s>", name) << QString("<p>cry</%1>pto</p>").arg(name);
+            QTest::addRow("ended <%s>", name) << QString("<%1>cry</%1>pto").arg(name);
+            QTest::addRow("ended twice </%s>", name) << QString("<%1>x</%1><p>cry</%1>pto</p>").arg(name);
+        }
+        QTest::newRow("in inline tags") << "<b>cry</b></li><i>pto</i>";
+        QTest::newRow("several") << "<p>cry</li></td></h1>pto";
+        QTest::newRow("item ended by its list") << "<ul><li>x</ul>cry</li>pto";
+        QTest::newRow("cell ended by the next") << "<table><tr><td>x<td>cry</td></td>pto</table>";
+        QTest::newRow("blank before") << "cry </li>pto";
+        QTest::newRow("blank after") << "cry</li> pto";
+        QTest::newRow("before a block") << "cry</li><p>pto";
+        QTest::newRow("cell outside a table") << "cry<td>pto";
+        QTest::newRow("row outside a table") << "cry<tr>pto";
+        QTest::newRow("comment") << "cry<!-- x -->pto";
+        QTest::newRow("unknown tag") << "cry<x>pto</x>";
+        QTest::newRow("script") << "cry<script> x </script>pto";
+        QTest::newRow("form") << "cry<form> x </form>pto";
+        QTest::newRow("image with no source") << "cry<img>pto";
+        QTest::newRow("described image") << "cry<img src=\"https://i.example/i.png\" alt=\"z\">pto";
+        QTest::newRow("image relative to the article") << "cry<img src=\"/i.png\" alt=\"z\">pto";
+        // The reader shows a label for these.
+        QTest::newRow("image with no description") << "cry<img src=\"/i.png\">pto";
+        QTest::newRow("embed") << "cry<iframe src=\"https://v.example/x\"></iframe>pto";
+        QTest::newRow("embed with no source") << "cry<iframe></iframe>pto";
+        QTest::newRow("image with no usable source") << "cry<img src=\"javascript:x\" alt=\"z\">pto";
+        // A name ends only at a blank HTML knows, a slash, or the tag's end.
+        for (const auto &[name, blank] : {std::pair{"no-break space", QChar(0xA0)}, std::pair{"tab", QChar('\t')},
+                                          std::pair{"vertical tab", QChar('\v')}, std::pair{"em space", QChar(0x2003)}}) {
+            QTest::addRow("br and %s", name) << QString("<p>cry<br%1>pto").arg(blank);
+            QTest::addRow("div and %s", name) << QString("<p>cry<div%1x>pto").arg(blank);
+            QTest::addRow("p and %s", name) << QString("<p>cry<p%1>pto").arg(blank);
+            QTest::addRow("b and %s", name) << QString("<p>cry<b%1>pto").arg(blank);
+        }
+        QTest::newRow("slash in a name") << "<p>cry<br/x>pto";
+        QTest::newRow("name a script's starts") << "<p><script-x>crypto</p>";
+        QTest::newRow("name a style's starts") << "<p><style:x>crypto</p>";
+        // A quoted attribute may hold a '>'.
+        QTest::newRow("quoted >") << "<p>cry<b title=\"x>y\">pto</p>";
+        QTest::newRow("quoted comment") << "<p><b title=\"><!--\">crypto</p>";
+        QTest::newRow("quoted script") << "<p><b title='><script>'>crypto</p>";
+        QTest::newRow("quote in quotes") << "<p>cry<b a=\"'\" b='>'>pto</p>";
+        QTest::newRow("quoted block") << "<p>cry<b title=\"> <p \">pto</p>";
+        QTest::newRow("quote in no value") << "<p>cry<b a\">pto\"</p>";
+        QTest::newRow("quote left open") << "<p>x</p><b title=\"crypto > crypto";
+        // Raw text ends only at its own closer.
+        QTest::newRow("longer closer") << "<p><script></scriptx><!--</script>crypto";
+        QTest::newRow("quoted closer") << "<p><script></script a=\"><!--\">crypto";
+        for (const char *name : {"textarea", "noscript", "title", "xmp", "iframe", "noembed", "noframes"}) {
+            QTest::addRow("comment in <%s>", name) << QString("<p><%1><!--</%1>crypto</p>").arg(name);
+            QTest::addRow("script in <%s>", name) << QString("<p><%1><script></%1>crypto</p>").arg(name);
+        }
+        for (const char *name : {"button", "form", "select", "svg", "textarea", "rp", "object", "title"}) {
+            QTest::addRow("phrase around <%s>", name) << QString("<p>crypto <%1>x </%1>news</p>").arg(name);
+            QTest::addRow("word around <%s>", name) << QString("<p>cry<%1> x </%1>pto</p>").arg(name);
+        }
+        QTest::newRow("phrase around an image") << "<p>crypto <img alt=\"z\"> news</p>";
+        QTest::newRow("phrase in inline tags") << "<p>crypto <i>news</i></p>";
+        QTest::newRow("phrase around a long blank") << "<pre>crypto" + QString(200, ' ') + "news<x></pre></li>cry</li>pto";
+        QTest::newRow("phrase around an invisible") << "<p>crypto &#8203; news</p>";
+        QTest::newRow("reference split") << "<p>crypto&#<b></b>32;news</p>";
+        QTest::newRow("NUL after a slash") << QString("<p>a</") + QChar(0) + "crypto>";
+        // The end of an inline tag, or another link, ends the blocks in it.
+        QTest::newRow("bold ends a paragraph") << "<b><p>cry</b>pto";
+        QTest::newRow("bold ended in a paragraph") << "<b><p>bitcoin</b>cash <b>cry</b>pto";
+        QTest::newRow("link ends a paragraph") << "<a href=\"/x\"><p>cry<a href=\"/y\">pto</a>";
+        QTest::newRow("link with no address") << "<a>x<p>cry<a>pto</a>";
+        QTest::newRow("crossed inline tags") << "<b><i>cry</b></i>pto";
+        // Blocks past a limit still part words.
+        QTest::newRow("past the indents") << QString("<blockquote>").repeated(12) + "cry</blockquote>pto";
+        QTest::newRow("past the depth") << QString("<h1>").repeated(70) + "cry</h1>pto";
+        QTest::newRow("stray past the depth") << QString("<h1>").repeated(70) + "cry</p>pto";
+        QTest::newRow("table in a table") << "<table><tr><td><table><tr><td>cry</td></tr></table>pto</td></tr></table>";
+        QTest::newRow("cell in a cell") << "<table><tr><td>x<table><td>cry</td>pto</table></table>";
+        QTest::newRow("definition") << "<dl><dt>cry</dt><dd>pto</dd></dl>";
+        // A caption opens two tags, so these pass what is kept one by one.
+        const auto captions = [](int n) { return QString("<figcaption>").repeated(n); };
+        QTest::newRow("captions past the depth")
+            << captions(127) + "<p><p>" + captions(33) + QString("</figcaption>").repeated(33) + "cry</p>pto";
+        QTest::newRow("second link past the depth")
+            << QString("<h1>").repeated(62) + "<p><b><a href='/x'><p>x<a> cry</a>pto";
+    }
+
+    void savedViewWordsPartWhereTheReaderPartsThem()
+    {
+        QFETCH(QString, html);
+        const QString shown = readerWords(html);
+
+        QTemporaryDir dir;
+        Store store;
+        QVERIFY2(store.open(dir.path() + "/readstr.db"), qPrintable(store.lastError()));
+        ParsedItem item;
+        item.guid = item.title = "Text";
+        item.url = "https://blog.example.com/post";
+        item.content = html;
+        QCOMPARE(store.saveItems(store.addFeed("https://a.example.com/feed", "A"), {item}), 1);
+        for (const QString &words : {QString("crypto"), QString("cry pto"), QString("crypto news")}) {
+            const bool holds = shown.contains(words);
+            ArticleFilter filter;
+            filter.excludeWords = {words};
+            QVERIFY2(store.articles(filter).size() == (holds ? 0 : 1), qPrintable(words));
+            filter.excludeWords.clear();
+            filter.includeWords = {words};
+            QVERIFY2(store.articles(filter).size() == (holds ? 1 : 0), qPrintable(words));
+            // Marking the view read marks what it lists.
+            QCOMPARE(store.markRead(filter, store.counts()->lastId), holds ? 1 : 0);
+            filter = {};
+            filter.readOnly = true;
+            for (const Article &article : store.articles(filter))
+                QVERIFY(store.setRead(article.id, false));
+        }
+    }
+
+    // A spacing accent reads as a blank, in a view's words and in the text.
+    void savedViewPhraseKeepsABlankAfterASpacingAccent()
+    {
+        Article article;
+        article.url = "https://blog.example.com/post";
+        const QString phrase = QString::fromUtf8("rock \xc2\xb4n\xc2\xb4 roll");
+        article.content = "<p>" + phrase + "</p>";
+        ArticleFilter filter;
+        filter.includeWords = {phrase};
+        QVERIFY(Store::matchesWords(filter, article));
+    }
+
+    // A saved view reads every article it passes, so ordinary markup never
+    // needs the sanitizer's output, which takes several times as long: only
+    // a word with nothing but a doubtful tag before the next does.
+    void savedViewWordsReadOrdinaryMarkupQuickly()
+    {
+        const QUrl base("https://blog.example.com/post");
+        const QString text = "<p>Some <a href=\"/x\" title=\"a>b\">linked</a>, <b>bold</b> words</p>";
+        for (const char *markup :
+             {"<img src=\"/i.png\" alt=\"z\">", "<iframe src=\"https://v.example/\"></iframe>",
+              "<script async src=\"/w.js\"></script>", "<svg><path d=\"M0 0\"/></svg>", "<label>Email</label>",
+              "<form><input><button>Go</button></form>", "<a href=\"/y\">More</a>", "<ul><li>a</li><li>b</li></ul>Loose",
+              "<figure><img src=\"/i.png\"><figcaption>Caption</figcaption></figure>",
+              "<blockquote><p>Quote</p><cite>Who</cite></blockquote>", "<dl><dt>a</dt><dd>b</dd></dl>Loose",
+              "<table><thead><tr><th>a</th></tr></thead><tbody><tr><td>b</td></tr></tbody></table>Loose",
+              "<table><tr><td><table><tr><td>a</td></tr></table>b</td></tr></table>", "<h2>Head</h2><!-- c -->Loose"}) {
+            const QString html = (text + markup + text).repeated(20);
+            const std::optional<QString> quick = Sanitizer::quickPlainText(html);
+            QVERIFY2(quick, markup);
+            QCOMPARE(*quick, readerWords(html));
+            QCOMPARE(Sanitizer::plainText(html, base), *quick);
+        }
+        for (const char *markup : {"cry</li>pto", "cry<img>pto", "<b><p>cry</b>pto", "<ruby>cry<rt>x</rt>pto</ruby>"})
+            QVERIFY2(!Sanitizer::quickPlainText(markup), markup);
+    }
+
+    // Short random runs of tags, comments, and words, some inside about as
+    // many open tags as a limit lets through: a saved view reads all the
+    // words the reader shows, joined and parted as it shows them. The seed
+    // is fixed, so a failure is a fixed input to look at.
+    void savedViewWordsAreThoseTheReaderShows()
+    {
+        const QStringList tags{
+            "p", "h1", "ul", "ol", "li", "blockquote", "pre", "dl", "dt", "dd", "table", "tr", "td", "th", "div",
+            "figcaption", "summary", "section", "caption", "br", "hr", "b", "i", "a", "a href=\"/x\"", "span", "del",
+            "tt", "tbody", "x", "label", "form", "svg", "button", "video", "ruby", "rt", "rp", "img",
+            "img src=\"/i.png\"", "img src=\"/i.png\" alt=\"z\"", "iframe", "iframe src=\"https://v.example/\"",
+            "script", "style", "textarea", "title", "noscript", "script-x", "scriptx", "style:y",
+            QString("br") + QChar(0xA0), "p\v", "b title=\"x>y\"", "i a='\"' b=\"><!--\"", "a t='><script>'", "x y='",
+            "b z=\""};
+        const QStringList others{"<!-- c -->", "<!--", "<!x>", "<?y>", "</ z>", "</>", "<", "&#8203;", "&nbsp;",
+                                 "&amp;", "&#<b></b>32;", " ", "\n", "<script>s</script>"};
+        const QStringList around{"<blockquote>", "<h1>", "<b>", "<p>", "<li>", "<figcaption>", "<summary>"};
+        QRandomGenerator random(20261224);
+        const auto pick = [&random](qsizetype n) { return random.bounded(int(n)); };
+        for (int round = 0; round < 20000; ++round) {
+            QString html;
+            if (round % 8 == 0)
+                html = around.at(pick(around.size())).repeated(QList<int>{8, 32, 64, 256}.at(pick(4)) - 2 + pick(5));
+            QStringList open;
+            for (int k = 2 + pick(12); k > 0; --k) {
+                const int kind = pick(12);
+                if (kind < 4) {
+                    html += QString("q%1").arg(QChar('a' + pick(26))) + (pick(4) ? "" : " ");
+                } else if (kind < 7) {
+                    open << tags.at(pick(tags.size()));
+                    html += "<" + open.last() + ">";
+                } else if (kind < 9 && !open.isEmpty()) {
+                    html += "</" + open.takeAt(pick(3) ? open.size() - 1 : pick(open.size())).section(' ', 0, 0) + ">";
+                } else if (kind < 11) {
+                    html += "</" + tags.at(pick(tags.size())).section(' ', 0, 0) + ">";
+                } else {
+                    html += others.at(pick(others.size()));
+                }
+            }
+            const QString shown = readerWords(html);
+            if (shown.isEmpty())
+                continue;
+            ArticleFilter filter;
+            filter.includeWords = {shown};
+            Article article;
+            article.url = "https://blog.example.com/post";
+            article.content = html;
+            QVERIFY2(Store::matchesWords(filter, article), qPrintable(html + " -> " + shown));
+        }
+    }
+
     // So are the other invisible characters, each in the text, as the
     // character or as an entity, and in a title, a summary, or an author,
     // and in the words given.
@@ -45514,6 +45723,16 @@ private:
     static QJsonObject viewsEvent(const QJsonArray &views, qint64 createdAt)
     {
         return syncEvent(Sync::viewsKind, Sync::viewsTag, {{"views", views}}, createdAt);
+    }
+
+    // The words the reader shows for an article's HTML, read as the filters
+    // read them, without the labels it gives images and embeds.
+    static QString readerWords(const QString &html)
+    {
+        static const QRegularExpression label(QStringLiteral("\\[(image|embed)\\b[^\\]]*\\]"));
+        QTextDocument document;
+        document.setHtml(Sanitizer::toRichText(html, QUrl("https://blog.example.com/post")));
+        return KeywordFilter::matchingForm(document.toPlainText().replace(label, " ")).simplified();
     }
 
     static QStringList titlesOf(const QList<Article> &articles)

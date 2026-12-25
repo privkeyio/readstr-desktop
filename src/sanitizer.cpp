@@ -373,8 +373,11 @@ QString pickCandidate(const QString &srcset, const std::function<QString(const Q
 
 class Writer {
 public:
-    Writer(const QUrl &base, bool qtStyles, bool imageLabels, const Sanitizer::Images &images)
-        : m_base(base), m_qtStyles(qtStyles), m_imageLabels(imageLabels), m_images(images) {}
+    static constexpr bool readsAttributes = true;
+
+    Writer(const QUrl &base, const Sanitizer::Options &options)
+        : m_base(base), m_qtStyles(options.qtStyles), m_imageLabels(options.imageLabels),
+          m_imageGaps(options.imageGaps), m_images(options.images) {}
 
     void text(QStringView raw) {
         if (raw.isEmpty() || m_inRp)
@@ -899,7 +902,7 @@ private:
             return skipped.at > scope
                    && (skipped.name == QLatin1String("dd") || skipped.name == QLatin1String("dt"));
         };
-        const auto lowest = std::find_if(m_skipped.cbegin() + list + 1, m_skipped.cend(), skippedTermOrDescription);
+        const auto lowest = std::find_if(m_skipped.cbegin() + (list + 1), m_skipped.cend(), skippedTermOrDescription);
         if (lowest == m_skipped.cend())
             return;
         const qsizetype k = lowest - m_skipped.cbegin();
@@ -1406,8 +1409,10 @@ private:
         labelledLink(url, label);
     }
 
-    void labelledLink(const QString &url, const QString &label) {
-        if (label.isEmpty())
+    void labelledLink(const QString &url, QString label) {
+        if (m_imageGaps)
+            label.clear();
+        else if (label.isEmpty())
             return;
         // The description alone has no brackets to part it from the words
         // around it, which a link holding the image or embed would run into
@@ -1433,6 +1438,7 @@ private:
     QUrl m_base;
     bool m_qtStyles = false;
     bool m_imageLabels = true;
+    bool m_imageGaps = false;
     Sanitizer::Images m_images;
     QSet<QString> m_found;
     bool m_quoting = false;
@@ -1502,10 +1508,155 @@ private:
     bool m_imageGap = false;
 };
 
+// Reads the words Writer writes, without writing them: the text, with a
+// space wherever Writer always parts what is around a tag. An image, or an
+// end tag that may end a block, parts it only at times. What those times are
+// is left to Writer: where only such a tag stands between two words, this
+// gives up, and unsure() tells. Of the tags open it knows only the innermost
+// ones, as long as each ends in its turn, which is enough for ordinary markup.
+class Words {
+public:
+    static constexpr bool readsAttributes = false;
+
+    void text(QStringView raw) {
+        QString decoded;
+        if (raw.contains('&')) {
+            decoded = FeedParser::decodeEntities(raw.toString());
+            raw = decoded;
+        }
+        if (raw.isEmpty())
+            return;
+        if (m_last == Last::MaybeGap && !raw.front().isSpace()) {
+            m_unsure = true;
+            return;
+        }
+        m_text += raw;
+        m_last = raw.back().isSpace() ? Last::Gap : Last::Word;
+    }
+
+    bool full() const { return m_unsure; }
+    bool unsure() const { return m_unsure; }
+
+    void start(const Tag &tag) {
+        const QString &name = tag.name;
+        if (inlines.contains(name)) {
+            if (name == QLatin1String("a")) {
+                // It ends a link still open, and the blocks in that.
+                if (m_linked) {
+                    lose();
+                    // Past the depth, the first may have been passed over,
+                    // and end later with a block of this one's text.
+                    if (m_unended >= Sanitizer::maxDepth / 2)
+                        m_unsure = true;
+                }
+                m_linked = true;
+            }
+            opened(name, true);
+        } else if (separating.contains(name) || name == QLatin1String("br") || name == QLatin1String("hr")) {
+            part();
+        } else if (startsBlock(name)) {
+            part();
+            const QString parent = m_open.isEmpty() ? QString() : m_open.back().name;
+            // Outside its place a row or cell opens nothing, and it, a term,
+            // and a description may end others, and what is in them.
+            bool inPlace = true;
+            if (name == QLatin1String("dt") || name == QLatin1String("dd"))
+                inPlace = parent == QLatin1String("dl");
+            else if (name == QLatin1String("tr"))
+                inPlace = parent == QLatin1String("table");
+            else if (name == QLatin1String("td") || name == QLatin1String("th"))
+                inPlace = parent == QLatin1String("tr") && m_open.back().inPlace;
+            if (!inPlace)
+                m_open.clear();
+            opened(name, inPlace);
+        } else if (name == QLatin1String("img") || name == QLatin1String("iframe")) {
+            maybePart();
+        } else if (name == QLatin1String("rt") || name == QLatin1String("rp")) {
+            m_unsure = true;
+        }
+    }
+
+    void end(const QString &name) {
+        if (separating.contains(name) || name == QLatin1String("br")) {
+            part();
+            return;
+        }
+        const bool inLine = inlines.contains(name);
+        if (!inLine && !startsBlock(name))
+            return;
+        if (m_open.isEmpty() || m_open.back().name != name || m_unended > maxSkipped) {
+            lose();
+            return;
+        }
+        const bool inPlace = m_open.takeLast().inPlace;
+        m_unended -= tagsFor(name);
+        if (name == QLatin1String("a"))
+            m_linked = false;
+        if (inLine)
+            return;
+        if (inPlace)
+            part();
+        else
+            maybePart();
+    }
+
+    QString take() { return std::move(m_text); }
+
+private:
+    struct Open {
+        QString name;
+        bool inPlace = true;
+    };
+
+    static bool startsBlock(const QString &name) {
+        return kept.contains(name) || name == QLatin1String("figcaption") || name == QLatin1String("summary");
+    }
+
+    // A caption is shown as a paragraph in italics or bold.
+    static int tagsFor(const QString &name) {
+        return name == QLatin1String("figcaption") || name == QLatin1String("summary") ? 2 : 1;
+    }
+
+    void opened(const QString &name, bool inPlace) {
+        m_open.append({name, inPlace});
+        m_unended += tagsFor(name);
+    }
+
+    void part() {
+        if (m_last != Last::Gap)
+            m_text += ' ';
+        m_last = Last::Gap;
+    }
+
+    void maybePart() {
+        if (m_last == Last::Word)
+            m_last = Last::MaybeGap;
+    }
+
+    // A tag ends others than the innermost one, or none: which are open
+    // still is no longer known.
+    void lose() {
+        maybePart();
+        m_open.clear();
+    }
+
+    enum class Last { Gap, Word, MaybeGap };
+    // What the text so far ends in; the start is as good as a gap.
+    Last m_last = Last::Gap;
+    QString m_text;
+    QList<Open> m_open;
+    // At least as many as Writer has open or skipped: past maxSkipped it
+    // counts repeats, and an end tag may end more than its own.
+    qsizetype m_unended = 0;
+    bool m_linked = false;
+    bool m_unsure = false;
+};
+
 // Reads the tag starting at html[i] == '<' (a start or end tag whose name
 // begins with a letter). Returns the index just past its '>', or -1 when the
-// text ends inside it. Quoted attribute values may hold '>'.
-qsizetype readTag(const QString &html, qsizetype i, Tag &tag) {
+// text ends inside it. Quoted attribute values may hold '>'. The attributes
+// are passed over, not read, when `attributes` is false.
+qsizetype readTag(const QString &html, qsizetype i, Tag &tag, bool attributes) {
     const qsizetype size = html.size();
     tag.end = html.at(i + 1) == '/';
     qsizetype j = tag.end ? i + 2 : i + 1;
@@ -1534,10 +1685,10 @@ qsizetype readTag(const QString &html, qsizetype i, Tag &tag) {
             ++j;
         if (j == attributeStart)
             ++j;
-        const QString name = html.mid(attributeStart, j - attributeStart).toLower();
+        const qsizetype attributeEnd = j;
         while (j < size && isSpace(html.at(j)))
             ++j;
-        QString value;
+        QStringView value;
         if (j < size && html.at(j) == '=') {
             ++j;
             while (j < size && isSpace(html.at(j)))
@@ -1546,15 +1697,18 @@ qsizetype readTag(const QString &html, qsizetype i, Tag &tag) {
                 const qsizetype close = html.indexOf(html.at(j), j + 1);
                 if (close < 0)
                     return -1;
-                value = html.mid(j + 1, close - j - 1);
+                value = QStringView(html).mid(j + 1, close - j - 1);
                 j = close + 1;
             } else {
                 const qsizetype valueStart = j;
                 while (j < size && !isSpace(html.at(j)) && html.at(j) != '>')
                     ++j;
-                value = html.mid(valueStart, j - valueStart);
+                value = QStringView(html).mid(valueStart, j - valueStart);
             }
         }
+        if (!attributes)
+            continue;
+        const QString name = html.mid(attributeStart, attributeEnd - attributeStart).toLower();
         // The first of a repeated attribute wins, as in a browser.
         const int which = name == QLatin1String("href")          ? 1
                           : name == QLatin1String("src")         ? 2
@@ -1567,7 +1721,7 @@ qsizetype readTag(const QString &html, qsizetype i, Tag &tag) {
                                                                  : 0;
         if (which && !(seen & which)) {
             seen |= which;
-            const QString decoded = FeedParser::decodeEntities(value);
+            const QString decoded = FeedParser::decodeEntities(value.toString());
             (which == 1    ? tag.href
              : which == 2  ? tag.src
              : which == 4  ? tag.dataSrc
@@ -1655,13 +1809,17 @@ QString linesToRichText(const QString &text) {
     }
     return out;
 }
+}
 
-QString toRichText(const QString &input, const QUrl &base, const Options &options) {
+namespace {
+// Hands the text and tags of `input` that are shown to `writer`, a Writer or
+// a Words. Returns whether any was cut off.
+template <typename Output>
+bool readHtml(const QString &input, qsizetype maxInputLength, Output &writer) {
     // Lone surrogates as U+FFFD, as the library stores them: dropping a tag,
     // an override, or an invisible character between two would pair them.
-    const QString html = KeywordFilter::wellFormed(input.left(options.maxInputLength));
+    const QString html = KeywordFilter::wellFormed(input.left(maxInputLength));
     const qsizetype size = html.size();
-    Writer writer(base, options.qtStyles, options.imageLabels, options.images);
     // Inside an element dropped with its content: its name and how deeply it
     // nests in itself.
     QString skipping;
@@ -1672,7 +1830,7 @@ QString toRichText(const QString &input, const QUrl &base, const Options &option
         if (skipping.isEmpty() && end > textStart)
             writer.text(QStringView(html).mid(textStart, end - textStart));
     };
-    bool cut = input.size() > options.maxInputLength;
+    bool cut = input.size() > maxInputLength;
     while (i < size) {
         // Every link and image carries a whole URL, so a few bytes of input
         // can become many of output; past the cap the rest goes.
@@ -1707,7 +1865,7 @@ QString toRichText(const QString &input, const QUrl &base, const Options &option
         }
         flush(i);
         Tag tag;
-        const qsizetype after = readTag(html, i, tag);
+        const qsizetype after = readTag(html, i, tag, Output::readsAttributes);
         if (after < 0) {
             // A tag still open at the end swallows the rest of the text.
             i = textStart = size;
@@ -1746,10 +1904,36 @@ QString toRichText(const QString &input, const QUrl &base, const Options &option
         writer.start(tag);
     }
     flush(size);
-    cut |= writer.full();
+    return cut || writer.full();
+}
+}
+
+namespace Sanitizer {
+QString toRichText(const QString &input, const QUrl &base, const Options &options) {
+    Writer writer(base, options);
+    const bool cut = readHtml(input, options.maxInputLength, writer);
     QString out = writer.finish();
     if (cut)
         out += QLatin1String("<p>") + QChar(0x2026) + QLatin1String("</p>");
     return out;
+}
+
+std::optional<QString> quickPlainText(const QString &html) {
+    Words words;
+    readHtml(html, maxInputLength, words);
+    if (words.unsure())
+        return std::nullopt;
+    return FeedParser::cleanText(words.take());
+}
+
+QString plainText(const QString &html, const QUrl &base) {
+    if (const std::optional<QString> text = quickPlainText(html))
+        return *text;
+    Options options;
+    options.imageLabels = false;
+    options.imageGaps = true;
+    QString text = FeedParser::plainText(toRichText(html, base, options), FeedParser::InlineTags::Join);
+    // The breaks in long words, which would split them.
+    return text.remove(QChar(0x200B));
 }
 }

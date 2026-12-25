@@ -4,6 +4,7 @@
 #include <QString>
 #include <QStringList>
 #include <QUrl>
+#include <optional>
 
 // Turns a feed's untrusted HTML into the small subset of HTML that Qt's rich
 // text shows, and nothing else: p, br, h1-h6, ul, ol, li, blockquote, pre,
@@ -85,10 +86,21 @@ struct Options {
     // the "[image: description]" label, whose word (in the window's language)
     // would otherwise match every article with an image.
     bool imageLabels = true;
+    // With imageLabels off: an image or embed is a gap between words alone,
+    // without its description, where the reader shows its label.
+    bool imageGaps = false;
     Images images;
 };
 
 QString toRichText(const QString &html, const QUrl &base, const Options &options = {});
+// The words toRichText() shows, joined and parted as it shows them, but with
+// no label or description for an image or embed, only a gap: for a saved
+// view, which reads every article it passes. Ordinary markup is read by
+// quickPlainText(), and the rest, several times slower, by toRichText().
+QString plainText(const QString &html, const QUrl &base);
+// The same, or nothing where two words have only a tag between them that may
+// or may not part them, such as `cry</li>pto` outside a list.
+std::optional<QString> quickPlainText(const QString &html);
 // Plain text (a summary) as rich text: escaped, in one paragraph, without
 // the direction overrides and embeddings, and with a zero-width space in a
 // long run, as toRichText() puts one.
