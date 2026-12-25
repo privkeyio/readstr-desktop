@@ -767,7 +767,6 @@ Thumbnails::Limits Backend::iconLimits() {
     limits.maxStoredPixels = 64 * 64;
     limits.maxStoredBytes = 64 * 1024;
     limits.maxDimension = 2048;
-    limits.allocationLimitMb = 32;
     limits.maxTotalBytes = 64 * 1024 * 1024;
     limits.cacheMaxBytes = 16 * 1024 * 1024;
     limits.icons = true;

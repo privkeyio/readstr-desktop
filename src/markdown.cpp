@@ -275,6 +275,10 @@ QString start(const QString &markdown, qsizetype length) {
         } else if (afterSpace && !angled && !character.isSpace()) {
             return text;
         }
+        // An escaped character closes and opens nothing.
+        if (character == '\\' && i + 1 < text.size() && text.at(i + 1).unicode() < 128
+            && (text.at(i + 1).isPunct() || text.at(i + 1).isSymbol()))
+            ++i;
     }
     // Back to the bracket that opens it, an image it is around included.
     qsizetype open = target;

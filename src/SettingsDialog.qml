@@ -68,7 +68,7 @@ Dialog {
 
         Label {
             Layout.fillWidth: true
-            text: qsTr("Shows the images of the article you open, and the feeds' icons in the sidebar. Fetching an article's images tells their sites that you read it, and fetching the icons tells the feeds' sites that you follow them. When this is off, images are links, no icons are fetched, and an article's images can be loaded for it alone.")
+            text: qsTr("Shows the images of the article you open, and the feeds' icons in the sidebar. Fetching an article's images tells their sites that you read it, and fetching the icons tells the feeds' sites that you follow them. When this is off, images are links and no icons are fetched, except for feeds set to always load remote images, and an article's images can be loaded for it alone.")
             textFormat: Text.PlainText
             wrapMode: Text.Wrap
             opacity: 0.7

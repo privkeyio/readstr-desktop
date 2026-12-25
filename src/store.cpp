@@ -3302,6 +3302,7 @@ QString Store::preview(qint64 id) {
     const auto shown = [&url](const QString &html) {
         Sanitizer::Options options;
         options.imageLabels = false;
+        options.undescribedGaps = true;
         // A footnote's number would run into the word before it, and a space
         // would part what the reader does not.
         static const QRegularExpression note(QStringLiteral("<sup>(?:<a [^>]*>)?([0-9]{1,3})(?:</a>)?</sup>"));

@@ -54,7 +54,8 @@ public:
         int maxDimension = 8192;
         // What decoding may hold at once, in MiB: the image, the copy that
         // scaling it makes, and for a progressive JPEG its coefficients.
-        // QImageReader is held to it too.
+        // QImageReader is held to it too, by a limit the whole process shares,
+        // so it is the same for every kind of image.
         int allocationLimitMb = 128;
         // A JPEG decodes each scan over the whole image, so one with more
         // scans than this, or a progressive one (or any of several scans)

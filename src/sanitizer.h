@@ -89,6 +89,9 @@ struct Options {
     // With imageLabels off: an image or embed is a gap between words alone,
     // without its description, where the reader shows its label.
     bool imageGaps = false;
+    // With imageLabels off: an image or embed without a description is a gap
+    // between words, for a list's preview.
+    bool undescribedGaps = false;
     Images images;
 };
 

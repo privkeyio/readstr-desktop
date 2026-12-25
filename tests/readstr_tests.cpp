@@ -44473,6 +44473,9 @@ fi
             item("tag", "<p>Seen</p><p title=\"" + QString("secret ").repeated(20000) + "\">"),
             item("bidi", QString("<p>a\u202Eb</p>")),
             item("image", "<img src=\"https://img.invalid/x.png\" alt=\"A cat\"><p>Text</p>"),
+            item("bare image", "<p>Before<img src=\"https://img.invalid/x.png\">After</p>"),
+            item("bare embed", "<p>Before<iframe src=\"https://video.invalid/x\"></iframe>After</p>"),
+            item("linked image", "<p>Before<a href=\"https://a.invalid/\"><img src=\"https://img.invalid/x.png\"></a>After</p>"),
         };
         ParsedItem markdown = item("markdown", "# Heading\n\nSome *words* and [a link](https://secret.invalid/)\n"
                                                + QString("[more](https://secret.invalid/) ").repeated(2000));
@@ -44495,6 +44498,8 @@ fi
         QCOMPARE(previews.value("tag"), QString("Seen"));
         QCOMPARE(previews.value("bidi"), QString("ab"));
         QCOMPARE(previews.value("image"), QString("A cat Text"));
+        for (const char *guid : {"bare image", "bare embed", "linked image"})
+            QCOMPARE(previews.value(guid), QString("Before After"));
         QVERIFY(previews.value("markdown").startsWith("Heading Some words and a link more more"));
         QVERIFY(!previews.value("markdown").contains("secret"));
         QCOMPARE(store.preview(999999), QString());
@@ -44739,6 +44744,15 @@ fi
         backend.settings()->setLoadRemoteImages(false);
         QTest::qWait(600);
         QVERIFY(QDir(dir.path() + "/cache/icons").entryList(QDir::Files).isEmpty());
+    }
+
+    // Qt holds one allocation limit for the whole process, so an icon's, on
+    // its own thread, must not lower an article image's.
+    void guiIconsShareTheAllocationLimit()
+    {
+        const int limit = Thumbnails::Limits().allocationLimitMb;
+        QCOMPARE(Backend::iconLimits().allocationLimitMb, limit);
+        QCOMPARE(Backend::imageLimits().allocationLimitMb, limit);
     }
 
     void guiIconUrlsNameTheSiteAlone()
@@ -45145,6 +45159,9 @@ fi
             {"linked image", "Seen [![x](https://a.invalid/x)](https://a.invalid/" + address + ")", true, "Seen"},
             {"definition", "Seen\n\n[a]: https://a.invalid/ \"" + hidden + "\"\n", true, "Seen"},
             {"angled link", "Seen [here](<https://a.invalid/ " + hidden + ">) after", true, "Seen"},
+            {"escaped link", "Seen [here](https://a.invalid/a\\)" + address + ")", true, "Seen"},
+            {"escaped title", "Seen [here](https://a.invalid/ \"a\\\") " + hidden + "\")", true, "Seen"},
+            {"escaped backslash", "[more](https://a.invalid/a\\\\) " + words, true, "more word"},
             {"no link", "call[f](x " + words, true, "call[f](x word"},
             {"links closed", QString("[more](https://secret.invalid/(a)) ").repeated(400), true, "more more"},
             {"style", "<style>" + hidden + "</style><p>Seen</p>", false, "Seen"},

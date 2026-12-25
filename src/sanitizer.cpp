@@ -377,7 +377,7 @@ public:
 
     Writer(const QUrl &base, const Sanitizer::Options &options)
         : m_base(base), m_qtStyles(options.qtStyles), m_imageLabels(options.imageLabels),
-          m_imageGaps(options.imageGaps), m_images(options.images) {}
+          m_imageGaps(options.imageGaps), m_undescribedGaps(options.undescribedGaps), m_images(options.images) {}
 
     void text(QStringView raw) {
         if (raw.isEmpty() || m_inRp)
@@ -1412,7 +1412,7 @@ private:
     void labelledLink(const QString &url, QString label) {
         if (m_imageGaps)
             label.clear();
-        else if (label.isEmpty())
+        else if (label.isEmpty() && !m_undescribedGaps)
             return;
         // The description alone has no brackets to part it from the words
         // around it, which a link holding the image or embed would run into
@@ -1439,6 +1439,7 @@ private:
     bool m_qtStyles = false;
     bool m_imageLabels = true;
     bool m_imageGaps = false;
+    bool m_undescribedGaps = false;
     Sanitizer::Images m_images;
     QSet<QString> m_found;
     bool m_quoting = false;
