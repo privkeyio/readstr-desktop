@@ -60,9 +60,13 @@ What each release brings and its known issues are in [`RELEASE_NOTES.md`](RELEAS
 Sources on the left (All articles, Unread, Starred, the saved views, synced
 from the web app or made here, the tags your feeds carry, then your feeds by category,
 each category with the color and icon the web app gave it, with unread
-counts and a feed's last refresh error under it),
-the articles of the selected source in the middle, newest first, and the
-article itself on the right. A category's heading is a source too, listing
+counts and a feed's last refresh error under it, and before each feed's name
+its site's icon when its remote images are loaded, or else the name's first
+letter),
+the articles of the selected source in the middle, newest first, each with
+the first two lines of its text (plain text, as the reader shows it, without what the
+reader leaves out), and the
+article itself on the right, in a centred column of at most 680 pixels. A category's heading is a source too, listing
 the articles of its feeds. Selecting an article marks it read. Right-click
 a feed to refresh it, move it to a category, edit its tags, set whether its
 articles load remote images, or unsubscribe (and, for a Nostr author, to
@@ -101,11 +105,12 @@ images, fetches that article's images and shows them inline, this once: the
 next article, or this one opened again, shows links again. A Nostr video's
 thumbnail counts as one of its images, and does not show until they are
 loaded. **Load remote images** (in
-**Settings…** on the ⋮ menu) does the same for every article you open.
+**Settings…** on the ⋮ menu) does the same for every article you open, and
+shows the feeds' icons in the sources pane.
 **Remote images** on a feed's right-click menu overrides that for the
-feed's articles: **Always** or **Never** load them, or **Default** to
+feed's articles and its icon: **Always** or **Never** load them, or **Default** to
 follow the setting; unsubscribing forgets the choice.
-Either way only the open article's images are fetched, never those of the
+Of the articles' images only the open one's are fetched, never those of the
 list, and leaving the article drops the fetches still on their way. They
 come through the same guarded fetcher as video thumbnails (see Limits), are
 re-encoded as JPEG into the cache, and the window shows only those local
@@ -116,6 +121,26 @@ candidate closest to 1600 pixels wide (or a lazy loader's `data-srcset`),
 else its `data-src`, else its `src`; it is shown as wide as it is, up to the
 reader's width. GIF and WebP show their first frame, and SVG is never
 loaded, since it can name other files and run its own requests.
+
+A feed's icon is `/favicon.ico` at the site the feed names (or at the feed's
+own address when it names none), and nothing else is asked for to find one.
+It is fetched only while remote images are loaded for that feed: with them
+off, as they are by default, no icon is fetched, and a cached one is not
+shown. Fetching it tells that site that someone follows the feed, so an icon
+is never fetched because you scroll to its feed: those missing are fetched
+together when the window opens or remote images are turned on, and a new
+feed's once it is subscribed to and fetched. Until the next start a feed has
+one address at most asked for its icon, even if it names another site
+meanwhile. A Nostr author has no icon, and neither has a site whose icon
+cannot be had or is none of the formats read; it is asked for again when
+Readstr next starts, when that feed is refreshed on its own, or when its
+remote images are turned off and on again.
+
+Behind a SOCKS5 proxy that looks names up itself, such as Tor, only the icons
+of `.onion` and `.i2p` sites are fetched, and every other feed keeps its
+letter: checking that a site is a public one takes a DNS lookup made here,
+past the proxy, and the lookups for the icons would name every feed's site at
+once.
 
 ### Filters
 
@@ -1033,6 +1058,12 @@ stray type's too, come to 24 MiB the rest are refused and those on their way
 aborted. At most 40 megapixels of one article's images are shown; past that
 the rest stay links.
 
+A feed's icon is held to a thumbnail's rules too, but may be 512 KiB and 2048
+pixels a side, and is kept at most 64 pixels a side, as PNG with its
+transparency. An ICO file is read as well, by Readstr itself: its PNG frames
+as any PNG, and its uncompressed 24 and 32 bit ones. Once the icons received
+in one go come to 64 MiB the rest are refused.
+
 A `.onion` or `.i2p` address, of a feed, an image, a thumbnail, or a video,
 is never looked up by Readstr: it is fetched only through a SOCKS5 proxy
 that looks names up itself, such as Tor or I2P's, and is refused otherwise,
@@ -1086,7 +1117,9 @@ named by the SHA-256 of their address (without its fragment); the least
 recently used go once they are past 64 MiB in all, and any unused for 30
 days. Article images are kept the same way in
 `$XDG_CACHE_HOME/readstr/images/`, up to 128 MiB, and the open article's
-are never the ones that go. The settings are one JSON
+are never the ones that go. The feeds' icons are in
+`$XDG_CACHE_HOME/readstr/icons/`, as PNG, up to 16 MiB, each for 30 days from
+when it was fetched. The settings are one JSON
 object in `$XDG_CONFIG_HOME/readstr/settings.json` (a 0700 directory, the file
 0600), read again before each change, which sets only its own key, and
 written whole beside it and renamed over it; a running window watches it,

@@ -275,7 +275,7 @@
   "Settings": "Definições",
   "Settings…": "Definições…",
   "Load remote images": "Carregar imagens remotas",
-  "Shows the images of the article you open. Fetching them tells their sites that you read it. When this is off, images are links, and an article's images can be loaded for it alone.": "Mostra as imagens do artigo que abrir. Ao obtê-las, os respetivos sites ficam a saber que o leu. Quando está desativado, as imagens são ligações e as imagens de um artigo podem ser carregadas só para esse artigo.",
+  "Shows the images of the article you open, and the feeds' icons in the sidebar. Fetching an article's images tells their sites that you read it, and fetching the icons tells the feeds' sites that you follow them. When this is off, images are links and no icons are fetched, except for feeds set to always load remote images, and an article's images can be loaded for it alone.": "Mostra as imagens do artigo que abrir e os ícones dos feeds na barra lateral. Ao obter as imagens de um artigo, os respetivos sites ficam a saber que o leu e, ao obter os ícones, os sites dos feeds ficam a saber que os segue. Quando está desativado, as imagens são ligações e nenhum ícone é obtido, exceto nos feeds definidos para carregar sempre imagens remotas, e as imagens de um artigo podem ser carregadas só para esse artigo.",
   "Close": "Fechar",
   "Load images for this article": "Carregar as imagens deste artigo",
   "Cannot read the settings, so the defaults apply: %1": "Não é possível ler as definições, por isso aplicam-se as predefinições: %1",

@@ -128,6 +128,7 @@ Rectangle {
                 required property bool read
                 required property bool starred
                 required property bool highlighted
+                required property string preview
 
                 readonly property bool selected: index === backend.articleIndex
 
@@ -197,6 +198,19 @@ Rectangle {
                         elide: Text.ElideRight
                         font.weight: row.read ? Font.Normal : Font.DemiBold
                         opacity: row.read ? 0.7 : 1
+                    }
+
+                    Label {
+                        objectName: "articlePreview"
+                        Layout.fillWidth: true
+                        visible: text !== ""
+                        text: row.preview
+                        textFormat: Text.PlainText
+                        wrapMode: Text.Wrap
+                        maximumLineCount: 2
+                        elide: Text.ElideRight
+                        font.pixelSize: 12
+                        opacity: 0.6
                     }
 
                     RowLayout {

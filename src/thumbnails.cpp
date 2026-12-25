@@ -10,6 +10,7 @@
 #include <QPainter>
 #include <QPointer>
 #include <QStringList>
+#include <algorithm>
 #include <cmath>
 #include <fcntl.h>
 #include <sys/stat.h>
@@ -29,13 +30,35 @@ QString imageDirectory(const QString &cacheName) {
 // (0 is no limit), it is encoded again at lower qualities, and refused when
 // even the lowest is past it: noise, which JPEG cannot compress, would
 // otherwise fill the cache with a few images and push out the rest.
-bool savePrivately(const QImage &image, const QString &path, qint64 maxBytes, QString *error) {
+// With `png`, it is kept as PNG instead, its transparency with it.
+bool savePrivately(const QImage &image, const QString &path, qint64 maxBytes, bool png, QString *error) {
     const QString directory = QFileInfo(path).absolutePath();
     const QFileDevice::Permissions owner = QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner;
     if (!QDir().mkpath(directory) || !QFile::setPermissions(directory, owner)
         || !QFile::setPermissions(QFileInfo(directory).absolutePath(), owner)) {
         *error = QStringLiteral("cannot create %1").arg(directory);
         return false;
+    }
+    if (png) {
+        // Drawn anew, so nothing but its pixels (a text chunk, a colour
+        // profile) comes along.
+        QImage plain(image.size(), QImage::Format_ARGB32_Premultiplied);
+        plain.fill(Qt::transparent);
+        {
+            QPainter painter(&plain);
+            painter.drawImage(0, 0, image);
+        }
+        QByteArray encoded;
+        QBuffer buffer(&encoded);
+        if (!buffer.open(QIODevice::WriteOnly) || !plain.save(&buffer, "PNG")) {
+            *error = QStringLiteral("cannot encode the image");
+            return false;
+        }
+        if (maxBytes > 0 && encoded.size() > maxBytes) {
+            *error = QStringLiteral("the image is too large to keep");
+            return false;
+        }
+        return Library::writePrivately(path, encoded, error);
     }
     // JPEG has no alpha channel, so a transparent image is laid on black,
     // as a frame of video would be.
@@ -119,6 +142,96 @@ JpegLayout jpegLayout(const QByteArray &data) {
     return layout;
 }
 
+// An ICO file: a directory of the same icon at several sizes, each a PNG or
+// a bitmap without its file header.
+bool isIco(const QByteArray &data) { return data.startsWith(QByteArrayView("\0\0\1\0", 4)); }
+
+// One bitmap frame of an ICO: its rows bottom up, blue first, and then a mask
+// of one bit a pixel, set where it is transparent, which counts only when no
+// pixel has an alpha of its own. Null when it is of any other kind (a palette
+// or compression) or cut short.
+QImage icoBitmap(QByteArrayView frame) {
+    const auto at = [&frame](qint64 i) { return quint32(quint8(frame.at(i))); };
+    const auto le16 = [&at](qint64 i) { return at(i) | at(i + 1) << 8; };
+    const auto le32 = [&le16](qint64 i) { return le16(i) | le16(i + 2) << 16; };
+    constexpr int headerSize = 40;
+    if (frame.size() < headerSize || le32(0) != headerSize || le32(16) != 0)
+        return {};
+    const quint32 width = le32(4), doubled = le32(8), bits = le16(14);
+    if (width < 1 || width > 256 || doubled < 2 || doubled > 512 || doubled % 2 || (bits != 24 && bits != 32))
+        return {};
+    const int height = int(doubled / 2);
+    const qint64 bytes = bits / 8, stride = (qint64(width) * bits + 31) / 32 * 4, maskStride = (width + 31) / 32 * 4;
+    const qint64 mask = headerSize + stride * height;
+    if (frame.size() < mask)
+        return {};
+    const bool masked = frame.size() >= mask + maskStride * height;
+    QImage image(int(width), height, QImage::Format_ARGB32);
+    if (image.isNull())
+        return {};
+    bool alpha = false;
+    for (const bool useMask : {false, true}) {
+        for (int y = 0; y < height; ++y) {
+            const qint64 row = height - 1 - y;
+            auto *line = reinterpret_cast<QRgb *>(image.scanLine(y));
+            for (qint64 x = 0; x < qint64(width); ++x) {
+                const qint64 pixel = headerSize + row * stride + x * bytes;
+                int opacity = bytes == 4 ? int(at(pixel + 3)) : 0;
+                alpha = alpha || opacity > 0;
+                if (useMask)
+                    opacity = masked && (at(mask + row * maskStride + x / 8) & (0x80u >> (x % 8))) ? 0 : 255;
+                line[x] = qRgba(int(at(pixel + 2)), int(at(pixel + 1)), int(at(pixel)), opacity);
+            }
+        }
+        if (alpha)
+            break;
+    }
+    return image;
+}
+
+// The frame of an ICO nearest to maxWidth that can be read, the smallest as
+// wide or else the widest, held to `limits` as any image is.
+QImage decodeIco(const QByteArray &data, const Thumbnails::Limits &limits, QString *error) {
+    const auto at = [&data](qint64 i) { return quint32(quint8(data.at(i))); };
+    const auto le32 = [&at](qint64 i) { return at(i) | at(i + 1) << 8 | at(i + 2) << 16 | at(i + 3) << 24; };
+    struct Frame {
+        int width;
+        qint64 offset;
+        qint64 size;
+    };
+    QList<Frame> frames;
+    const int count = data.size() < 6 ? 0 : qMin(16, int(at(4) | at(5) << 8));
+    for (int i = 0; i < count && 6 + 16 * (i + 1) <= data.size(); ++i) {
+        const qint64 entry = 6 + 16 * i, size = le32(entry + 8), offset = le32(entry + 12);
+        if (size > 0 && offset <= data.size() && size <= data.size() - offset)
+            frames << Frame{at(entry) ? int(at(entry)) : 256, offset, size};
+    }
+    std::stable_sort(frames.begin(), frames.end(), [&limits](const Frame &a, const Frame &b) {
+        const bool aFits = a.width >= limits.maxWidth, bFits = b.width >= limits.maxWidth;
+        return aFits != bFits ? aFits : aFits ? a.width < b.width : a.width > b.width;
+    });
+    // A damaged PNG can take as long to decode as a whole one of its size,
+    // so only a few are tried.
+    int pngs = 0;
+    for (const Frame &frame : std::as_const(frames)) {
+        const QByteArray bytes = data.mid(frame.offset, frame.size);
+        const bool png = Thumbnails::sniff(bytes) == "png";
+        if (png && ++pngs > 3)
+            continue;
+        QImage image = png ? Thumbnails::decode(bytes, limits) : icoBitmap(bytes);
+        if (image.isNull())
+            continue;
+        if (image.width() > limits.maxWidth || image.height() > limits.maxWidth)
+            image = image.scaled(limits.maxWidth, limits.maxWidth, Qt::KeepAspectRatio, Qt::SmoothTransformation);
+        if (error)
+            error->clear();
+        return image;
+    }
+    if (error)
+        *error = QStringLiteral("no frame of the icon can be read");
+    return {};
+}
+
 // The most decoding an image of `size` holds at once, in bytes. Qt decodes
 // every format but JPEG at full size, 4 bytes a pixel, and scaling the result
 // down converts it first, a second copy as large. libjpeg decodes a JPEG
@@ -180,6 +293,7 @@ Fetcher::Limits Thumbnails::fetcherLimits() const {
     // listens on a port of its own, so the port rule goes with it.
     fetch.defaultPortsOnly = m_limits.publicHostsOnly;
     fetch.images = true;
+    fetch.noLookupsPastProxy = m_limits.icons;
     return fetch;
 }
 
@@ -188,7 +302,7 @@ void Thumbnails::setLimits(const Limits &limits) {
     m_fetcher->setLimits(fetcherLimits());
 }
 
-QString Thumbnails::cachePath(const QUrl &url, const QString &cacheName) {
+QString Thumbnails::cachePath(const QUrl &url, const QString &cacheName, const QString &suffix) {
     const QString directory = imageDirectory(cacheName);
     // An invalid URL encodes as nothing, and every one would share the hash
     // of nothing, and so one cached image.
@@ -198,11 +312,11 @@ QString Thumbnails::cachePath(const QUrl &url, const QString &cacheName) {
     if (name.isEmpty())
         return {};
     const QByteArray key = QCryptographicHash::hash(name.toUtf8(), QCryptographicHash::Sha256).toHex();
-    return directory + '/' + QString::fromLatin1(key) + QStringLiteral(".jpg");
+    return directory + '/' + QString::fromLatin1(key) + suffix;
 }
 
-QUrl Thumbnails::cached(const QUrl &url, const QString &cacheName) {
-    const QString path = cachePath(url, cacheName);
+QUrl Thumbnails::cached(const QUrl &url, const QString &cacheName, const QString &suffix) {
+    const QString path = cachePath(url, cacheName, suffix);
     if (path.isEmpty() || !QFileInfo(path).isFile())
         return {};
     // prune() goes by the modification time, so dating the file now makes
@@ -271,6 +385,7 @@ void Thumbnails::fetchEach(const QList<QUrl> &urls, Each each) {
     // than the link it replaced.
     QSet<QString> used;
     QList<FetchRequest> requests;
+    const QString suffix = limits.icons ? iconSuffix() : QStringLiteral(".jpg");
     for (qsizetype i = 0; i < urls.size(); ++i) {
         const QUrl &url = urls.at(i);
         if (limits.maxImages > 0 && i >= limits.maxImages) {
@@ -281,13 +396,13 @@ void Thumbnails::fetchEach(const QList<QUrl> &urls, Each each) {
             finish(url, {}, QStringLiteral("not a valid URL"));
             continue;
         }
-        const QString path = cachePath(url, m_cacheName);
+        const QString path = cachePath(url, m_cacheName, suffix);
         if (path.isEmpty()) {
             finish(url, {}, QStringLiteral("no cache directory"));
             continue;
         }
         used.insert(QFileInfo(path).absoluteFilePath());
-        const QUrl hit = cached(url, m_cacheName);
+        const QUrl hit = cached(url, m_cacheName, suffix);
         if (hit.isValid()) {
             finish(url, hit, {});
         } else {
@@ -363,7 +478,7 @@ void Thumbnails::fetchEach(const QList<QUrl> &urls, Each each) {
                     if (wanted != m_wanted)
                         return;
                     const bool saved =
-                        !image.isNull() && savePrivately(image, path, limits.maxStoredBytes, &error);
+                        !image.isNull() && savePrivately(image, path, limits.maxStoredBytes, limits.icons, &error);
                     if (saved) {
                         // Pruned now and then rather than after every write,
                         // which would list the directory each time.
@@ -402,6 +517,8 @@ QImage Thumbnails::decode(const QByteArray &data, const Limits &limits, QString 
             *error = reason;
         return QImage();
     };
+    if (limits.icons && isIco(data))
+        return decodeIco(data, limits, error);
     const QByteArray format = sniff(data);
     if (format.isEmpty())
         return refuse(QStringLiteral("not a PNG, JPEG, GIF, or WebP image"));

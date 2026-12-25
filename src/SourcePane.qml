@@ -5,8 +5,9 @@ import QtQuick.Layouts
 
 // All articles, Unread, and Starred, then the saved views, made here or
 // synced from the web app, when there are any, then the tags the feeds
-// carry, when there are any, then the feeds by category, each category with
-// the color and icon the web app gave it, with unread counts, a mark on
+// carry, when there are any, then the feeds by category, each with its
+// icon when its remote images are loaded, each category with the color and
+// icon the web app gave it, with unread counts, a mark on
 // Nostr authors, and the last refresh error of each feed (or, for a Nostr
 // author, a quieter note when the refresh missed something).
 // A view with rules that cannot be applied here says so, and one whose
@@ -185,6 +186,7 @@ Rectangle {
                 required property var unsupported
                 required property bool unknownSource
                 required property string categoryColor
+                required property url feedIcon
 
                 readonly property bool selected: index === backend.sourceIndex
                 readonly property bool header: kind === "category" || kind === "views" || kind === "tags"
@@ -257,6 +259,45 @@ Rectangle {
                         Layout.fillWidth: true
                         Layout.alignment: Qt.AlignVCenter
                         spacing: 8
+
+                        // The feed's icon, a local file the backend fetched
+                        // when the feed's remote images are loaded; the
+                        // title's first letter holds its place otherwise.
+                        Item {
+                            objectName: "feedIcon"
+                            visible: row.kind === "feed"
+                            Layout.preferredWidth: 16
+                            Layout.preferredHeight: 16
+
+                            Rectangle {
+                                objectName: "feedIconPlaceholder"
+                                anchors.fill: parent
+                                visible: feedImage.status !== Image.Ready
+                                radius: Math.min(4, theme.radius)
+                                color: Qt.alpha(theme.foreground, 0.12)
+
+                                Label {
+                                    anchors.centerIn: parent
+                                    text: (Array.from(row.title)[0] || "").toUpperCase()
+                                    textFormat: Text.PlainText
+                                    font.pixelSize: 10
+                                    font.weight: Font.DemiBold
+                                    opacity: 0.7
+                                    Accessible.ignored: true
+                                }
+                            }
+
+                            Image {
+                                id: feedImage
+                                objectName: "feedIconImage"
+                                anchors.fill: parent
+                                visible: status === Image.Ready
+                                source: row.feedIcon
+                                fillMode: Image.PreserveAspectFit
+                                mipmap: true
+                                asynchronous: true
+                            }
+                        }
 
                         Label {
                             Layout.fillWidth: true

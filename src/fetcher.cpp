@@ -386,6 +386,9 @@ void Fetcher::fetchWithin(const FetchRequest &request, std::function<void(const 
         result.error = QStringLiteral("refused a host on this machine or the local network");
     else if (limits.defaultPortsOnly && !refusedPort(request.url).isEmpty())
         result.error = QStringLiteral("refused ") + refusedPort(request.url);
+    else if (limits.publicHostsOnly && limits.noLookupsPastProxy && overlayNetwork(request.url.host()).isEmpty()
+             && nameResolvingProxy(request.url))
+        result.error = QStringLiteral("refused a host that would be looked up past the proxy");
     const qint64 budget = (budgetMs < 0 ? limits.timeoutMs : budgetMs) - checking.elapsed();
     if (result.error.isEmpty() && budget <= 0)
         result.error = timedOut(limits);

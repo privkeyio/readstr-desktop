@@ -1,7 +1,9 @@
 #pragma once
 
 #include <QAbstractListModel>
+#include <QHash>
 #include <QList>
+#include <functional>
 
 #include "store.h"
 
@@ -25,6 +27,8 @@ public:
         StarredRole,
         // A keyword filter rule highlights it.
         HighlightedRole,
+        // The start of its text (Store::preview()), read when first shown.
+        PreviewRole,
     };
 
     explicit ArticleModel(QObject *parent = nullptr);
@@ -35,6 +39,9 @@ public:
 
     int count() const { return int(m_articles.size()); }
     void setArticles(const QList<Article> &articles);
+    // Reads an article's preview, by its id. It is asked only for the rows
+    // the view shows, and once for each until the articles are set again.
+    void setPreviewSource(std::function<QString(qint64)> source) { m_previewSource = std::move(source); }
     Article at(int row) const { return m_articles.value(row); }
     int rowOf(qint64 articleId) const;
     void setFlags(int row, bool read, bool starred);
@@ -46,4 +53,6 @@ signals:
 
 private:
     QList<Article> m_articles;
+    std::function<QString(qint64)> m_previewSource;
+    mutable QHash<qint64, QString> m_previews;
 };

@@ -51,8 +51,8 @@ inline constexpr int minTagsPastDepth = maxDepth / 2 + 1;
 // of a second, 32 over 480K never finished). Past this many, an indenting
 // block's content stays but the block does not.
 inline constexpr int maxIndentDepth = 8;
-// The width an image is fetched for: the reader's widest column at twice
-// the pixels.
+// The width an image is fetched for: at least the reader's widest column at
+// twice the pixels.
 inline constexpr int imageWidth = 1600;
 
 // An image the caller fetched and keeps on this machine.
@@ -89,6 +89,9 @@ struct Options {
     // With imageLabels off: an image or embed is a gap between words alone,
     // without its description, where the reader shows its label.
     bool imageGaps = false;
+    // With imageLabels off: an image or embed without a description is a gap
+    // between words, for a list's preview.
+    bool undescribedGaps = false;
     Images images;
 };
 

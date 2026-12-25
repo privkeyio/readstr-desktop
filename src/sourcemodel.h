@@ -1,7 +1,9 @@
 #pragma once
 
 #include <QAbstractListModel>
+#include <QHash>
 #include <QList>
+#include <QUrl>
 
 #include "store.h"
 
@@ -83,6 +85,8 @@ public:
         UnsupportedRole,
         UnknownSourceRole,
         ColorRole,
+        // A feed's icon as a file: URL, or empty when it has none to show.
+        FeedIconRole,
     };
 
     explicit SourceModel(QObject *parent = nullptr);
@@ -93,6 +97,8 @@ public:
 
     int count() const { return int(m_rows.size()); }
     void setLibrary(const QList<Feed> &feeds, const LibraryCounts &counts, const QList<SavedView> &views = {});
+    // The icons shown, by feed id: local files alone.
+    void setIcons(const QHash<qint64, QUrl> &icons);
     Row row(int index) const { return m_rows.value(index); }
     bool isSelectable(int index) const;
     int rowOf(Kind kind, qint64 feedId = 0) const;
@@ -112,4 +118,5 @@ signals:
 
 private:
     QList<Row> m_rows;
+    QHash<qint64, QUrl> m_icons;
 };
