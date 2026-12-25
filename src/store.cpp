@@ -3029,19 +3029,26 @@ QString orderSql(const ArticleFilter &filter, bool searching) {
 bool byWords(const ArticleFilter &filter) { return !filter.includeWords.isEmpty() || !filter.excludeWords.isEmpty(); }
 
 // What a saved view's words are looked for in besides the title, summary,
-// and author: the text without its markup, as the web app strips the tags
-// before it looks. Both ways here, and matchingForm() after them, take time
-// that grows linearly with the text, since a view reads it for each article
-// it passes; the sanitizer, which the search index and the filter rules
-// read through, would cost more than the whole list. An inline tag parts no
-// word, as in the reader and searchBody(), so `pro<b>gram</b>ming` holds
-// "programming".
+// and author: the words the reader shows, joined and parted as it shows
+// them, so `pro<b>gram</b>ming` and `cry</li>pto` outside a list hold
+// "programming" and "crypto", and a tag the reader shows nothing for hides
+// no word from a view. An image or embed parts words, however small it is
+// shown, and its description is not looked in, though the reader shows it;
+// nor is what the reader drops (a form, a script). Each way here, and
+// matchingForm() after it, takes time that grows linearly with the text,
+// since a view reads it for each article it passes. A Markdown article is
+// read as written, without its link addresses, so its emphasis marks can
+// still part a word the reader shows whole (`cry**pt**o`).
 QString wordsBody(const Article &article) {
     if (article.content.isEmpty())
         return {};
     if (!article.address.isEmpty())
         return matchingForm(FeedParser::decodeEntities(withoutLinkTargets(article.content)));
-    return matchingForm(FeedParser::plainText(article.content, FeedParser::InlineTags::Join));
+    // An invisible character between two blanks leaves both, which would
+    // part a phrase. They go before matchingForm(), which reads a spacing
+    // accent as a blank that a view's words keep.
+    const QString text = Sanitizer::plainText(article.content, QUrl(article.url));
+    return matchingForm(KeywordFilter::withoutInvisibles(text).simplified());
 }
 }
 
@@ -3071,8 +3078,10 @@ bool Store::matchesWords(const ArticleFilter &filter, const Article &article) {
     };
     // The web app looks in the title, text, and author. Words to include
     // are looked for in the summary too, where a feed that gives no text
-    // has all of it, which can only list more here; mute words are not, so
-    // nothing the web app lists is hidden here.
+    // has all of it; mute words are not, as there. The text is the reader's
+    // (see wordsBody()), where the web app only strips the tags: a word that
+    // a tag splits there may be whole here, and one in what the reader drops
+    // is found there alone, so either may list an article the other hides.
     if (!filter.includeWords.isEmpty()
         && std::none_of(filter.includeWords.begin(), filter.includeWords.end(),
                         [&](const QString &word) { return holds(word, true); }))
@@ -3449,7 +3458,7 @@ int Store::markReadByWords(const ArticleFilter &filter, qint64 upToId, const QSt
     StoreQuery text(m_db);
     const auto prepare = [&] {
         text.setForwardOnly(true);
-        text.prepare(QStringLiteral("SELECT i.read_at, i.title, i.summary, i.author, i.content, i.address"
+        text.prepare(QStringLiteral("SELECT i.read_at, i.title, i.summary, i.author, i.content, i.address, i.url"
                                     " FROM items AS i")
                      + scope + QStringLiteral(" AND i.id = ?"));
     };
@@ -3472,6 +3481,7 @@ int Store::markReadByWords(const ArticleFilter &filter, qint64 upToId, const QSt
         article.author = text.value(3).toString();
         article.content = text.value(4).toString();
         article.address = text.value(5).toString();
+        article.url = text.value(6).toString();
         if (readAt && !text.value(0).isNull())
             *readAt = text.value(0).toLongLong();
         text.finish();
