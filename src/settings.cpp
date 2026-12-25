@@ -166,14 +166,14 @@ void Settings::setError(const QString &error, bool unreadable) {
 }
 
 bool Settings::change(const QString &key, const QJsonValue &value, const QString &feedUrl, QJsonValue *previous,
-                      bool keepNever, bool keepUnreadable) {
+                      bool keepNever, bool layoutOnly) {
     // From the file as it is now, so what was changed elsewhere since it
     // was last read is neither lost nor written back over. A file that
     // cannot be read is replaced with what this session holds, unless it is
     // to be kept.
     QJsonObject values = m_values;
     QString error;
-    if (!read(&values, &error) && keepUnreadable) {
+    if (!read(&values, &error) && layoutOnly) {
         m_unsaved.insert(key, value);
         reload();
         return true;
@@ -184,8 +184,9 @@ bool Settings::change(const QString &key, const QJsonValue &value, const QString
     // and clears the error; only one the file already holds is skipped.
     const bool feedsUnsaved = key == QLatin1String(feedRemoteImagesKey) && !m_unsavedFeeds.isEmpty();
     const bool pending = m_unsaved.contains(key) || feedsUnsaved;
-    // What this session could not save is the value it holds.
-    QJsonObject merged = withUnsaved(values);
+    // What this session could not save is the value it holds. A change of
+    // layout leaves it unsaved, as it may be older than the file's.
+    QJsonObject merged = layoutOnly ? values : withUnsaved(values);
     // One feed's entry is set or removed in the feeds as they are now, the
     // others left as they are, even those this version cannot use.
     bool feedChanged = false;
@@ -229,7 +230,11 @@ bool Settings::change(const QString &key, const QJsonValue &value, const QString
         error = QStringLiteral("cannot create %1").arg(directory);
     else
         Library::writePrivately(m_path, data, &error);
-    if (error.isEmpty()) {
+    if (error.isEmpty() && layoutOnly) {
+        m_unsaved.remove(key);
+        if (!m_unsaved.isEmpty() || !m_unsavedFeeds.isEmpty())
+            error = m_saveError;
+    } else if (error.isEmpty()) {
         m_unsaved = {};
         m_unsavedFeeds = {};
     } else if (feedUrl.isEmpty()) {

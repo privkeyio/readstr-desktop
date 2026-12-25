@@ -81,7 +81,9 @@ public:
     bool showSources() const { return value(showSourcesKey).toBool(true); }
     // While the file cannot be read, a change holds for this session and is
     // written with the next one that can be: showing or hiding the pane is
-    // no reason to replace the file, and every other setting in it.
+    // no reason to replace the file, and every other setting in it. Nor is
+    // it one to write the other changes this session could not save, which
+    // wait for another setting to change.
     void setShowSources(bool on);
 
     static constexpr char loadRemoteImagesKey[] = "loadRemoteImages";
@@ -112,10 +114,11 @@ private:
     // entry, or undefined to remove it, set in the feeds as the file holds
     // them now, so that the entries changed elsewhere meanwhile are kept;
     // what that entry was before goes into `previous`. With `keepNever`, an
-    // entry that is false stays. With `keepUnreadable`, a file that cannot
-    // be read is left as it is, and `value` held for the session.
+    // entry that is false stays. With `layoutOnly`, `value` alone is
+    // written, the other unsaved changes staying so, and a file that cannot
+    // be read is left as it is, with `value` held for the session.
     bool change(const QString &key, const QJsonValue &value, const QString &feedUrl = QString(),
-                QJsonValue *previous = nullptr, bool keepNever = false, bool keepUnreadable = false);
+                QJsonValue *previous = nullptr, bool keepNever = false, bool layoutOnly = false);
     // Sets, or with an undefined `load` removes, one feed's entry, and
     // returns what it was.
     QJsonValue changeFeedRemoteImages(const QString &feedUrl, const QJsonValue &load, bool keepNever = false);

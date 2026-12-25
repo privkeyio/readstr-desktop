@@ -39104,6 +39104,60 @@ fi
         QCOMPARE(readObject(path), (QJsonObject{{"showSources", false}}));
     }
 
+    // Showing or hiding the sources writes that alone: a choice about images
+    // that could not be saved is not written over a newer one made elsewhere,
+    // and stays unsaved, with its error, until another setting changes.
+    void showSourcesLeavesUnsavedImageChoicesAlone()
+    {
+        QTemporaryDir dir;
+        const EnvironmentGuard guard({"READSTR_HOME"});
+        qputenv("READSTR_HOME", dir.path().toUtf8());
+        const QString path = dir.path() + "/config/settings.json";
+        const QString feed = "https://a.invalid/feed", other = "https://b.invalid/feed";
+        // Reads, but has no room for another setting.
+        const QByteArray full = "{\"future\":\"" + QByteArray(64 * 1024 - 23, 'x') + "\"}";
+        QVERIFY(QDir().mkpath(dir.path() + "/config"));
+        write(path, full);
+        Settings settings;
+        settings.setFeedRemoteImages(feed, true);
+        settings.setLoadRemoteImages(true);
+        const QString error = settings.error();
+        QVERIFY2(error.startsWith("cannot write " + path), qPrintable(error));
+
+        // The feed set to never elsewhere, once there is room.
+        write(path, "{}");
+        Settings().setFeedRemoteImages(feed, false);
+        settings.setShowSources(false);
+        const QJsonObject hidden{{"feedRemoteImages", QJsonObject{{feed, false}}}, {"showSources", false}};
+        QCOMPARE(readObject(path), hidden);
+        QVERIFY(!settings.showSources());
+        QVERIFY(settings.loadRemoteImages());
+        QVERIFY(settings.loadRemoteImagesFor(feed));
+        QCOMPARE(settings.error(), error);
+        QCOMPARE(settings.feedSaveError(feed), error);
+
+        // Nor does reading the file again clear the error, or lose either.
+        QTest::qWait(200);
+        QVERIFY(settings.loadRemoteImagesFor(feed));
+        QCOMPARE(settings.error(), error);
+        QCOMPARE(readObject(path), hidden);
+
+        // Another setting's change still saves them.
+        settings.setFeedRemoteImages(other, false);
+        QVERIFY2(settings.error().isEmpty(), qPrintable(settings.error()));
+        QCOMPARE(readObject(path), (QJsonObject{{"feedRemoteImages", QJsonObject{{feed, true}, {other, false}}},
+                                                {"loadRemoteImages", true}, {"showSources", false}}));
+
+        // The sources' own failed write is retried, and clears its error.
+        write(path, full);
+        settings.setShowSources(true);
+        QVERIFY2(settings.error().startsWith("cannot write " + path), qPrintable(settings.error()));
+        write(path, "{}");
+        settings.setShowSources(true);
+        QVERIFY2(settings.error().isEmpty(), qPrintable(settings.error()));
+        QCOMPARE(readObject(path), (QJsonObject{{"showSources", true}}));
+    }
+
     // A running window follows the settings changed elsewhere, and a
     // change of its own keeps them.
     void settingsFollowChangesMadeElsewhere()
