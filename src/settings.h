@@ -112,9 +112,10 @@ private:
     // entry, or undefined to remove it, set in the feeds as the file holds
     // them now, so that the entries changed elsewhere meanwhile are kept;
     // what that entry was before goes into `previous`. With `keepNever`, an
-    // entry that is false stays.
+    // entry that is false stays. With `keepUnreadable`, a file that cannot
+    // be read is left as it is, and `value` held for the session.
     bool change(const QString &key, const QJsonValue &value, const QString &feedUrl = QString(),
-                QJsonValue *previous = nullptr, bool keepNever = false);
+                QJsonValue *previous = nullptr, bool keepNever = false, bool keepUnreadable = false);
     // Sets, or with an undefined `load` removes, one feed's entry, and
     // returns what it was.
     QJsonValue changeFeedRemoteImages(const QString &feedUrl, const QJsonValue &load, bool keepNever = false);

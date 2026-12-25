@@ -166,13 +166,18 @@ void Settings::setError(const QString &error, bool unreadable) {
 }
 
 bool Settings::change(const QString &key, const QJsonValue &value, const QString &feedUrl, QJsonValue *previous,
-                      bool keepNever) {
+                      bool keepNever, bool keepUnreadable) {
     // From the file as it is now, so what was changed elsewhere since it
     // was last read is neither lost nor written back over. A file that
-    // cannot be read is replaced with what this session holds.
+    // cannot be read is replaced with what this session holds, unless it is
+    // to be kept.
     QJsonObject values = m_values;
     QString error;
-    read(&values, &error);
+    if (!read(&values, &error) && keepUnreadable) {
+        m_unsaved.insert(key, value);
+        reload();
+        return true;
+    }
     error.clear();
     // A value whose write failed is written again even when it is asked
     // for again unchanged, so a retry once the problem is mended saves it
@@ -252,15 +257,7 @@ bool Settings::change(const QString &key, const QJsonValue &value, const QString
 void Settings::setLoadRemoteImages(bool on) { change(QLatin1String(loadRemoteImagesKey), on); }
 
 void Settings::setShowSources(bool on) {
-    const QString key = QLatin1String(showSourcesKey);
-    QJsonObject values;
-    QString error;
-    if (read(&values, &error)) {
-        change(key, on);
-        return;
-    }
-    m_unsaved.insert(key, on);
-    reload();
+    change(QLatin1String(showSourcesKey), on, QString(), nullptr, false, true);
 }
 
 void Settings::setFeedRemoteImages(const QString &feedUrl, bool load) { changeFeedRemoteImages(feedUrl, load); }

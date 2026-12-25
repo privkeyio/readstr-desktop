@@ -6424,9 +6424,10 @@ private slots:
                 // Near enough: a stroke between two pixels blends into both.
                 QTRY_VERIFY2(([&] {
                                  const QImage shot = loaded.window->grabWindow();
+                                 const qreal dpr = loaded.window->devicePixelRatio();
                                  int found = 0;
-                                 for (int y = area.top(); y <= area.bottom(); ++y)
-                                     for (int x = area.left(); x <= area.right(); ++x)
+                                 for (int y = qRound(area.top() * dpr); y < qRound((area.bottom() + 1) * dpr); ++y)
+                                     for (int x = qRound(area.left() * dpr); x < qRound((area.right() + 1) * dpr); ++x)
                                          found += near(shot.pixelColor(x, y), wanted);
                                  return found >= 10;
                              }()),
