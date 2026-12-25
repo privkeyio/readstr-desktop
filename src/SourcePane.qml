@@ -36,7 +36,13 @@ Rectangle {
         }
     }
 
+    // Lower than Material's own, so the whole menu fits under its button at
+    // the window's default height.
+    component AppMenuItem: MenuItem { implicitHeight: 40 }
+
     property bool active: false
+    // Where the header's buttons go while the pane is hidden, or null.
+    property Item actionsHost: null
     readonly property bool menuOpen: appMenu.visible || feedMenu.visible || viewMenu.visible || categoryMenu.visible
                                      || tagMenu.visible
     readonly property color errorColor: Material.color(Material.Red, Material.theme === Material.Light ? Material.Shade700 : Material.Shade300)
@@ -54,7 +60,7 @@ Rectangle {
         return Math.max(220, Math.min(widest + menu.leftPadding + menu.rightPadding, pane.Window.width / 2))
     }
 
-    // Opens the ⋮ menu from the keyboard, under its button, with nothing
+    // Opens the ☰ menu from the keyboard, under its button, with nothing
     // highlighted: the first Down or Up picks an item, so Return alone does
     // nothing. On close the popup gives the keyboard back to whatever had it.
     function openAppMenu() {
@@ -65,6 +71,8 @@ Rectangle {
     signal addRequested()
     signal unsubscribeRequested(var feedId, string feedTitle)
     signal helpRequested()
+    signal copyLinkRequested()
+    signal toggleRequested()
     signal syncRequested()
     signal settingsRequested()
     signal filtersRequested()
@@ -94,6 +102,7 @@ Rectangle {
             spacing: 0
 
             Label {
+                objectName: "sourcesTitle"
                 Layout.fillWidth: true
                 text: "Readstr"
                 textFormat: Text.PlainText
@@ -102,27 +111,57 @@ Rectangle {
                 font.weight: Font.DemiBold
             }
 
-            ToolButton {
-                text: "+"
-                font.pixelSize: 20
-                focusPolicy: Qt.NoFocus
-                Accessible.name: qsTr("Add a feed")
-                Material.roundedScale: theme.radius
-                ToolTip.visible: hovered
-                ToolTip.text: qsTr("Add a feed (Ctrl+N)")
+            Item {
+                id: actionsPlace
+                implicitWidth: actions.implicitWidth
+                implicitHeight: actions.implicitHeight
+            }
+        }
+
+        // In this header, or in the article list's while the pane is hidden.
+        Row {
+            id: actions
+            parent: pane.actionsHost ? pane.actionsHost : actionsPlace
+
+            IconButton {
+                id: refreshButton
+                objectName: "refreshButton"
+                icon.source: "qrc:/icons/refresh.svg"
+                // Off, but not dimmed, while it turns.
+                icon.color: backend.refreshing ? theme.accent : theme.foreground
+                name: qsTr("Refresh all feeds")
+                tip: qsTr("Refresh all feeds (Ctrl+R)")
+                enabled: !backend.refreshing
+                onClicked: backend.refreshAll()
+
+                RotationAnimation {
+                    objectName: "refreshTurning"
+                    target: refreshButton.contentItem
+                    property: "rotation"
+                    from: 0
+                    to: 360
+                    duration: 1000
+                    loops: Animation.Infinite
+                    running: backend.refreshing
+                    onStopped: refreshButton.contentItem.rotation = 0
+                }
+            }
+
+            IconButton {
+                objectName: "addButton"
+                icon.source: "qrc:/icons/add.svg"
+                name: qsTr("Add a feed")
+                tip: qsTr("Add a feed (Ctrl+N)")
                 onClicked: pane.addRequested()
             }
 
-            ToolButton {
+            IconButton {
                 id: moreButton
                 objectName: "moreButton"
-                text: "⋮"
-                font.pixelSize: 18
-                focusPolicy: Qt.NoFocus
-                Accessible.name: qsTr("More")
-                Material.roundedScale: theme.radius
+                icon.source: "qrc:/icons/menu.svg"
+                name: qsTr("Menu")
+                tip: qsTr("Menu (F10)")
                 ToolTip.visible: hovered && !appMenu.visible
-                ToolTip.text: qsTr("More")
                 onClicked: appMenu.popup()
 
                 Menu {
@@ -136,21 +175,23 @@ Rectangle {
                         border.color: Qt.alpha(theme.foreground, 0.15)
                         border.width: 1
                     }
-                    MenuItem { text: qsTr("Refresh all feeds"); enabled: !backend.refreshing; onTriggered: backend.refreshAll() }
-                    MenuItem { text: qsTr("Mark everything in the view read"); onTriggered: backend.markViewRead() }
-                    MenuItem { text: qsTr("Undo"); enabled: backend.canUndo; onTriggered: backend.undo() }
-                    MenuItem { text: qsTr("Redo"); enabled: backend.canRedo; onTriggered: backend.redo() }
+                    AppMenuItem { text: qsTr("Refresh all feeds"); enabled: !backend.refreshing; onTriggered: backend.refreshAll() }
+                    AppMenuItem { text: qsTr("Mark everything in the view read"); onTriggered: backend.markViewRead() }
+                    AppMenuItem { text: qsTr("Copy the article's link"); enabled: backend.articleUrl !== ""; onTriggered: pane.copyLinkRequested() }
+                    AppMenuItem { text: qsTr("Undo"); enabled: backend.canUndo; onTriggered: backend.undo() }
+                    AppMenuItem { text: qsTr("Redo"); enabled: backend.canRedo; onTriggered: backend.redo() }
                     MenuSeparator {}
-                    MenuItem { text: qsTr("Import OPML…"); onTriggered: backend.importOpml() }
-                    MenuItem { text: qsTr("Export OPML…"); onTriggered: backend.exportOpml() }
-                    MenuItem { text: qsTr("Sync with Nostr…"); onTriggered: pane.syncRequested() }
-                    MenuItem { text: qsTr("Sync now"); enabled: backend.syncNpub !== "" && !backend.syncing; onTriggered: backend.syncNow() }
-                    MenuItem { text: qsTr("Filters…"); onTriggered: pane.filtersRequested() }
-                    MenuItem { text: qsTr("New view…"); enabled: backend.viewCount < backend.maxViews; onTriggered: pane.newViewRequested() }
-                    MenuItem { text: qsTr("Save this source as a view…"); enabled: backend.canSaveSourceAsView && backend.viewCount < backend.maxViews; onTriggered: pane.saveSourceRequested() }
+                    AppMenuItem { text: qsTr("Import OPML…"); onTriggered: backend.importOpml() }
+                    AppMenuItem { text: qsTr("Export OPML…"); onTriggered: backend.exportOpml() }
+                    AppMenuItem { text: qsTr("Sync with Nostr…"); onTriggered: pane.syncRequested() }
+                    AppMenuItem { text: qsTr("Sync now"); enabled: backend.syncNpub !== "" && !backend.syncing; onTriggered: backend.syncNow() }
+                    AppMenuItem { text: qsTr("Filters…"); onTriggered: pane.filtersRequested() }
+                    AppMenuItem { text: qsTr("New view…"); enabled: backend.viewCount < backend.maxViews; onTriggered: pane.newViewRequested() }
+                    AppMenuItem { text: qsTr("Save this source as a view…"); enabled: backend.canSaveSourceAsView && backend.viewCount < backend.maxViews; onTriggered: pane.saveSourceRequested() }
                     MenuSeparator {}
-                    MenuItem { text: qsTr("Settings…"); onTriggered: pane.settingsRequested() }
-                    MenuItem { text: qsTr("Keyboard shortcuts"); onTriggered: pane.helpRequested() }
+                    AppMenuItem { text: qsTr("Show or hide the sources"); onTriggered: pane.toggleRequested() }
+                    AppMenuItem { text: qsTr("Settings…"); onTriggered: pane.settingsRequested() }
+                    AppMenuItem { text: qsTr("Keyboard shortcuts"); onTriggered: pane.helpRequested() }
                 }
             }
         }

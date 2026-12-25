@@ -59,7 +59,9 @@ Rectangle {
                 clip: true
                 // Shown whenever rows are hidden, so it is clear there are more.
                 ScrollBar.vertical.policy: contentHeight > availableHeight ? ScrollBar.AlwaysOn : ScrollBar.AsNeeded
-                rightPadding: ScrollBar.vertical.policy === ScrollBar.AlwaysOn ? ScrollBar.vertical.width + 8 : 0
+                // Kept whether or not the bar shows: if the rows widened and
+                // rewrapped as it goes, they could ask for it back for ever.
+                rightPadding: ScrollBar.vertical.width + 8
 
                 GridLayout {
                     id: grid

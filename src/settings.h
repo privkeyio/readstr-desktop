@@ -37,6 +37,8 @@ class Settings : public QObject {
     // images, false to never; a feed not in it follows loadRemoteImages.
     // An entry that is not true or false is left out, and kept in the file.
     Q_PROPERTY(QJsonObject feedRemoteImages READ feedRemoteImages NOTIFY feedRemoteImagesChanged)
+    // Whether the window shows its sources pane; on by default.
+    Q_PROPERTY(bool showSources READ showSources WRITE setShowSources NOTIFY showSourcesChanged)
     Q_PROPERTY(QString error READ error NOTIFY errorChanged)
 
 public:
@@ -76,8 +78,15 @@ public:
         return m_unsavedFeeds.contains(feedUrl) ? m_saveError : QString();
     }
 
+    bool showSources() const { return value(showSourcesKey).toBool(true); }
+    // While the file cannot be read, a change holds for this session and is
+    // written with the next one that can be: showing or hiding the pane is
+    // no reason to replace the file, and every other setting in it.
+    void setShowSources(bool on);
+
     static constexpr char loadRemoteImagesKey[] = "loadRemoteImages";
     static constexpr char feedRemoteImagesKey[] = "feedRemoteImages";
+    static constexpr char showSourcesKey[] = "showSources";
 
     // The settings as the file holds them, every known one with its value
     // or its default, for the CLI.
@@ -90,6 +99,7 @@ public:
 signals:
     void loadRemoteImagesChanged();
     void feedRemoteImagesChanged();
+    void showSourcesChanged();
     void errorChanged();
 
 private:
@@ -126,8 +136,8 @@ private:
 
     QString m_path;
     QJsonObject m_values;
-    // The changes whose write failed, kept for the session over what the
-    // file says.
+    // The changes whose write failed, or that setShowSources() held back,
+    // kept for the session over what the file says.
     QJsonObject m_unsaved;
     // Likewise each feed's entry in feedRemoteImages, by its URL, null for
     // one removed, laid over the file's feeds rather than replacing them.

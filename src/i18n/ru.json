@@ -46,7 +46,6 @@
   "Export OPML": "Экспорт OPML",
   "Refreshing %1 of %2": "Обновление: %1 из %2",
   "Add a feed (Ctrl+N)": "Добавить ленту (Ctrl+N)",
-  "More": "Ещё",
   "Import OPML…": "Импорт OPML…",
   "Export OPML…": "Экспорт OPML…",
   "Feeds": "Ленты",
@@ -527,5 +526,18 @@
   "Remote images": "Внешние изображения",
   "Default": "По умолчанию",
   "Always": "Всегда",
-  "Never": "Никогда"
+  "Never": "Никогда",
+  "Show or hide the sources": "Показать или скрыть источники",
+  "Refresh all feeds (Ctrl+R)": "Обновить все ленты (Ctrl+R)",
+  "Mark read (M)": "Отметить прочитанным (M)",
+  "Mark unread (M)": "Отметить непрочитанным (M)",
+  "Star (S)": "Добавить в избранное (S)",
+  "Unstar (S)": "Убрать из избранного (S)",
+  "Copy the article's link": "Копировать ссылку на статью",
+  "Link copied": "Ссылка скопирована",
+  "Menu": "Меню",
+  "Menu (F10)": "Меню (F10)",
+  "Show or hide the sources (F9)": "Показать или скрыть источники (F9)",
+  "Copy the article's link (C)": "Копировать ссылку на статью (C)",
+  "Mark everything in the view read (Ctrl+Shift+A)": "Отметить всё в списке как прочитанное (Ctrl+Shift+A)"
 }

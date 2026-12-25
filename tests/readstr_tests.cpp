@@ -3,6 +3,7 @@
 #include <QDeadlineTimer>
 #include <QTextCursor>
 #include <QGuiApplication>
+#include <QAccessible>
 #include <QClipboard>
 #include <QDBusMessage>
 #include <QDBusMetaType>
@@ -511,6 +512,32 @@ struct LoadedWindow {
         QCoreApplication::removeTranslator(translator.get());
     }
 };
+
+// Runs the current test function in a process of its own that starts in
+// Material, the app's style, as the style is fixed before the first engine
+// loads the controls. Returns what went wrong, or nothing.
+static QString runAgainInMaterial()
+{
+    // A process asked for Material that still lacks it would start another,
+    // and that one another, so it fails instead.
+    if (qgetenv("QT_QUICK_CONTROLS_STYLE") == "Material")
+        return "the Material style did not load";
+    QProcess child;
+    QProcessEnvironment environment = QProcessEnvironment::systemEnvironment();
+    environment.insert("QT_QUICK_CONTROLS_STYLE", "Material");
+    child.setProcessEnvironment(environment);
+    child.setProcessChannelMode(QProcess::MergedChannels);
+    child.start(QCoreApplication::applicationFilePath(), {QTest::currentTestFunction()});
+    const bool finished = child.waitForFinished(120000);
+    if (!finished) {
+        child.kill();
+        child.waitForFinished();
+    }
+    const QByteArray output = child.readAll();
+    if (finished && child.exitStatus() == QProcess::NormalExit && child.exitCode() == 0)
+        return {};
+    return "in Material: " + QString::fromUtf8(output);
+}
 
 // Answers every lookup with an error, so no test asks the real DNS: the
 // resolver each test starts with.
@@ -5534,7 +5561,7 @@ private slots:
         QCOMPARE(backend.articles()->count(), 5);
     }
 
-    // The ⋮ button takes no focus, so F10 and the Menu key open its menu,
+    // The ☰ button takes no focus, so F10 and the Menu key open its menu,
     // under the button, with the keyboard in it but nothing highlighted:
     // Return alone picks nothing, the arrows reach Sync with Nostr, and
     // Return or Enter opens the Sync dialog.
@@ -5634,7 +5661,7 @@ private slots:
         QVERIFY(sync->property("activeFocus").toBool());
     }
 
-    // Ctrl+Shift+S pulls the sync events now, as "Sync now" in the ⋮ menu
+    // Ctrl+Shift+S pulls the sync events now, as "Sync now" in the ☰ menu
     // does; pressed again while the pull is out, it asks for one more pull
     // after it, not another at once. A dialog, where it would come while
     // typing, and the shortcuts overlay keep it off.
@@ -6006,6 +6033,570 @@ private slots:
         const int now = backend.articleIndex();
         QTest::keyClick(loaded.window, Qt::Key_J);
         QCOMPARE(backend.articleIndex(), now + 1);
+    }
+
+    // The headers' buttons do what their keys do, take no focus, and tell
+    // screen readers what they are and whether they are on; those above the
+    // article are off without one, and stay put as it scrolls.
+    void windowHeaderButtonsActOnTheArticle()
+    {
+        QTemporaryDir dir;
+        const EnvironmentGuard guard({"READSTR_HOME"});
+        qputenv("READSTR_HOME", dir.path().toUtf8());
+        seedLibrary();
+        {
+            Store store;
+            QVERIFY(store.open());
+            ParsedItem linkless;
+            linkless.guid = "linkless";
+            linkless.title = "Linkless";
+            linkless.content = "<p>words</p>" + QString("<p>line</p>").repeated(200);
+            linkless.published = QDateTime(QDate(2026, 2, 1), QTime(12, 0), QTimeZone::UTC);
+            store.saveItems(store.feeds().first().id, {linkless});
+        }
+        write(dir.path() + "/language", "en");
+        QTest::failOnWarning(QRegularExpression("Binding loop|qrc:/"));
+        LoadedWindow loaded(dir.path() + "/language");
+        QVERIFY(loaded.window);
+        QVERIFY(QTest::qWaitForWindowExposed(loaded.window));
+        Backend &backend = *loaded.backend;
+        QStringList copied;
+        backend.setClipboardWriter([&copied](const QString &text) { copied << text; });
+        QList<QUrl> opened;
+        backend.setUrlOpener([&opened](const QUrl &url) { opened << url; return true; });
+
+        QHash<QString, QQuickItem *> buttons;
+        for (const char *name : {"refreshButton", "addButton", "moreButton", "sourcesButton", "markViewReadButton",
+                                 "readButton", "starButton", "copyLinkButton", "openOriginalButton"}) {
+            auto *button = loaded.window->findChild<QQuickItem *>(name);
+            QVERIFY2(button && button->isVisible(), name);
+            QVERIFY2(button->width() >= 36 && button->height() >= 36, name);
+            QCOMPARE(button->property("focusPolicy").toInt(), int(Qt::NoFocus));
+            QAccessibleInterface *accessible = QAccessible::queryAccessibleInterface(button);
+            QVERIFY2(accessible && !accessible->text(QAccessible::Name).isEmpty(), name);
+            const bool toggles = QStringList{"sourcesButton", "readButton", "starButton"}.contains(name);
+            QCOMPARE(bool(accessible->state().checkable), toggles);
+            buttons.insert(name, button);
+        }
+        const auto click = [&](const char *name) {
+            QQuickItem *button = buttons[name];
+            QTest::mouseClick(loaded.window, Qt::LeftButton, {},
+                              button->mapToScene(QPointF(button->width() / 2, button->height() / 2)).toPoint());
+        };
+        const auto checked = [&](const char *name) {
+            return bool(QAccessible::queryAccessibleInterface(buttons[name])->state().checked);
+        };
+        const QStringList needArticle{"readButton", "starButton", "copyLinkButton", "openOriginalButton"};
+        for (const QString &name : needArticle)
+            QVERIFY2(!buttons[name]->isEnabled(), qPrintable(name));
+        QTest::keyClick(loaded.window, Qt::Key_C);
+        QVERIFY(copied.isEmpty());
+
+        // An article with no link can be marked and starred, not opened.
+        backend.selectArticle(0);
+        QTRY_COMPARE(backend.articleTitle(), QString("Linkless"));
+        QVERIFY(buttons["readButton"]->isEnabled() && buttons["starButton"]->isEnabled());
+        QVERIFY(!buttons["copyLinkButton"]->isEnabled() && !buttons["openOriginalButton"]->isEnabled());
+        QTest::keyClick(loaded.window, Qt::Key_C);
+        QVERIFY(copied.isEmpty());
+        auto *body = loaded.window->findChild<QQuickItem *>("articleBody");
+        QVERIFY(body);
+        QTRY_VERIFY(body->height() > loaded.window->height());
+        const QPointF place = buttons["starButton"]->mapToScene(QPointF());
+        const qreal bodyTop = body->mapToScene(QPointF()).y();
+        QTest::keyClick(loaded.window, Qt::Key_Space);
+        QTRY_VERIFY(body->mapToScene(QPointF()).y() < bodyTop);
+        QCOMPARE(buttons["starButton"]->mapToScene(QPointF()), place);
+
+        QTest::keyClick(loaded.window, Qt::Key_J);
+        QTRY_COMPARE(backend.articleTitle(), QString("Newest"));
+        QTRY_VERIFY(backend.articleRead());
+        QVERIFY(checked("readButton"));
+        for (const bool read : {false, true}) {
+            click("readButton");
+            QTRY_COMPARE(backend.articleRead(), read);
+            QCOMPARE(checked("readButton"), read);
+        }
+        QTest::keyClick(loaded.window, Qt::Key_M);
+        QTRY_VERIFY(!checked("readButton"));
+
+        for (const bool starred : {true, false}) {
+            click("starButton");
+            QTRY_COMPARE(backend.articleStarred(), starred);
+            QCOMPARE(checked("starButton"), starred);
+            QCOMPARE(QQmlProperty(buttons["starButton"], "icon.source").read().toUrl(),
+                     QUrl(starred ? "qrc:/icons/star-filled.svg" : "qrc:/icons/star.svg"));
+        }
+        QTest::keyClick(loaded.window, Qt::Key_S);
+        QTRY_VERIFY(checked("starButton"));
+
+        click("openOriginalButton");
+        QCOMPARE(opened, QList<QUrl>{QUrl("https://first.example.com/newest")});
+
+        // Copying says so in the status bar and, for a moment, on the button.
+        const auto copyIcon = [&] { return QQmlProperty(buttons["copyLinkButton"], "icon.source").read().toUrl(); };
+        const QUrl link("qrc:/icons/link.svg"), check("qrc:/icons/check.svg");
+        QCOMPARE(copyIcon(), link);
+        click("copyLinkButton");
+        QCOMPARE(copied, QStringList{"https://first.example.com/newest"});
+        QCOMPARE(backend.status(), QString("Link copied"));
+        QCOMPARE(copyIcon(), check);
+        QTRY_COMPARE(copyIcon(), link);
+        QTest::keyClick(loaded.window, Qt::Key_C);
+        QCOMPARE(copied.size(), 2);
+        QCOMPARE(copyIcon(), check);
+        // Another article's link was not copied: the check goes with the
+        // article, well before its 2 s are up.
+        const auto copiedId = backend.articleId();
+        QTest::keyClick(loaded.window, Qt::Key_J);
+        QTRY_VERIFY(backend.articleId() != copiedId);
+        QTRY_COMPARE_WITH_TIMEOUT(copyIcon(), link, 500);
+
+        // C typed in a field is a letter.
+        QTest::keyClick(loaded.window, Qt::Key_F, Qt::ControlModifier);
+        auto *field = loaded.window->findChild<QQuickItem *>("searchField");
+        QTRY_VERIFY(field && field->hasActiveFocus());
+        QTest::keyClick(loaded.window, 'c');
+        QCOMPARE(field->property("text").toString(), QString("c"));
+        QCOMPARE(copied.size(), 2);
+        QTest::keyClick(loaded.window, Qt::Key_Escape);
+
+        // Ctrl+C is still the selected text's.
+        backend.selectArticle(1);
+        QTRY_COMPARE(backend.articleTitle(), QString("Newest"));
+        QTRY_VERIFY(body->property("length").toInt() > 5);
+        QVERIFY(QMetaObject::invokeMethod(body, "selectAll"));
+        QTRY_VERIFY(!body->property("selectedText").toString().isEmpty());
+        QGuiApplication::clipboard()->clear();
+        QTest::keyClick(loaded.window, Qt::Key_C, Qt::ControlModifier);
+        QCOMPARE(QGuiApplication::clipboard()->text(), body->property("selectedText").toString());
+        QCOMPARE(copied.size(), 2);
+
+        click("markViewReadButton");
+        QTRY_VERIFY(backend.status().startsWith("Marked "));
+        QVERIFY(backend.canUndo());
+        click("addButton");
+        QObject *add = loaded.window->findChild<QObject *>("addFeedDialog");
+        QTRY_VERIFY(add && add->property("opened").toBool());
+    }
+
+    // The link copied is the one that would open: whole, encoded, and
+    // without credentials.
+    void copyArticleLinkDropsCredentials()
+    {
+        QTemporaryDir dir;
+        const EnvironmentGuard guard({"READSTR_HOME"});
+        qputenv("READSTR_HOME", dir.path().toUtf8());
+        const QString path = "/a%20b?q=" + QString("x").repeated(5000);
+        {
+            Store store;
+            QVERIFY(store.open());
+            ParsedItem item;
+            item.guid = "a";
+            item.title = "A";
+            item.url = "https://user:secret@a.invalid" + path;
+            store.saveItems(store.addFeed("https://a.invalid/feed", "A"), {item});
+        }
+        Backend backend;
+        QStringList copied;
+        backend.setClipboardWriter([&copied](const QString &text) { copied << text; });
+        QVERIFY(!backend.copyArticleLink());
+        backend.selectArticle(0);
+        QTRY_VERIFY(backend.hasArticle());
+        QVERIFY(backend.copyArticleLink());
+        QCOMPARE(copied, QStringList{"https://a.invalid" + path});
+    }
+
+    // A stored link that would not open is not copied either, and the
+    // status says the same for both.
+    void copyArticleLinkRefusesWhatWouldNotOpen()
+    {
+        QTemporaryDir dir;
+        const EnvironmentGuard guard({"READSTR_HOME"});
+        qputenv("READSTR_HOME", dir.path().toUtf8());
+        const QStringList links{"javascript:alert(1)", "file:///etc/passwd", "data:text/html,x", "https:///nohost"};
+        {
+            Store store;
+            QVERIFY(store.open());
+            QList<ParsedItem> items;
+            for (const QString &link : links) {
+                ParsedItem item;
+                item.guid = item.title = item.url = link;
+                items << item;
+            }
+            store.saveItems(store.addFeed("https://a.invalid/feed", "A"), items);
+        }
+        Backend backend;
+        QStringList copied;
+        backend.setClipboardWriter([&copied](const QString &text) { copied << text; });
+        QList<QUrl> opened;
+        backend.setUrlOpener([&opened](const QUrl &url) { opened << url; return true; });
+        QStringList seen;
+        for (int i = 0; i < links.size(); ++i) {
+            backend.selectArticle(i);
+            QTRY_VERIFY(backend.hasArticle() && !seen.contains(backend.articleTitle()));
+            seen << backend.articleTitle();
+            QVERIFY2(!backend.copyArticleLink(), qPrintable(seen.last()));
+            const QString refused = backend.status();
+            QVERIFY(backend.statusError());
+            backend.openOriginal();
+            QCOMPARE(backend.status(), refused);
+        }
+        QVERIFY2(copied.isEmpty(), qPrintable(copied.join(' ')));
+        QVERIFY(opened.isEmpty());
+    }
+
+    // The refresh button refreshes as Ctrl+R does, and is off and turning
+    // until it is done.
+    void windowRefreshButtonTurnsWhileRefreshing()
+    {
+        QTemporaryDir dir;
+        const EnvironmentGuard guard({"READSTR_HOME"});
+        qputenv("READSTR_HOME", dir.path().toUtf8());
+        seedLibrary();
+        write(dir.path() + "/language", "en");
+        QTest::failOnWarning(QRegularExpression("Binding loop|qrc:/"));
+        LoadedWindow loaded(dir.path() + "/language");
+        QVERIFY(loaded.window);
+        QVERIFY(QTest::qWaitForWindowExposed(loaded.window));
+        Backend &backend = *loaded.backend;
+        auto *button = loaded.window->findChild<QQuickItem *>("refreshButton");
+        QVERIFY(button && button->isEnabled());
+        auto *icon = button->property("contentItem").value<QQuickItem *>();
+        QCOMPARE(icon->rotation(), 0.0);
+        QSignalSpy finished(&backend, &Backend::refreshFinished);
+        QTest::mouseClick(loaded.window, Qt::LeftButton, {},
+                          button->mapToScene(QPointF(button->width() / 2, button->height() / 2)).toPoint());
+        QVERIFY(backend.refreshing());
+        QVERIFY(!button->isEnabled());
+        QObject *turning = button->findChild<QObject *>("refreshTurning");
+        QVERIFY(turning && turning->property("running").toBool());
+        QVERIFY(finished.size() > 0 || finished.wait(30000));
+        QTRY_VERIFY(button->isEnabled());
+        QVERIFY(!turning->property("running").toBool());
+        QCOMPARE(icon->rotation(), 0.0);
+    }
+
+    // F9 and its button hide the sources, which the next window remembers.
+    // Hidden, they take no keys, and the buttons above them move to the
+    // articles' header, the menu with them.
+    void windowHidesTheSources()
+    {
+        QTemporaryDir dir;
+        const EnvironmentGuard guard({"READSTR_HOME"});
+        qputenv("READSTR_HOME", dir.path().toUtf8());
+        seedLibrary();
+        seedViews({savedView("one", {{"name", "One"}}), savedView("two", {{"name", "Two"}})});
+        write(dir.path() + "/language", "en");
+        QTest::failOnWarning(QRegularExpression("Binding loop|qrc:/"));
+        const auto settle = [] { QTest::qWait(50); };
+        {
+            LoadedWindow loaded(dir.path() + "/language");
+            QVERIFY(loaded.window);
+            QVERIFY(QTest::qWaitForWindowExposed(loaded.window));
+            Backend &backend = *loaded.backend;
+            const auto find = [&](const char *name) { return loaded.window->findChild<QQuickItem *>(name); };
+            const auto activePane = [&] { return loaded.window->property("activePane").toString(); };
+            QQuickItem *sources = find("sourcePane"), *articles = find("articleList"), *more = find("moreButton");
+            QVERIFY(sources && articles && more);
+            QVERIFY(sources->isVisible());
+            QVERIFY(sources->isAncestorOf(more));
+            QTest::keyClick(loaded.window, Qt::Key_Tab);
+            QCOMPARE(activePane(), QString("sources"));
+
+            QTest::keyClick(loaded.window, Qt::Key_F9);
+            QVERIFY(!sources->isVisible());
+            QVERIFY(!Settings().showSources());
+            QCOMPARE(activePane(), QString("articles"));
+            QTRY_COMPARE(articles->x(), 0.0);
+            for (const char *name : {"refreshButton", "addButton", "moreButton"})
+                QVERIFY2(articles->isAncestorOf(find(name)) && find(name)->isVisible(), name);
+
+            // On a view, where every one of these keys would do something.
+            backend.selectSource(backend.sources()->rowOfView("one"));
+            QCOMPARE(backend.selectedViewId(), QString("one"));
+            const int row = backend.sourceIndex();
+            QTest::keyClick(loaded.window, Qt::Key_Tab);
+            QCOMPARE(activePane(), QString("articles"));
+            QVERIFY(!loaded.window->property("editingText").toBool());
+            QTest::keyClick(loaded.window, Qt::Key_V);
+            QTest::keyClick(loaded.window, Qt::Key_V, Qt::ShiftModifier);
+            QTest::keyClick(loaded.window, Qt::Key_Down, Qt::AltModifier);
+            QTest::keyClick(loaded.window, Qt::Key_Up, Qt::AltModifier);
+            QTest::keyClick(loaded.window, Qt::Key_F2);
+            QTest::keyClick(loaded.window, Qt::Key_Delete);
+            settle();
+            QCOMPARE(activePane(), QString("articles"));
+            QCOMPARE(backend.sourceIndex(), row);
+            QVERIFY(!backend.canUndo());
+            QVERIFY(loaded.window->property("keysFree").toBool());
+            QTest::keyClick(loaded.window, Qt::Key_Down);
+            QCOMPARE(backend.articleIndex(), 0);
+            QCOMPARE(backend.sourceIndex(), row);
+
+            // The menu opens under its button where that is now, and has an
+            // item to bring the sources back.
+            QObject *menu = loaded.window->findChild<QObject *>("appMenu");
+            QTest::keyClick(loaded.window, Qt::Key_F10);
+            QTRY_VERIFY(menu->property("opened").toBool());
+            auto *background = menu->property("background").value<QQuickItem *>();
+            const QPointF corner = background->mapToScene(QPointF()), below = more->mapToScene(QPointF(0, more->height()));
+            QVERIFY(qAbs(corner.x() - below.x()) <= 2 && qAbs(corner.y() - below.y()) <= 2);
+            QQuickItem *show = nullptr;
+            for (int i = 0; i < menu->property("count").toInt() && !show; ++i) {
+                QQuickItem *item = nullptr;
+                QVERIFY(QMetaObject::invokeMethod(menu, "itemAt", Q_RETURN_ARG(QQuickItem *, item), Q_ARG(int, i)));
+                if (item && item->property("text").toString() == "Show or hide the sources")
+                    show = item;
+            }
+            QVERIFY(show);
+            QVERIFY(QMetaObject::invokeMethod(show, "triggered"));
+            QVERIFY(QMetaObject::invokeMethod(menu, "close"));
+            QTRY_VERIFY(!menu->property("visible").toBool());
+            QVERIFY(sources->isVisible());
+            QVERIFY(sources->isAncestorOf(more));
+
+            // Shown, the same keys work again.
+            QTest::keyClick(loaded.window, Qt::Key_V);
+            QCOMPARE(backend.selectedViewId(), QString("two"));
+            QCOMPARE(activePane(), QString("sources"));
+
+            // The button hides them too.
+            QQuickItem *button = find("sourcesButton");
+            QVERIFY(button->property("checked").toBool());
+            settle();
+            QTest::mouseClick(loaded.window, Qt::LeftButton, {},
+                              button->mapToScene(QPointF(button->width() / 2, button->height() / 2)).toPoint());
+            QVERIFY(!sources->isVisible());
+            QVERIFY(!button->property("checked").toBool());
+            QCOMPARE(activePane(), QString("articles"));
+        }
+        LoadedWindow again(dir.path() + "/language");
+        QVERIFY(again.window);
+        QVERIFY(QTest::qWaitForWindowExposed(again.window));
+        QVERIFY(!again.window->findChild<QQuickItem *>("sourcePane")->isVisible());
+        QTest::keyClick(again.window, Qt::Key_N, Qt::ControlModifier);
+        QObject *add = again.window->findChild<QObject *>("addFeedDialog");
+        QTRY_VERIFY(add && add->property("opened").toBool());
+    }
+
+    // Each icon is drawn in the theme's colour, and in the new one when the
+    // theme changes, which takes Qt's SVG plugin.
+    void headerIconsFollowTheTheme()
+    {
+        QTemporaryDir dir;
+        const EnvironmentGuard guard({"READSTR_HOME"});
+        qputenv("READSTR_HOME", dir.path().toUtf8());
+        seedLibrary();
+        const QList<std::pair<QString, QByteArray>> themes{
+            {"dark", "background = \"#101010\"\nforeground = \"#00ff00\"\naccent = \"#ff8080\"\n"},
+            {"light", "background = \"#ffffff\"\nforeground = \"#0000c0\"\naccent = \"#a00000\"\n"},
+        };
+        for (const auto &[name, colors] : themes) {
+            QVERIFY(QDir(dir.path()).mkpath("themes/" + name));
+            write(dir.path() + "/themes/" + name + "/colors.toml", colors);
+        }
+        QVERIFY(QDir(dir.path()).mkpath("current"));
+        QVERIFY(QFile::link(dir.path() + "/themes/dark", dir.path() + "/current/theme"));
+        Theme theme(dir.path() + "/current");
+        write(dir.path() + "/language", "en");
+        QTest::failOnWarning(QRegularExpression("Binding loop|qrc:/"));
+        LoadedWindow loaded(dir.path() + "/language", &theme);
+        QVERIFY(loaded.window);
+        QVERIFY(QTest::qWaitForWindowExposed(loaded.window));
+        loaded.backend->selectArticle(0);
+        loaded.backend->toggleStar();
+        const auto near = [](const QColor &a, const QColor &b) {
+            return qAbs(a.red() - b.red()) < 70 && qAbs(a.green() - b.green()) < 70 && qAbs(a.blue() - b.blue()) < 70;
+        };
+        QTRY_VERIFY(loaded.backend->articleStarred());
+        for (const auto &[name, colors] : themes) {
+            QVERIFY(QFile::link(dir.path() + "/themes/" + name, dir.path() + "/current/theme.new"));
+            QVERIFY(std::rename(QFile::encodeName(dir.path() + "/current/theme.new").constData(),
+                                QFile::encodeName(dir.path() + "/current/theme").constData()) == 0);
+            QTRY_COMPARE(theme.background(), Theme::readColor(colors, "background", {}));
+            for (const char *object : {"refreshButton", "addButton", "moreButton", "sourcesButton", "markViewReadButton",
+                                       "readButton", "starButton", "copyLinkButton", "openOriginalButton"}) {
+                auto *button = loaded.window->findChild<QQuickItem *>(object);
+                QVERIFY2(button, object);
+                const QColor wanted(QByteArrayView(object) == "starButton" ? theme.accent() : theme.foreground());
+                const QRect area = button->mapRectToScene(QRectF(0, 0, button->width(), button->height())).toRect();
+                // Near enough: a stroke between two pixels blends into both.
+                QTRY_VERIFY2(([&] {
+                                 const QImage shot = loaded.window->grabWindow();
+                                 int found = 0;
+                                 for (int y = area.top(); y <= area.bottom(); ++y)
+                                     for (int x = area.left(); x <= area.right(); ++x)
+                                         found += near(shot.pixelColor(x, y), wanted);
+                                 return found >= 10;
+                             }()),
+                             qPrintable(name + ": " + object));
+            }
+        }
+    }
+
+    // The mouse over a header's button, even one that is off, shows what the
+    // button does, readable, inside the window, and clear of the button, in
+    // a dark theme and a light one, with the sources shown and hidden.
+    void headerButtonsShowTheirTips()
+    {
+        if (QQuickStyle::name() != "Material") {
+            const QString problem = runAgainInMaterial();
+            QVERIFY2(problem.isEmpty(), qPrintable(problem));
+            return;
+        }
+        QTemporaryDir dir;
+        const EnvironmentGuard guard({"READSTR_HOME"});
+        qputenv("READSTR_HOME", dir.path().toUtf8());
+        seedLibrary();
+        write(dir.path() + "/language", "en");
+        QTest::failOnWarning(QRegularExpression("Binding loop|qrc:/"));
+        const QList<QByteArray> themes{
+            "background = \"#1a1b26\"\nforeground = \"#c0caf5\"\naccent = \"#7aa2f7\"\n",
+            "background = \"#fdf6e3\"\nforeground = \"#586e75\"\naccent = \"#b58900\"\n",
+        };
+        for (qsizetype i = 0; i < themes.size(); ++i) {
+            const QString current = dir.path() + "/current" + QString::number(i);
+            QVERIFY(QDir().mkpath(current + "/theme"));
+            write(current + "/theme/colors.toml", themes[i]);
+            Theme theme(current);
+            LoadedWindow loaded(dir.path() + "/language", &theme);
+            QVERIFY(loaded.window);
+            QVERIFY(QTest::qWaitForWindowExposed(loaded.window));
+            loaded.window->resize(loaded.window->minimumSize());
+            QTRY_COMPARE(loaded.window->width(), loaded.window->minimumWidth());
+            const auto find = [&](const char *name) { return loaded.window->findChild<QQuickItem *>(name); };
+            const auto scene = [](QQuickItem *item) {
+                return item->mapRectToScene(QRectF(0, 0, item->width(), item->height()));
+            };
+            // The one the controls share.
+            auto *tip = QQmlProperty(find("addButton"), "ToolTip.toolTip", qmlContext(find("addButton")))
+                            .read().value<QObject *>();
+            QVERIFY(tip);
+            // Each waits half a second, which the rest of the test does not,
+            // and stays while the mouse does.
+            for (const char *name : {"refreshButton", "addButton", "moreButton", "sourcesButton", "markViewReadButton",
+                                     "readButton", "starButton", "copyLinkButton", "openOriginalButton"}) {
+                QQmlProperty delay(find(name), "ToolTip.delay", qmlContext(find(name)));
+                QCOMPARE(delay.read().toInt(), 500);
+                QCOMPARE(QQmlProperty(find(name), "ToolTip.timeout", qmlContext(find(name))).read().toInt(), -1);
+                QVERIFY(delay.write(0));
+            }
+            const auto problemWith = [&](const char *name, const QString &text) -> QString {
+                QQuickItem *button = find(name);
+                // Again each time, as the button may still be moving to its place.
+                if (!QTest::qWaitFor([&] {
+                        QTest::mouseMove(loaded.window, scene(button).center().toPoint());
+                        return tip->property("visible").toBool() && tip->property("text").toString() == text;
+                    }, 2000))
+                    return "no tip";
+                auto *box = tip->property("background").value<QQuickItem *>();
+                if (!QRectF(QPointF(), QSizeF(loaded.window->size())).contains(scene(box)))
+                    return "outside the window";
+                if (scene(box).intersects(scene(button)))
+                    return "over its button";
+                const QColor words = tip->property("contentItem").value<QQuickItem *>()->property("color").value<QColor>();
+                if (Theme::contrast(words, box->property("color").value<QColor>()) < 4.5)
+                    return "hard to read";
+                return {};
+            };
+            const auto problems = [&](const QList<std::pair<const char *, QString>> &tips) {
+                QStringList found;
+                for (const auto &[name, text] : tips) {
+                    const QString problem = problemWith(name, text);
+                    if (!problem.isEmpty())
+                        found << name + (": " + problem);
+                }
+                return found.join(", ");
+            };
+            loaded.backend->settings()->setShowSources(true);
+            QVERIFY(!find("readButton")->isEnabled());
+            QCOMPARE(problems({{"readButton", "Mark read (M)"},
+                               {"starButton", "Star (S)"},
+                               {"copyLinkButton", "Copy the article's link (C)"},
+                               {"openOriginalButton", "Open the original in the browser (O)"}}),
+                     QString());
+            loaded.backend->selectArticle(0);
+            QTRY_VERIFY(loaded.backend->articleRead());
+            for (const bool sources : {true, false}) {
+                loaded.backend->settings()->setShowSources(sources);
+                QTRY_COMPARE(find("articleList")->x() > 0, sources);
+                QCOMPARE(problems({{"refreshButton", "Refresh all feeds (Ctrl+R)"},
+                                   {"addButton", "Add a feed (Ctrl+N)"},
+                                   {"moreButton", "Menu (F10)"},
+                                   {"sourcesButton", "Show or hide the sources (F9)"},
+                                   {"markViewReadButton", "Mark everything in the view read (Ctrl+Shift+A)"},
+                                   {"readButton", "Mark unread (M)"},
+                                   {"starButton", "Star (S)"},
+                                   {"copyLinkButton", "Copy the article's link (C)"},
+                                   {"openOriginalButton", "Open the original in the browser (O)"}}),
+                         QString());
+            }
+            // A click that opens a dialog does not leave the tip over it.
+            QCOMPARE(problems({{"addButton", "Add a feed (Ctrl+N)"}}), QString());
+            QTest::mouseClick(loaded.window, Qt::LeftButton, {}, scene(find("addButton")).center().toPoint());
+            QTRY_VERIFY(loaded.window->findChild<QObject *>("addFeedDialog")->property("opened").toBool());
+            QTRY_VERIFY(!tip->property("visible").toBool());
+        }
+    }
+
+    // At the window's smallest size the headers' buttons keep their size
+    // beside the titles, inside their panes, in every language and with the
+    // sources hidden.
+    void headersFitTheSmallestWindow_data()
+    {
+        QTest::addColumn<QString>("language");
+        for (const char *language : {"en", "da", "pt", "pt-BR", "ru"})
+            QTest::newRow(language) << language;
+    }
+
+    void headersFitTheSmallestWindow()
+    {
+        QFETCH(QString, language);
+        QTemporaryDir dir;
+        const EnvironmentGuard guard({"READSTR_HOME"});
+        qputenv("READSTR_HOME", dir.path().toUtf8());
+        const LanguageGuard restore;
+        seedLibrary();
+        write(dir.path() + "/language", language.toUtf8());
+        QTest::failOnWarning(QRegularExpression("Binding loop|qrc:/"));
+        LoadedWindow loaded(dir.path() + "/language");
+        QVERIFY(loaded.window);
+        QVERIFY(QTest::qWaitForWindowExposed(loaded.window));
+        loaded.window->resize(loaded.window->minimumSize());
+        QTRY_COMPARE(loaded.window->width(), loaded.window->minimumWidth());
+        const auto find = [&](const char *name) { return loaded.window->findChild<QQuickItem *>(name); };
+        const auto scene = [](QQuickItem *item) {
+            return item->mapRectToScene(QRectF(0, 0, item->width(), item->height()));
+        };
+        for (const bool shown : {true, false}) {
+            loaded.backend->settings()->setShowSources(shown);
+            QCOMPARE(find("sourcePane")->isVisible(), shown);
+            QTRY_COMPARE(scene(find("articleList")).left() > 0, shown);
+            QTRY_COMPARE(scene(find("readerPane")).right(), qreal(loaded.window->width()));
+            const QList<std::pair<QQuickItem *, QStringList>> panes{
+                {find(shown ? "sourcePane" : "articleList"), {"refreshButton", "addButton", "moreButton"}},
+                {find("articleList"), {"sourcesButton", "viewTitle", "markViewReadButton"}},
+                {find("readerPane"), {"readButton", "starButton", "copyLinkButton", "openOriginalButton"}},
+            };
+            QList<QRectF> placed;
+            for (const auto &[pane, names] : panes)
+                for (const QString &name : names) {
+                    const QRectF area = scene(find(name.toUtf8().constData()));
+                    QVERIFY2(scene(pane).contains(area), qPrintable(name));
+                    QVERIFY2(area.width() >= 36, qPrintable(name));
+                    for (const QRectF &other : std::as_const(placed))
+                        QVERIFY2(!other.adjusted(0.5, 0.5, -0.5, -0.5).intersects(area), qPrintable(name));
+                    placed << area;
+                }
+            // "All articles" and "Readstr" are whole; widths mean nothing
+            // without a real font.
+            if (!QFontInfo(QGuiApplication::font()).family().isEmpty()) {
+                QCOMPARE(cutShort(find("viewTitle")), QStringList());
+                if (shown)
+                    QCOMPARE(cutShort(find("sourcesTitle")), QStringList());
+            }
+        }
     }
 
     // F10 leaves the menu shut while a dialog or the shortcuts are open, or
@@ -8615,10 +9206,10 @@ private slots:
         QCOMPARE(run({"settings"}, out, err), 0);
         // Every setting, a feed's own choice of images as an object, {}
         // while no feed has one.
-        QCOMPARE(out, QString("feedRemoteImages {}\nloadRemoteImages false\n"));
+        QCOMPARE(out, QString("feedRemoteImages {}\nloadRemoteImages false\nshowSources true\n"));
         out.clear();
         QCOMPARE(run({"settings", "--json"}, out, err), 0);
-        QCOMPARE(out, QString("{\"feedRemoteImages\":{},\"loadRemoteImages\":false}\n"));
+        QCOMPARE(out, QString("{\"feedRemoteImages\":{},\"loadRemoteImages\":false,\"showSources\":true}\n"));
         QVERIFY(!QFileInfo::exists(dir.path() + "/config/settings.json"));
 
         out.clear();
@@ -8627,7 +9218,7 @@ private slots:
         QVERIFY(Settings().loadRemoteImages());
         QCOMPARE(mode(dir.path() + "/config/settings.json"), 0600);
         QCOMPARE(run({"settings", "--json"}, out, err), 0);
-        QCOMPARE(out, QString("{\"feedRemoteImages\":{},\"loadRemoteImages\":true}\n"));
+        QCOMPARE(out, QString("{\"feedRemoteImages\":{},\"loadRemoteImages\":true,\"showSources\":true}\n"));
 
         for (const QStringList &bad : {QStringList{"settings", "set", "loadRemoteImages", "yes"},
                                        QStringList{"settings", "set", "nope", "true"},
@@ -8646,7 +9237,7 @@ private slots:
         out.clear();
         err.clear();
         QCOMPARE(run({"settings"}, out, err), 1);
-        QCOMPARE(out, QString("feedRemoteImages {}\nloadRemoteImages false\n"));
+        QCOMPARE(out, QString("feedRemoteImages {}\nloadRemoteImages false\nshowSources true\n"));
         QVERIFY2(err.contains("these are the defaults"), qPrintable(err));
         QCOMPARE(run({"settings", "set", "loadRemoteImages", "true"}, out, err), 0);
         QVERIFY(Settings().loadRemoteImages());
@@ -8660,7 +9251,7 @@ private slots:
         QCOMPARE(Settings().feedRemoteImages(), (QJsonObject{{"https://b.invalid/feed", true}}));
         out.clear();
         QCOMPARE(run({"settings"}, out, err), 0);
-        QCOMPARE(out, QString("feedRemoteImages {\"https://b.invalid/feed\":true}\nloadRemoteImages true\n"));
+        QCOMPARE(out, QString("feedRemoteImages {\"https://b.invalid/feed\":true}\nloadRemoteImages true\nshowSources true\n"));
         err.clear();
         QCOMPARE(run({"settings", "set", "feedRemoteImages", "{\"https://b.invalid/feed\": \"yes\"}"}, out, err), 1);
         QCOMPARE(err, QString("readstr settings: feedRemoteImages takes a JSON object of feed URLs to true or false, "
@@ -8677,7 +9268,7 @@ private slots:
         QCOMPARE(Settings().feedRemoteImages(), (QJsonObject{{odd, true}}));
         out.clear();
         QCOMPARE(run({"settings"}, out, err), 0);
-        QCOMPARE(out, QString("feedRemoteImages {\"https://x.invalid/  feed\":true}\nloadRemoteImages true\n"));
+        QCOMPARE(out, QString("feedRemoteImages {\"https://x.invalid/  feed\":true}\nloadRemoteImages true\nshowSources true\n"));
         out.clear();
         QCOMPARE(run({"settings", "--json"}, out, err), 0);
         QCOMPARE(QJsonDocument::fromJson(out.toUtf8()).object().value("feedRemoteImages").toObject(),
@@ -10593,24 +11184,8 @@ private slots:
         // fixed before the first engine loads the controls, so outside it
         // this test runs again in a process of its own that starts in it.
         if (QQuickStyle::name() != "Material") {
-            // A process asked for Material that still lacks it would start
-            // another, and that one another, so it fails instead.
-            if (qgetenv("QT_QUICK_CONTROLS_STYLE") == "Material")
-                QFAIL("the Material style did not load");
-            QProcess child;
-            QProcessEnvironment environment = QProcessEnvironment::systemEnvironment();
-            environment.insert("QT_QUICK_CONTROLS_STYLE", "Material");
-            child.setProcessEnvironment(environment);
-            child.setProcessChannelMode(QProcess::MergedChannels);
-            child.start(QCoreApplication::applicationFilePath(), {QTest::currentTestFunction()});
-            const bool finished = child.waitForFinished(120000);
-            if (!finished) {
-                child.kill();
-                child.waitForFinished();
-            }
-            const QByteArray output = child.readAll();
-            QVERIFY2(finished, output.constData());
-            QVERIFY2(child.exitStatus() == QProcess::NormalExit && child.exitCode() == 0, output.constData());
+            const QString problem = runAgainInMaterial();
+            QVERIFY2(problem.isEmpty(), qPrintable(problem));
             return;
         }
         QTemporaryDir dir;
@@ -10855,7 +11430,7 @@ private slots:
         QVERIFY(menuItem && menuItem->property("mirrored").toBool());
         QVERIFY(QMetaObject::invokeMethod(menu, "close"));
         QTRY_VERIFY(!menu->property("visible").toBool());
-        // F10 opens it under the ⋮ button, from the button's right edge.
+        // F10 opens it under the ☰ button, from the button's right edge.
         QTest::keyClick(loaded.window, Qt::Key_F10);
         QTRY_VERIFY(menu->property("opened").toBool());
         QQuickItem *menuBackground = menu->property("background").value<QQuickItem *>();
@@ -13424,7 +13999,7 @@ private slots:
         }
     }
 
-    // The ⋮ menu opens the rules editor, which adds, edits, turns off,
+    // The ☰ menu opens the rules editor, which adds, edits, turns off,
     // reorders, and deletes rules from the keyboard and the mouse, refuses
     // a hostile pattern with the reason, and asks before a new mark-read
     // rule marks the library; the window's letters stay quiet meanwhile.
@@ -37068,7 +37643,8 @@ fi
         QCOMPARE(QDir(dir.path() + "/config").entryList(QDir::Files), QStringList({"settings.json"}));
         // As after a restart.
         QVERIFY(Settings().loadRemoteImages());
-        QCOMPARE(Settings().all(), QJsonObject({{"loadRemoteImages", true}, {"feedRemoteImages", QJsonObject()}}));
+        QCOMPARE(Settings().all(), QJsonObject({{"loadRemoteImages", true}, {"feedRemoteImages", QJsonObject()},
+                                                {"showSources", true}}));
 
         // A newer version's keys survive a change.
         write(path, "{\"loadRemoteImages\": true, \"future\": [1, 2]}");
@@ -37218,7 +37794,7 @@ fi
         QCOMPARE(mode(path), 0600);
         QCOMPARE(readObject(path), (QJsonObject{{"loadRemoteImages", true},
                                                 {"feedRemoteImages", QJsonObject{{a, false}, {b, false}}}}));
-        QCOMPARE(Settings().all(), (QJsonObject{{"loadRemoteImages", true},
+        QCOMPARE(Settings().all(), (QJsonObject{{"loadRemoteImages", true}, {"showSources", true},
                                                 {"feedRemoteImages", QJsonObject{{a, false}, {b, false}}}}));
         Settings().clearFeedRemoteImages(a);
         QCOMPARE(Settings().feedRemoteImages(), (QJsonObject{{b, false}}));
@@ -38465,6 +39041,66 @@ fi
                      qPrintable(why.value(urls.at(i).toString())));
         QCOMPARE(why.value(urls.at(3).toString()), QString("past the 0.244 MiB fetched at once"));
         QVERIFY(server.requests.size() <= 4);
+    }
+
+    // Showing or hiding the sources never replaces a settings file that
+    // cannot be read, and the feeds' choices in it; it holds for the
+    // session, and is saved with the next change once the file reads again.
+    void showSourcesLeavesAnUnreadableFileAlone()
+    {
+        QTemporaryDir dir;
+        const EnvironmentGuard guard({"READSTR_HOME"});
+        qputenv("READSTR_HOME", dir.path().toUtf8());
+        const QString path = dir.path() + "/config/settings.json";
+        const QString feed = "https://a.invalid/feed";
+        const QByteArray good = "{\"feedRemoteImages\":{\"https://a.invalid/feed\":false},\"loadRemoteImages\":true}";
+        const QByteArray corrupt = good.chopped(1) + ",}";
+        const auto contents = [&path] {
+            QFile file(path);
+            return file.open(QIODevice::ReadOnly) ? file.readAll() : QByteArray();
+        };
+        QVERIFY(QDir().mkpath(dir.path() + "/config"));
+        write(path, corrupt);
+        Settings settings;
+        QVERIFY(settings.unreadable());
+        QSignalSpy changed(&settings, &Settings::showSourcesChanged);
+        settings.setShowSources(false);
+        QVERIFY(!settings.showSources());
+        settings.setShowSources(true);
+        QVERIFY(settings.showSources());
+        settings.setShowSources(false);
+        QCOMPARE(changed.size(), 3);
+        QCOMPARE(contents(), corrupt);
+        QVERIFY(settings.unreadable());
+
+        // Read again, still unreadable and then mended, it stays hidden.
+        write(path, corrupt + " ");
+        QTest::qWait(200);
+        QVERIFY(!settings.showSources());
+        write(path, good);
+        QTRY_VERIFY(!settings.unreadable());
+        QVERIFY2(settings.error().isEmpty(), qPrintable(settings.error()));
+        QVERIFY(!settings.showSources());
+        QVERIFY(!settings.loadRemoteImagesFor(feed));
+        QCOMPARE(changed.size(), 3);
+        QCOMPARE(contents(), good);
+
+        // Now a change is saved, with the rest of the file.
+        settings.setShowSources(true);
+        QCOMPARE(readObject(path), (QJsonObject{{"feedRemoteImages", QJsonObject{{feed, false}}},
+                                                {"loadRemoteImages", true}, {"showSources", true}}));
+
+        // Unreadable since it was last read, before the window has heard.
+        write(path, corrupt);
+        settings.setShowSources(false);
+        QVERIFY(!settings.showSources());
+        QVERIFY(settings.unreadable());
+        QCOMPARE(contents(), corrupt);
+
+        // The CLI sets it as it does every key, replacing the file.
+        QString out, err;
+        QCOMPARE(run({"settings", "set", "showSources", "false"}, out, err), 0);
+        QCOMPARE(readObject(path), (QJsonObject{{"showSources", false}}));
     }
 
     // A running window follows the settings changed elsewhere, and a

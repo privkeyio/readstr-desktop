@@ -34,6 +34,8 @@ QJsonValue Settings::defaultValue(const QString &key) {
         return false;
     if (key == QLatin1String(feedRemoteImagesKey))
         return QJsonObject();
+    if (key == QLatin1String(showSourcesKey))
+        return true;
     return QJsonValue(QJsonValue::Undefined);
 }
 
@@ -47,6 +49,7 @@ QJsonObject Settings::all() const {
     QJsonObject known;
     known.insert(QLatin1String(loadRemoteImagesKey), loadRemoteImages());
     known.insert(QLatin1String(feedRemoteImagesKey), feedRemoteImages());
+    known.insert(QLatin1String(showSourcesKey), showSources());
     return known;
 }
 
@@ -144,11 +147,14 @@ QJsonObject Settings::withUnsaved(QJsonObject values) const {
 void Settings::apply(const QJsonObject &values) {
     const bool loadedRemoteImages = loadRemoteImages();
     const QJsonObject feedsBefore = feedRemoteImages();
+    const bool shownSources = showSources();
     m_values = withUnsaved(values);
     if (loadRemoteImages() != loadedRemoteImages)
         emit loadRemoteImagesChanged();
     if (feedRemoteImages() != feedsBefore)
         emit feedRemoteImagesChanged();
+    if (showSources() != shownSources)
+        emit showSourcesChanged();
 }
 
 void Settings::setError(const QString &error, bool unreadable) {
@@ -244,6 +250,18 @@ bool Settings::change(const QString &key, const QJsonValue &value, const QString
 }
 
 void Settings::setLoadRemoteImages(bool on) { change(QLatin1String(loadRemoteImagesKey), on); }
+
+void Settings::setShowSources(bool on) {
+    const QString key = QLatin1String(showSourcesKey);
+    QJsonObject values;
+    QString error;
+    if (read(&values, &error)) {
+        change(key, on);
+        return;
+    }
+    m_unsaved.insert(key, on);
+    reload();
+}
 
 void Settings::setFeedRemoteImages(const QString &feedUrl, bool load) { changeFeedRemoteImages(feedUrl, load); }
 

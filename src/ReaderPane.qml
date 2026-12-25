@@ -26,7 +26,21 @@ Rectangle {
 
     // A new article starts at its top.
     property var shownId: backend.articleId
-    onShownIdChanged: flick.contentY = 0
+    onShownIdChanged: {
+        flick.contentY = 0
+        copied.stop()
+    }
+
+    function copyLink() {
+        if (backend.copyArticleLink())
+            copied.restart()
+    }
+
+    // While it runs, the copy button says the link was copied.
+    Timer {
+        id: copied
+        interval: 2000
+    }
 
     // A video's length as h:mm:ss (m:ss under an hour), in the locale's digits.
     function formatDuration(seconds) {
@@ -41,9 +55,79 @@ Rectangle {
                          : number(minutes) + ":" + padded(rest)
     }
 
+    // What to do with the article, which scrolls under it.
+    RowLayout {
+        id: actions
+        objectName: "articleActions"
+        anchors.top: parent.top
+        anchors.left: parent.left
+        anchors.right: parent.right
+        anchors.leftMargin: 4
+        anchors.rightMargin: 4
+        height: 48
+        spacing: 0
+
+        Item { Layout.fillWidth: true }
+
+        // The dot of an unread article, as in the list.
+        IconButton {
+            objectName: "readButton"
+            icon.source: backend.hasArticle && !backend.articleRead ? "qrc:/icons/circle-filled.svg" : "qrc:/icons/circle.svg"
+            name: qsTr("Mark read or unread")
+            tip: backend.articleRead ? qsTr("Mark unread (M)") : qsTr("Mark read (M)")
+            enabled: backend.hasArticle
+            checkable: true
+            on: backend.articleRead
+            accented: !backend.articleRead
+            onClicked: backend.toggleRead()
+        }
+
+        IconButton {
+            objectName: "starButton"
+            icon.source: backend.articleStarred ? "qrc:/icons/star-filled.svg" : "qrc:/icons/star.svg"
+            name: qsTr("Star or unstar")
+            tip: backend.articleStarred ? qsTr("Unstar (S)") : qsTr("Star (S)")
+            enabled: backend.hasArticle
+            checkable: true
+            on: backend.articleStarred
+            accented: backend.articleStarred
+            onClicked: backend.toggleStar()
+        }
+
+        IconButton {
+            objectName: "copyLinkButton"
+            icon.source: copied.running ? "qrc:/icons/check.svg" : "qrc:/icons/link.svg"
+            name: qsTr("Copy the article's link")
+            tip: copied.running ? qsTr("Link copied") : qsTr("Copy the article's link (C)")
+            enabled: backend.articleUrl !== ""
+            accented: copied.running
+            onClicked: pane.copyLink()
+        }
+
+        IconButton {
+            objectName: "openOriginalButton"
+            icon.source: "qrc:/icons/open.svg"
+            name: qsTr("Open the original in the browser")
+            tip: qsTr("Open the original in the browser (O)")
+            enabled: backend.articleUrl !== ""
+            onClicked: backend.openOriginal()
+        }
+    }
+
+    Rectangle {
+        anchors.top: actions.bottom
+        width: parent.width
+        height: 1
+        z: 1
+        color: Qt.alpha(theme.foreground, 0.1)
+    }
+
     Flickable {
         id: flick
-        anchors.fill: parent
+        anchors.top: actions.bottom
+        anchors.bottom: parent.bottom
+        anchors.left: parent.left
+        anchors.right: parent.right
         visible: backend.hasArticle
         clip: true
         contentWidth: width
