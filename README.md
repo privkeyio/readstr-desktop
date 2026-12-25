@@ -172,8 +172,10 @@ Favorites view, unread or read ones, newest or oldest first, and, when it
 has keywords, only articles whose title, summary, text (without its
 markup), or author holds one of them, ignoring case, and whose title, text,
 or author holds none of its mute words, as in the web app (which does not
-look in the summary at all; here it is looked in for the keywords only, so a
-view lists more, never less). Up to 50 keywords and 50 mute words of 200
+look in the summary at all; here it is looked in for the keywords only, which
+can only add articles to a view). Text the reader leaves out, such as a
+form's or a button's, is not looked in for keywords or mute words, though the
+web app does. Up to 50 keywords and 50 mute words of 200
 characters each count, as in the web app. The keywords are looked for in the
 view's first 20,000 articles (in its order) at most, so that even a view of
 rare words over a large library lists at once; when that leaves some
