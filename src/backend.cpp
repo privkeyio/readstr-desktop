@@ -829,8 +829,8 @@ void Backend::updateIcons(const QList<Feed> &feeds, bool enabled) {
     const bool all = m_settings.loadRemoteImages();
     const QJsonObject own = m_settings.feedRemoteImages();
     for (const Feed &feed : feeds) {
-        // A feed an undo is putting back is in the library before its own
-        // choice is in the settings, so until the undo is done it has none.
+        // A feed an undo is putting back is in the library before an Always
+        // of its own is back in the settings, so it waits for the undo.
         if (m_unsubscribed.contains(feed.id) || !own.value(feed.url).toBool(all))
             continue;
         QUrl url = iconUrl(feed);
@@ -1955,7 +1955,7 @@ void Backend::removeSubscription(qint64 feedId, const QString &title, const QStr
             // keep a list of feeds long gone, once it is gone: until then
             // its articles may still be shown, as that choice has them. What
             // the file holds then, rather than what was last read from it,
-            // is what an undo puts back.
+            // is what an undo puts back. Never stays in the settings.
             if (!result.error.isEmpty() || result.skipped)
                 return QString();
             *images = m_settings.takeFeedRemoteImages(url);
@@ -2015,7 +2015,7 @@ void Backend::restoreSubscription(qint64 feedId, const QString &url,
             // Back with the feed, and only once the feed is.
             if (*skipped || !result.error.isEmpty() || !*images)
                 return QString();
-            m_settings.setFeedRemoteImages(url, **images);
+            m_settings.restoreFeedRemoteImages(url, **images);
             return m_settings.feedSaveError(url);
         });
 }

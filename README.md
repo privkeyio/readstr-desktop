@@ -109,7 +109,9 @@ loaded. **Load remote images** (in
 shows the feeds' icons in the sources pane.
 **Remote images** on a feed's right-click menu overrides that for the
 feed's articles and its icon: **Always** or **Never** load them, or **Default** to
-follow the setting; unsubscribing forgets the choice.
+follow the setting. Unsubscribing forgets **Always**, which an undo brings
+back, but keeps **Never**: the feed still has it if you subscribe to the same
+address again, until you change it in that menu.
 Of the articles' images only the open one's are fetched, never those of the
 list, and leaving the article drops the fetches still on their way. They
 come through the same guarded fetcher as video thumbnails (see Limits), are

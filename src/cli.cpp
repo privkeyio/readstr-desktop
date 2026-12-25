@@ -411,12 +411,12 @@ int unsubscribe(const QString &command, const QStringList &arguments, QTextStrea
     if (!feed || !store.removeFeed(id))
         return fail(command, store.lastError(), err);
     markSubscriptionsPending(command, store, err);
-    // As in the window, the feed's own choice of images goes with it. The
-    // feed is gone either way, so a failed write is said but is not a
-    // failure; a choice left behind would apply to the feed if subscribed
-    // to again.
+    // As in the window, the feed's own choice of images goes with it, unless
+    // it is never to load them. The feed is gone either way, so a failed
+    // write is said but is not a failure; a choice left behind would apply
+    // to the feed if subscribed to again.
     Settings settings;
-    settings.clearFeedRemoteImages(feed->url);
+    settings.takeFeedRemoteImages(feed->url);
     if (!settings.error().isEmpty())
         err << "readstr " << command << ": cannot forget the feed's choice of images: "
             << printable(settings.error()) << "\n";

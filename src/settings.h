@@ -59,12 +59,17 @@ public:
     // own choice, else loadRemoteImages().
     bool loadRemoteImagesFor(const QString &feedUrl) const;
     Q_INVOKABLE void setFeedRemoteImages(const QString &feedUrl, bool load);
-    // Back to following loadRemoteImages, as for a feed unsubscribed from.
+    // Back to following loadRemoteImages.
     Q_INVOKABLE void clearFeedRemoteImages(const QString &feedUrl);
-    // Clears it, returning the choice it cleared: the file's as it is now,
-    // under what this session could not save, which may be newer than what
-    // feedRemoteImages() last read.
+    // Clears it for a feed unsubscribed from, returning the choice it
+    // cleared: the file's as it is now, under what this session could not
+    // save, which may be newer than what feedRemoteImages() last read. A
+    // feed set to never stays so, and nothing is returned: gone from here,
+    // that choice could be lost before an undo has the feed back.
     std::optional<bool> takeFeedRemoteImages(const QString &feedUrl);
+    // Puts back what takeFeedRemoteImages() returned, unless the feed was
+    // set to never since.
+    void restoreFeedRemoteImages(const QString &feedUrl, bool load);
     // Why the last change to the feed's own choice could not be saved, if
     // it is still unsaved, so that what changed it can say so.
     QString feedSaveError(const QString &feedUrl) const {
@@ -96,12 +101,13 @@ private:
     // a `feedUrl`, `key` is feedRemoteImagesKey and `value` that one feed's
     // entry, or undefined to remove it, set in the feeds as the file holds
     // them now, so that the entries changed elsewhere meanwhile are kept;
-    // what that entry was before goes into `previous`.
+    // what that entry was before goes into `previous`. With `keepNever`, an
+    // entry that is false stays.
     bool change(const QString &key, const QJsonValue &value, const QString &feedUrl = QString(),
-                QJsonValue *previous = nullptr);
+                QJsonValue *previous = nullptr, bool keepNever = false);
     // Sets, or with an undefined `load` removes, one feed's entry, and
     // returns what it was.
-    QJsonValue changeFeedRemoteImages(const QString &feedUrl, const QJsonValue &load);
+    QJsonValue changeFeedRemoteImages(const QString &feedUrl, const QJsonValue &load, bool keepNever = false);
     // The file's settings into `values`, an empty object when there is no
     // file; false, with the reason in `error`, when it cannot be read.
     bool read(QJsonObject *values, QString *error) const;

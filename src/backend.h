@@ -756,7 +756,8 @@ private:
     // Deletes the feed, keeping what it deletes in `snapshot` for an undo,
     // within the snapshot budget, and puts it back from there. The feed's
     // own choice of remote images, by its `url`, goes with it into
-    // `images`, and comes back with it.
+    // `images`, and comes back with it, unless it is Never, which stays in
+    // the settings (Settings::takeFeedRemoteImages()).
     void removeSubscription(qint64 feedId, const QString &title, const QString &url,
                             const std::shared_ptr<FeedSnapshot> &snapshot,
                             const std::shared_ptr<std::optional<bool>> &images,
