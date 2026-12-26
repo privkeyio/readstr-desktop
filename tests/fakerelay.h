@@ -48,6 +48,12 @@ public:
     QString closeWith;
     // Sends the events before the CLOSED of closeWith, in place of EOSE.
     bool closeAfterEvents = false;
+    // Refuses a REQ asking for one of these kinds as a relay that serves
+    // only some does, with this before the first such kind it names.
+    QSet<int> refuseKinds;
+    QString refuseWith = QStringLiteral("ERROR: bad req: filter validation failed: kind not allowed: ");
+    // Closes the connection after each of this many such refusals.
+    int dropRefusals = 0;
     // Answers as an honest relay does instead: for each filter, only the
     // events of its kinds (and d tags, when it names them), newest first,
     // and no more than its limit.
@@ -199,12 +205,22 @@ private:
 
     void respond(QWebSocket *socket, const QJsonArray &message) {
         const QString id = message.at(1).toString();
-        const auto sendClosed = [&] {
+        const auto sendClosed = [&](const QString &reason) {
             m_live.removeIf([socket, id](const Live &live) { return live.socket == socket && live.id == id; });
-            send(socket, {"CLOSED", id, closeWith});
+            send(socket, {"CLOSED", id, reason});
         };
+        for (qsizetype i = 2; i < message.size(); ++i)
+            for (const QJsonValue &kind : message.at(i).toObject().value(QStringLiteral("kinds")).toArray())
+                if (refuseKinds.contains(kind.toInt())) {
+                    sendClosed(refuseWith + QString::number(kind.toInt()));
+                    if (dropRefusals > 0) {
+                        --dropRefusals;
+                        socket->close();
+                    }
+                    return;
+                }
         if (!closeWith.isEmpty() && !closeAfterEvents)
-            return sendClosed();
+            return sendClosed(closeWith);
         QList<QJsonValue> answered;
         if (!honourFilters) {
             answered = events;
@@ -224,7 +240,7 @@ private:
             return;
         }
         if (!closeWith.isEmpty())
-            return sendClosed();
+            return sendClosed(closeWith);
         send(socket, {"EOSE", id});
         if (dropAfter && ++m_answered == dropAfter) {
             dropAfter = 0;

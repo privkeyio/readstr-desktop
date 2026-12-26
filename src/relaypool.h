@@ -11,6 +11,7 @@
 #include <QUrl>
 #include <functional>
 #include <memory>
+#include <optional>
 #include <utility>
 
 #include "nostrevent.h"
@@ -51,6 +52,14 @@ struct NostrQuery {
     // the start, as though one had answered already: for a follow-up to a
     // query that has been answered, which must not wait out a silent relay.
     bool startInGrace = false;
+    // When the grace period ends with a relay still connecting for the
+    // first time, waits, once, for the longest it may still take to connect
+    // (Limits::connectTimeoutMs) and the grace period again, so it ends up
+    // unreachable or heard: for a pull that decides what may be replaced.
+    // One that connected only during the grace period and has not answered
+    // gets, in the same wait, the grace period from when it connected.
+    // Nothing with startInGrace.
+    bool waitForConnecting = false;
     // When set, only events whose kind and d tag are one of these pairs,
     // asked for with one filter per pair. A careless relay may still send a
     // kind carrying another kind's d tag, which would take up the query's
@@ -66,6 +75,9 @@ struct NostrQuery {
 
     // The NIP-01 filters of its REQ: one, or one per pair of dTags.
     QList<QJsonObject> filters() const;
+    // The query without those of its kinds, or null when that leaves nothing
+    // to ask for.
+    std::optional<NostrQuery> without(const QSet<int> &refused) const;
 };
 
 struct NostrResult {
@@ -82,16 +94,28 @@ struct NostrResult {
     // anything this pull missed. Also counted: a relay named only in the
     // query's extraRelays, never the pool's own, that refused the
     // subscription with CLOSED "auth-required:" (NIP-42) or "restricted:"
-    // before sending any event, as it will not hand this app what it holds
-    // however long it waits; and one still connecting when a startInGrace
+    // before sending any event, or refused every kind asked for one by one
+    // (refusedKinds), as it will not hand this app what it holds however long
+    // it waits; and one still connecting when a startInGrace
     // query's grace ends, which may hold something the pull missed but is
     // let go so the pull does not wait on it, and as it never answered gets
     // no publish. Any other relay that did not answer is not counted.
     int unreachable = 0;
     // The relays that answered with EOSE, by RelayPool::relayKey(). Of the
     // relays not configured, a publish after the pull goes only to these,
-    // as any other may hold what it would replace unseen.
+    // as any other may hold what it would replace unseen; and so, of the
+    // configured ones too, does one of read articles or saved views.
     QSet<QString> answeredRelays;
+    // By kind, the relays that said they do not serve it, by relayKey(),
+    // and were asked again for the query's other kinds: only relays named in
+    // the query's extraRelays alone, as with `unreachable`. One among
+    // answeredRelays too answered in full for the rest, but it may still hold
+    // events of that kind it does not show, so none is published to it.
+    QHash<int, QSet<QString>> refusedKinds;
+    // The relays that keep the result from being settled, each with its
+    // reason, cleaned and cut but still the relay's own words, or empty for
+    // one that gave no answer in time.
+    QList<std::pair<QString, QString>> unanswered;
     // Set when no relay answered; the reasons, joined.
     QString error;
     // The events were cut off at the query's count or size cap.
@@ -106,14 +130,17 @@ struct NostrResult {
     // When the query went out.
     QDateTime startedAt;
     bool ok() const { return error.isEmpty(); }
-    // Every relay asked answered, nothing was cut off at a cap, and no hint
-    // was left out, so nothing they hold was missed.
-    bool complete() const { return ok() && answered == relays && !truncated && !deferred; }
+    // Every relay asked answered for every kind, nothing was cut off at a
+    // cap, and no hint was left out, so nothing they hold was missed.
+    bool complete() const {
+        return ok() && answered == relays && refusedKinds.isEmpty() && !truncated && !deferred;
+    }
     // Every relay that connected answered with EOSE, as the web app asks of
     // a pull before it publishes a replacement, and nothing was cut off or
     // left out. Only the relays someone else named that `unreachable` lets
-    // off are spared, which the web app never asks, and a publish after the
-    // pull does not reach them either, as they are not in answeredRelays.
+    // off are spared, or that refusedKinds does for a kind, which the web app
+    // never asks, and a publish after the pull does not reach them either, as
+    // they are not in answeredRelays, or are in refusedKinds.
     bool settled() const { return ok() && answered + unreachable == relays && !truncated && !deferred; }
 };
 
@@ -211,6 +238,9 @@ public:
     // relayUrl(relay) as a string: the relay's key, by which a query asks it
     // once.
     static QString relayKey(const QString &relay);
+    // `relay` for a message or the log: without its query and fragment, which
+    // may carry a token.
+    static QString shownRelay(const QString &relay);
 #ifdef READSTR_TESTS
     // Only in the test build: relays isPublicRelay() takes as public, as
     // they are written, so a FakeRelay on loopback can stand in for a relay
@@ -238,10 +268,12 @@ public:
     // runs later on this object's thread, once every relay has answered
     // with OK or given up, and never once the pool is gone. When given, `stillWanted` is asked as
     // each relay connects, right before the event is sent to it, and a
-    // false answer ends that relay unsent (PublishResult::cancelled).
+    // false answer ends that relay unsent (PublishResult::cancelled). With
+    // `only`, the relays whose relayKey() it lacks are left out, the pool's
+    // own too.
     void publish(const NostrEvent &event, const QStringList &extraRelays,
                  std::function<void(const PublishResult &)> done, std::function<bool()> stillWanted = {},
-                 HintSource source = HintSource::Others);
+                 HintSource source = HintSource::Others, const std::optional<QSet<QString>> &only = {});
 
 private:
     struct Batch;
@@ -249,12 +281,14 @@ private:
     class Publication;
     friend class Connection;
     void pump(const std::shared_ptr<Batch> &batch);
-    // `reached` is false for a relay that never connected; `refused` is set
-    // for one that closed the subscription with "auth-required:" or
-    // "restricted:" before any event, which counts as unreachable
+    // `error` is empty for a relay that answered. `reached` is false for one
+    // that never connected; `refused` is set for one that closed the
+    // subscription with "auth-required:" or "restricted:" before any event,
+    // or refused every kind, which counts as unreachable
     // (NostrResult::unreachable) only for a relay not the pool's.
+    // `refusedKinds` are the kinds it was not asked for in the end.
     void relayDone(const std::shared_ptr<Batch> &batch, int queryIndex, const QString &relay, const QString &error,
-                   bool reached, bool refused = false);
+                   bool reached, bool refused, const QSet<int> &refusedKinds);
     void startGrace(const std::shared_ptr<Batch> &batch, int queryIndex);
     void deliver(const std::shared_ptr<Batch> &batch, int queryIndex, const QString &error);
     // False when the event is forged; true when it was kept or is simply

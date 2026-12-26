@@ -84,6 +84,12 @@
     "many": "Не удалось обновить %Ln лент, в том числе %1",
     "other": "Не удалось обновить %Ln ленты, в том числе %1"
   },
+  "%Ln relays did not answer in full, among them %1": {
+    "one": "%Ln релей не ответил полностью: %1",
+    "few": "%Ln релея не ответили полностью, в том числе %1",
+    "many": "%Ln релеев не ответили полностью, в том числе %1",
+    "other": "%Ln релея не ответили полностью, в том числе %1"
+  },
   "%Ln new articles": {
     "one": "%Ln новая статья",
     "few": "%Ln новые статьи",
@@ -437,6 +443,7 @@
   "The view changed; try again": "Подборка изменилась; попробуйте ещё раз",
   "the last saved views applied here have not been pulled again yet, so they are not replaced": "последние применённые здесь сохранённые подборки ещё не получены заново, поэтому они не заменяются",
   "not every relay answered, so the saved views are not replaced": "ответили не все релеи, поэтому сохранённые подборки не заменяются",
+  "no answer in time": "нет ответа вовремя",
   "Set on the web": "Задано в веб-приложении",
   "the view has changed since": "подборка с тех пор изменилась",
   "the sync account changed": "аккаунт синхронизации сменился",

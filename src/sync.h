@@ -215,8 +215,15 @@ struct Outcome {
     // (NostrResult::settled()).
     bool settled = false;
     // The relays that answered the pull (NostrResult::answeredRelays), the
-    // only ones someone else named that the publish after it goes to.
+    // only ones someone else named that the publish after it goes to, and
+    // the only ones at all for read articles and saved views.
     QSet<QString> answeredRelays;
+    // Of those, the ones that do not serve a kind, which it does not go to
+    // (NostrResult::refusedKinds).
+    QHash<int, QSet<QString>> refusedKinds;
+    // The relays that keep the pull from being settled, and why
+    // (NostrResult::unanswered).
+    QList<std::pair<QString, QString>> unanswered;
     // Set when nothing could be pulled or saved.
     QString error;
 };
@@ -250,8 +257,14 @@ Outcome apply(Store &store, const SyncAccount &account, const NostrResult &resul
 // Why `kind` must not be published after the pull of `outcome`, or empty:
 // one that not every relay answered in full may have missed a newer read
 // status or saved views from another device, which publishing would
-// replace, as on the web.
+// replace, as on the web. Those go only to the relays that answered for the
+// kind, so they wait too when there is none.
 QString unsettledHold(const Outcome &outcome, int kind);
+// The first few relays unsettledHold() waits for, each with its reason, for
+// the same message, or empty when only a cap cut the pull off, or the rest
+// could not be reached. Plain text from the relays, cut and without control
+// characters.
+QString unansweredRelays(const Outcome &outcome);
 
 // Kind 30406's content as the web app's viewListSchema and normalizeViews
 // take it: null when it does not fit, else at most maxViews views, each
