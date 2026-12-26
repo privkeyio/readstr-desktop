@@ -1,30 +1,40 @@
-# v0.5.0
+# v0.5.1
 
-The sixth release of Readstr for Omarchy, a native desktop feed reader built
-with C++ and Qt Quick. The list shows the start of each article, feeds can
-show their sites' icons, the panes have buttons for common actions, and the
-sources can be hidden. `readstr version` reports 0.5.0.
-
-**If "Load remote images" is on, or a feed is set to "Always" load them,
-Readstr now also fetches feed icons.** Each time the window opens, it asks the
-site of every feed whose remote images are loaded, and whose icon it does not
-have yet, for `/favicon.ico`, which tells the site that someone follows the
-feed. A site with no icon Readstr can read is asked again at every start. To
-prevent that, before you update, turn the setting off and set no feed to
-"Always". From 0.3.0 or later you can instead set **Remote images** on a feed's
-right-click menu to **Never**, for that feed alone. Its articles' images then
-stay links too. With the setting off, which is the default, and no feed set to
-"Always", no icon is fetched.
+The seventh release of Readstr for Omarchy, a native desktop feed reader built
+with C++ and Qt Quick. It is a small release of fixes: a relay that does not
+serve saved views no longer keeps yours from being published, Readstr says
+which relays did not answer, and an older choice about remote images that could
+not be saved now gives way to a newer one in most cases. `readstr version`
+reports 0.5.1.
 
 **Quit Readstr before you update, or restart it right after.** A window left
-running stays the version it was. From 0.4.1 the library is not affected:
-0.5.0 uses the same schema (26), so there is nothing to update, and 0.4.1 can
-still open it afterwards. A 0.4.1 window still forgets a feed's "Never" when
-you unsubscribe in it.
+running stays the version it was. From 0.4.1 or 0.5.0 the library is not
+affected: 0.5.1 uses the same schema (26), so there is nothing to update, and
+both can still open it afterwards. But an older window, or an older `readstr`
+command still running, does not take the lock that 0.5.1 takes to change the
+settings, so if both change a setting at the same moment, one of the changes
+can be lost. An older window also publishes by its old rules (see "Sync"
+below), and one of 0.4.1 or earlier still forgets a feed's "Never" when you
+unsubscribe in it.
 
-From 0.4.0 or earlier, the first time 0.5.0 opens a library it moves it to
-schema version 26, as 0.4.1 did. What a window left running does then depends
-on its version:
+**From 0.4.1 or earlier: if "Load remote images" is on, or a feed is set to
+"Always" load them, Readstr now also fetches feed icons,** as it has since
+0.5.0. Each time the window opens, it asks the site of every feed whose remote
+images are loaded, and whose icon it does not have yet, for `/favicon.ico`,
+which tells the site that someone follows the feed. A site with no icon Readstr
+can read is asked again at every start. To prevent that, before you update,
+turn the setting off and set no feed to "Always". From 0.3.0 or later you can
+instead set **Remote images** on a feed's right-click menu to **Never**, for
+that feed alone. Its articles' images then stay links too. With the setting
+off, which is the default, and no feed set to "Always", no icon is fetched.
+Also since 0.5.0, a feed set to "Never" stays so after you unsubscribe, so
+Readstr keeps its address in its settings file; the
+[0.5.0 release notes](https://github.com/privkeyio/readstr-desktop/releases/tag/v0.5.0)
+say how to remove it, and list what else changed in that release.
+
+From 0.4.0 or earlier, the first time 0.5.1 opens a library it moves it to
+schema version 26, as 0.4.1 and 0.5.0 did. What a window left running does then
+depends on its version:
 
 - 0.4.0 notices, and stops writing. It still shows what is there, but it saves
   no new articles, and a change you make, such as starring an article, fails
@@ -50,70 +60,52 @@ library afterwards, saying it "was written by a newer readstr". If you may
 want to go back to one of them, close Readstr and copy
 `~/.local/share/readstr` before you upgrade.
 
-## Changes since v0.4.1
+## Changes since v0.5.0
 
-The window:
+Sync:
 
-- The articles in the list show the first two lines of their text, as plain
-  text and without what the reader leaves out. One with no text shows its
-  summary.
-- Each feed has its site's icon before its name when its remote images are
-  loaded, or else the first letter of its name. See "Images" below.
-- The panes have buttons, each with a tip that names its key. Above the
-  sources: refresh all feeds, add a feed, and the menu, now `☰` instead of
-  `⋮`. Above the articles: show or hide the sources, and mark everything in
-  the view read. Above the article, where they stay as it scrolls: mark it
-  read or unread, star it, copy its link, and open the original.
-- `F9` shows or hides the sources, as do the button and the menu, and Readstr
-  remembers it. While they are hidden, their buttons sit above the articles,
-  and the keys that move in the sources or change them (`V`, `Shift+V`, `F2`,
-  `Delete`, `Alt+Up`, and `Alt+Down`) do nothing. `readstr settings` lists this
-  as `showSources`, which `readstr settings set showSources false` changes.
-- `C` copies the open article's link, without any user name or password in it.
-  The menu has it too.
-- The article's column is at most 680 pixels wide, down from 760, and its
-  lines are further apart.
-- The app icon is green instead of yellow.
+- A relay from your nprofile or your NIP-65 relay list that says it does not
+  serve one of the kinds Readstr syncs (strfry's `kind not allowed: 30406`,
+  for saved views) is asked again for the others, and gets what you publish of
+  those. Before, it was not asked again, and your saved views and read articles
+  were not published while it answered so. A relay that an author's nprofile
+  names is asked again in the same way when Readstr fetches that author's feed.
+  Readstr takes the relay at its word: if it does hold a newer version of that
+  kind from another device, Readstr does not see it, and what you publish to
+  the other relays can replace it without its changes.
+- When saved views or read articles wait because a relay did not answer, the
+  Sync dialog names up to three such relays, each with its reason, and stderr
+  lists them all. They no longer count as waiting when there is nothing new in
+  them to publish.
+- The pull waits for a relay that is still connecting, up to its 6 seconds to
+  connect and a few more to answer, so a slow one is less likely to hold your
+  saved views and read articles back. A sync can take a few seconds longer for
+  it. A relay the pull first finds in your relay list is not waited for this
+  way.
+- Saved views and read articles are published only to relays that answered the
+  pull just before. Before, one of the default relays (or of those in
+  `READSTR_RELAYS`) that could not be reached for the pull was sent them all
+  the same, and could lose a newer version from another device. The
+  subscription list still goes to every default relay.
+- When no relay that answered serves a kind, the sync says so as an error, and
+  `readstr sync` exits with 1. What you changed of that kind, the subscription
+  list included, is not published, but kept to be tried again after a later
+  sync.
+- The errors of a sync or a publish leave out what follows a `?` in a relay's
+  address, as it may hold a token.
 
-Images:
+Settings:
 
-- "Load remote images" in Settings now covers feed icons as well as the images
-  of the article you open. **Remote images** on a feed's right-click menu
-  overrides it for that feed's articles and icon alike: **Always**, **Never**,
-  or **Default** to follow the setting. Loading the images of one article
-  (`I`) fetches no icon. With images off for a feed, an icon that is already
-  cached is not shown either.
-- An icon is `/favicon.ico` at the site the feed names, or at the feed's own
-  address when it names none. Missing ones are fetched together, when the
-  window opens or remote images are turned on, never because you scroll to a
-  feed; a new feed's is fetched once you have subscribed and its site is known,
-  and one that could not be had is asked for again when you refresh that feed
-  on its own. A cached icon over 30 days old is removed when the window next
-  opens, or when the cache is trimmed before then, and fetched again. Nostr
-  authors have none.
-- Behind a SOCKS5 proxy that looks names up itself, such as Tor, only the icons
-  of .onion and .i2p sites are fetched, because checking the other sites would
-  send their names to your DNS.
-- A feed set to "Never" load remote images stays so after you unsubscribe, in
-  the window or with `readstr unsubscribe`, and has it again if you subscribe
-  to the same address. Before, the choice was forgotten, and the feed followed
-  the setting. "Always" is still forgotten, unless you undo the unsubscribe.
-  To remember "Never", Readstr keeps the feed's address in its settings file
-  after you unsubscribe, and `readstr settings` lists it. The file is
-  `~/.config/readstr/settings.json` by default,
-  `$XDG_CONFIG_HOME/readstr/settings.json` if `XDG_CONFIG_HOME` is set, or
-  `$READSTR_HOME/config/settings.json` if `READSTR_HOME` is set, which comes
-  first. To remove the address, subscribe again and choose **Default** before
-  you unsubscribe.
-
-Saved views:
-
-- A view's keywords and mute words are looked for in an article's text as the
-  reader shows it. A stray closing tag or a comment inside a word, such as
-  `cry</li>pto` with no list item open, no longer hides "crypto" from them, so
-  a feed cannot use one to get past your mute words. Text the reader leaves
-  out, such as a form's or a button's, is no longer looked in. A view may
-  therefore list some articles it did not before, or leave some out.
+- The window and `readstr settings set` can change settings at the same moment
+  without one losing the other's change. For that, Readstr keeps an empty file,
+  `.settings.json.lock`, beside `settings.json`, and locks it while it saves. A
+  change that cannot have the lock within a second is not saved, and Readstr
+  says so.
+- When the window could not save a choice about remote images, it keeps to it
+  and saves it with a later one, but now gives way to a different choice made
+  meanwhile with `readstr settings set` or in another window. Before, it could
+  write an "Always" that had failed over a newer "Never". "The window" under
+  "Known issues" has the cases it still cannot tell.
 
 ## What it does
 
@@ -157,7 +149,7 @@ Saved views:
 - Ships a bar widget for the Omarchy shell that shows the unread count and
   opens Readstr when clicked.
 
-See [README.md](https://github.com/privkeyio/readstr-desktop/blob/v0.5.0/README.md)
+See [README.md](https://github.com/privkeyio/readstr-desktop/blob/v0.5.1/README.md)
 for the details and the limits of each feature.
 
 ## Requirements
@@ -192,9 +184,9 @@ Readstr is not in the Omarchy package repository yet, so
 the package from the release's source code with makepkg:
 
 ```sh
-curl -L -o readstr-desktop-0.5.0.tar.gz https://github.com/privkeyio/readstr-desktop/archive/refs/tags/v0.5.0.tar.gz
-tar -xzf readstr-desktop-0.5.0.tar.gz
-cd readstr-desktop-0.5.0/pkgbuild
+curl -L -o readstr-desktop-0.5.1.tar.gz https://github.com/privkeyio/readstr-desktop/archive/refs/tags/v0.5.1.tar.gz
+tar -xzf readstr-desktop-0.5.1.tar.gz
+cd readstr-desktop-0.5.1/pkgbuild
 makepkg -si
 ```
 
@@ -230,7 +222,7 @@ The bar widget:
 The library:
 
 - 0.3.0 and older do not check for a newer library once they are running, so
-  one left open keeps writing after 0.5.0 has upgraded it. Quit it, or restart
+  one left open keeps writing after 0.5.1 has upgraded it. Quit it, or restart
   it. Articles it saved in between keep the old search words and filter
   results.
 
@@ -288,6 +280,23 @@ Sync:
   nos.lol, relay.snort.social), unless you set `READSTR_RELAYS`, plus at
   most 8 write relays from your NIP-65 relay list. It does not use the
   list's read relays, and it does not publish a relay list.
+- One relay can still keep your saved views and read articles from being
+  published, though not the subscription list: one that connects but does not
+  answer in time, or drops the connection; a default relay (or one in
+  `READSTR_RELAYS`) that refuses the request for any reason; or another relay
+  that refuses it for any reason but a kind it does not serve, in strfry's
+  words, or authentication (`auth-required:` or `restricted:`). The Sync dialog
+  names up to three of them. What to do depends on where the relay comes from,
+  which can be more than one of these:
+  - Your relay list: take it out there with another Nostr client.
+  - The nprofile you gave Readstr: enter your npub instead in the Sync dialog,
+    or run `readstr sync login` with it. Your signing key and what you chose to
+    publish stay as they are.
+  - The default relays: set `READSTR_RELAYS` to all the relays to ask instead,
+    separated by commas or spaces. It replaces the whole list, for the Nostr
+    authors you follow too. Readstr opened from the app launcher sees it only
+    if it is set in the environment of your session, not just in a terminal;
+    log out and in again after you set it there.
 - Saved views of one feed or one category made in the web app are listed
   greyed out and cannot be opened, because they name the feed or category by
   the web app's own ids. Such views cannot be made on the desktop either.
@@ -333,10 +342,19 @@ The window:
   its pages name one elsewhere, or when that file is of a kind Readstr does not
   read, such as SVG, or an ICO file that holds only bitmaps of 256 colours or
   fewer.
-- When the window could not save a feed's "Always", it keeps to it until it is
-  closed, and may save it later, even over a "Never" set meanwhile with
-  `readstr settings set`. Restart Readstr after such an error, and check the
-  feed's choice.
+- When the window could not save a choice about remote images, it can still
+  save it later over a newer one in these cases: the newer choice is the one
+  the settings file already held, so that making it again with `readstr
+  settings set` changes nothing there; the file could not be read when the save
+  failed, and the newer choice is not "Never"; or the unsaved choice is
+  "Never", and the newer one puts the feed back to "Default". If the file could
+  not be read, a "Never" in it also wins when it is the older one. Restart
+  Readstr after such an error, and check the choice. For "Load remote images"
+  itself, off counts as "Never".
+- Settings cannot be saved in a directory whose file system does not support
+  `flock`, as some network file systems do not. A change in the window then
+  lasts until you close it, and `readstr settings set` fails. 0.5.0 could save
+  there.
 - When a theme's text or accent colour is too close to its background,
   Readstr adjusts it to reach WCAG AA contrast, but dimmed secondary text,
   such as feed names, dates, and hints, is not adjusted and can fall below

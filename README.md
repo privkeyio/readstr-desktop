@@ -1025,7 +1025,7 @@ ISO 8601 (`2026-11-19T20:57:14Z`), and anything unknown is `null`.
 {"feedRemoteImages": {}, "loadRemoteImages": false, "showSources": true}
 
 // readstr version --json
-{"name": "readstr", "version": "0.5.0", "qt": "6.12.0"}
+{"name": "readstr", "version": "0.5.1", "qt": "6.12.0"}
 ```
 
 Article titles, summaries, and links come from the feeds themselves: treat
