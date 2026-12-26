@@ -247,7 +247,10 @@ struct Outcome {
 // maxViews with the remote ones first, so a full remote list drops the
 // views only here, and their mute words with them. A truncated result still
 // applies, but counts as a problem and is not recorded as the last sync, and
-// neither is one with a payload refused, though the kinds that fit apply.
+// neither is one with a payload refused, though the kinds that fit apply. A
+// kind every relay that answered refused (NostrResult::refusedKinds) is a
+// problem in the same way, and when that is all three, the pull failed: only
+// the relay list is taken from it.
 // beforeWrites runs after the first freshness check and before any write;
 // tests use it to commit a competing write in between.
 // The content of each kind's newest event the relays sent that is the last
@@ -257,8 +260,9 @@ Outcome apply(Store &store, const SyncAccount &account, const NostrResult &resul
 // Why `kind` must not be published after the pull of `outcome`, or empty:
 // one that not every relay answered in full may have missed a newer read
 // status or saved views from another device, which publishing would
-// replace, as on the web. Those go only to the relays that answered for the
-// kind, so they wait too when there is none.
+// replace, as on the web. Any kind, the subscription list too, waits when
+// every relay that answered refused it, as nothing was heard of what the
+// others hold.
 QString unsettledHold(const Outcome &outcome, int kind);
 // The first few relays unsettledHold() waits for, each with its reason, for
 // the same message, or empty when only a cap cut the pull off, or the rest

@@ -20168,6 +20168,17 @@ private slots:
         QVERIFY(!Sync::unsettledHold(outcome, Sync::viewsKind).isEmpty());
         QCOMPARE(Sync::unsettledHold(outcome, Sync::readStatusKind), QString());
         QCOMPARE(Sync::unsettledHold(outcome, Sync::subscriptionsKind), QString());
+        // The subscription list waits only when no relay that answered
+        // serves it, settled or not.
+        outcome.refusedKinds = {{Sync::subscriptionsKind, {"wss://a.example"}}};
+        for (const bool settled : {true, false}) {
+            outcome.settled = settled;
+            outcome.answeredRelays = {"wss://a.example"};
+            QCOMPARE(Sync::unsettledHold(outcome, Sync::subscriptionsKind),
+                     QString("no relay that answered serves the subscription list"));
+            outcome.answeredRelays << "wss://b.example";
+            QCOMPARE(Sync::unsettledHold(outcome, Sync::subscriptionsKind), QString());
+        }
 
         QTemporaryDir dir;
         Store store;
@@ -21355,11 +21366,82 @@ private slots:
         QVERIFY(backend.saveView("", form));
         QTRY_VERIFY_WITH_TIMEOUT(!backend.publishError().isEmpty(), 30000);
         QTRY_VERIFY_WITH_TIMEOUT(!backend.publishing(), 10000);
-        QVERIFY2(backend.publishError().contains("not every relay answered, so the saved views are not replaced"),
+        QVERIFY2(backend.publishError().contains("no relay that answered serves the saved views"),
                  qPrintable(backend.publishError()));
         QVERIFY(picky.published.isEmpty());
         QVERIFY(store.syncAccount().publishPending & publishBit(Sync::viewsKind));
         QVERIFY(store.syncAccount().publishPending & viewsEditedBit);
+    }
+
+    // With the configured relay out of reach and the only one that answered
+    // not serving the subscription list, the pull heard no list, so none
+    // replaces what the configured relay may hold, though it is up again by
+    // the publish. The change goes out once a pull has heard that relay.
+    void backendKeepsTheSubscriptionListPendingWhenNoRelayServedIt()
+    {
+        for (const QSet<int> &refused :
+             {QSet<int>{Sync::subscriptionsKind},
+              QSet<int>{Sync::subscriptionsKind, Sync::readStatusKind, Sync::viewsKind}}) {
+            QTemporaryDir dir;
+            FakeRelay picky, missed;
+            picky.honourFilters = missed.honourFilters = true;
+            picky.refuseKinds = refused;
+            missed.events = {syncEvent(Sync::subscriptionsKind, Sync::subscriptionsTag,
+                                       {{"rss", QJsonArray{"https://web.example.com/rss"}}, {"nostr", QJsonArray{}}},
+                                       QDateTime::currentSecsSinceEpoch() - 100)};
+            // Never answers the first connection, and passes later ones on.
+            QTcpServer late;
+            QVERIFY(late.listen(QHostAddress::LocalHost));
+            int opened = 0;
+            connect(&late, &QTcpServer::newConnection, &late, [&late, &missed, &opened] {
+                while (QTcpSocket *client = late.nextPendingConnection())
+                    if (++opened > 1)
+                        passOn(client, missed.serverPort());
+            });
+            const EnvironmentGuard guard({"READSTR_HOME"});
+            qputenv("READSTR_HOME", dir.path().toUtf8());
+            RelayPool::publicRelaysForTests = {picky.url()};
+            const auto unhook = qScopeGuard([] { RelayPool::publicRelaysForTests.clear(); });
+            seedLibrary();
+            Store store;
+            QVERIFY(store.open());
+            QVERIFY(store.setSyncAccount(syncNpub(), syncPubkey(), {picky.url()}));
+            QVERIFY(store.setPublishConfirmed(syncPubkey()));
+            FakeKeyStore keys;
+            keys.keys.insert(syncNpub(), QByteArray(32, '\1'));
+            Backend backend;
+            backend.setRelays({QStringLiteral("ws://127.0.0.1:%1").arg(late.serverPort())});
+            backend.setKeyStore(&keys);
+            QTRY_VERIFY(backend.signingKeyStored());
+            backend.publishNow();
+            const auto lists = [](const FakeRelay &to) {
+                return std::count_if(to.published.cbegin(), to.published.cend(), [](const QJsonObject &event) {
+                    return event.value("kind").toInt() == Sync::subscriptionsKind;
+                });
+            };
+            QTRY_VERIFY_WITH_TIMEOUT(!backend.publishing(), 30000);
+            QCOMPARE(lists(missed), 0);
+            QCOMPARE(lists(picky), 0);
+            QVERIFY2(backend.publishError().contains("no relay that answered serves the subscription list"),
+                     qPrintable(backend.publishError()));
+            QVERIFY(store.syncAccount().publishPending & publishBit(Sync::subscriptionsKind));
+            QVERIFY(!store.syncAccount().syncedAt.isValid());
+
+            backend.syncNow();
+            QTRY_COMPARE_WITH_TIMEOUT(lists(missed), 1, 30000);
+            QTRY_VERIFY_WITH_TIMEOUT(!backend.publishing(), 10000);
+            QVERIFY2(backend.publishError().isEmpty(), qPrintable(backend.publishError()));
+            QCOMPARE(lists(picky), 0);
+            const auto list =
+                std::find_if(missed.published.cbegin(), missed.published.cend(), [](const QJsonObject &event) {
+                    return event.value("kind").toInt() == Sync::subscriptionsKind;
+                });
+            QVERIFY(QJsonDocument::fromJson(list->value("content").toString().toUtf8())
+                        .object()
+                        .value("rss")
+                        .toArray()
+                        .contains("https://web.example.com/rss"));
+        }
     }
 
     // The message on a held kind names each relay that kept it from going
@@ -28753,6 +28835,66 @@ private slots:
         QCOMPARE(run({"sync", "login", Nip19::npub(QString(64, 'b'))}, out, err), 0);
         QVERIFY(store.syncAccount().writeRelays.isEmpty());
         QVERIFY(!Sync::query(store.syncAccount()).extraRelays.contains(write.url()));
+    }
+
+    // A relay that refused a kind has not answered for it: with no other
+    // heard, the pull fails for that kind, and altogether when that is every
+    // kind, though the relay list it handed over is kept and followed.
+    void cliSyncFailsForAKindNoRelayServed()
+    {
+        QTemporaryDir dir;
+        FakeRelay picky, closing, serving;
+        picky.honourFilters = serving.honourFilters = true;
+        picky.refuseKinds = {Sync::subscriptionsKind, Sync::readStatusKind, Sync::viewsKind};
+        closing.closeWith = "auth-required: x";
+        const EnvironmentGuard guard({"READSTR_HOME", "READSTR_RELAYS"});
+        qputenv("READSTR_HOME", dir.path().toUtf8());
+        qputenv("READSTR_RELAYS", "ws://127.0.0.1:1");
+        RelayPool::publicRelaysForTests = {picky.url(), closing.url(), serving.url()};
+        const auto unhook = qScopeGuard([] { RelayPool::publicRelaysForTests.clear(); });
+        Store store;
+        QVERIFY(store.open());
+        QVERIFY(store.setSyncAccount(syncNpub(), syncPubkey(), {picky.url()}));
+        const qint64 now = QDateTime::currentSecsSinceEpoch() - 100;
+        const auto errors = [](const QString &out) {
+            return QJsonDocument::fromJson(out.toUtf8()).object().value("errors").toArray();
+        };
+        const QString none = "no relay that answered serves ";
+
+        // With no relay to follow up, and with one that refuses too.
+        for (const QString &named : {picky.url(), closing.url()}) {
+            picky.events << signedEvent(Sync::relayListKind, "", {{"r", named}}, now + picky.events.size());
+            QString out, err;
+            QCOMPARE(run({"sync", "--json"}, out, err), 1);
+            QCOMPARE(errors(out), (QJsonArray{none + "the subscription list; " + none + "the read status; " + none
+                                              + "the saved views"}));
+            QCOMPARE(store.syncAccount().writeRelays, QStringList{named});
+            QVERIFY(!store.syncAccount().syncedAt.isValid());
+            out.clear();
+            QCOMPARE(run({"sync"}, out, err), 1);
+            QVERIFY2(out.isEmpty(), qPrintable(out));
+        }
+
+        // Only some refused: the rest is pulled, but it is no full sync.
+        picky.refuseKinds = {Sync::viewsKind};
+        QString out, err;
+        QCOMPARE(run({"sync", "--json"}, out, err), 1);
+        QCOMPARE(errors(out), QJsonArray{none + "the saved views"});
+        QVERIFY(!store.syncAccount().syncedAt.isValid());
+
+        // The follow-up finds one that serves them all.
+        picky.refuseKinds = {Sync::subscriptionsKind, Sync::readStatusKind, Sync::viewsKind};
+        picky.events << signedEvent(Sync::relayListKind, "", {{"r", serving.url()}}, now + picky.events.size());
+        serving.events = {syncEvent(Sync::subscriptionsKind, Sync::subscriptionsTag,
+                                    {{"rss", QJsonArray{"https://served.example.com/rss"}}, {"nostr", QJsonArray{}}},
+                                    now)};
+        out.clear();
+        err.clear();
+        QCOMPARE(run({"sync", "--json"}, out, err), 0);
+        QVERIFY2(err.isEmpty(), qPrintable(err));
+        QCOMPARE(QJsonDocument::fromJson(out.toUtf8()).object().value("added").toInt(), 1);
+        QCOMPARE(serving.requests.size(), 1);
+        QVERIFY(store.syncAccount().syncedAt.isValid());
     }
 
     // The window pulls from the write relays it finds before it publishes,

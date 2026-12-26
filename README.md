@@ -829,8 +829,9 @@ nothing up: a relay that cannot be reached, a hint or write relay that wants
 authentication (`auth-required:`, `restricted:`), and, for the kinds it says
 it does not serve, one that serves only some. A write relay first found in
 that pull gets only a few seconds to connect and answer: one still connecting
-then holds nothing up either, and gets no publish. With no relay left to
-publish a kind to, it waits as well. When something is held, the
+then holds nothing up either, and gets no publish. When no relay that answered
+serves a kind, the subscription list included, the pull reports that as an
+error and the kind waits as well. When something is held, the
 dialog names up to three of the relays that did not answer and why, and stderr
 all of them; a relay that could not be reached at all is not named. Any kind
 whose
