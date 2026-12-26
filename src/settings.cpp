@@ -174,6 +174,12 @@ bool Settings::lock(QFile *file, QString *error) const {
         *error = QStringLiteral("cannot lock %1: %2 is not a regular file owned by this user").arg(m_path, lockPath);
         return false;
     }
+    // Whatever the umask took away, so that the next change can open it.
+    if (::fchmod(fd, 0600) != 0) {
+        *error = QStringLiteral("cannot lock %1: %2").arg(m_path, QString::fromLocal8Bit(std::strerror(errno)));
+        file->close();
+        return false;
+    }
     const QDeadlineTimer deadline(lockWaitMs);
     while (::flock(fd, LOCK_EX | LOCK_NB) != 0) {
         const int failure = errno;

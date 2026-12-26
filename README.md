@@ -1140,12 +1140,14 @@ saved, as when the lock is not free within a second, holds in the window, which
 says why in the status bar and saves it with a later change (showing or
 hiding the sources saves only itself), but a choice
 about remote images gives way to a newer one made in the file since (one never
-to load them, only to another choice, not to its removal). The same choice made
-again elsewhere leaves the file as it was, so the window cannot tell, and can
-still write its older unsaved one over it; restarting Readstr after such an
-error avoids that. A missing file means the defaults, and one that cannot be
-read means the defaults too, with the reason in the status bar, and is kept as
-it is until a setting changes
+to load them, only to another choice, not to its removal). If the file could not
+be read when the save failed, there is no earlier value to compare with, so a
+choice in it not to load them wins over the unsaved one, even if it is older.
+The same choice made again elsewhere leaves the file as it was, so the window
+cannot tell, and can still write its older unsaved one over it; restarting
+Readstr after such an error avoids that. A missing file means the defaults, and
+one that cannot be read means the defaults too, with the reason in the status
+bar, and is kept as it is until a setting changes
 (showing or hiding the sources in the window leaves it alone, and holds for
 that session).
 `READSTR_HOME` moves the data, config, and cache

@@ -30,7 +30,9 @@
 // change to a setting other than the sources pane, unless the file has
 // another value for it by then: that is a newer choice, made elsewhere,
 // and the unsaved one is dropped; a choice of never only for true or
-// false, not for an entry removed. The same value saved again elsewhere
+// false, not for an entry removed. If the file could not be read when the
+// write failed, there is no earlier value to compare with, so false in it
+// wins, even if it is older. The same value saved again elsewhere
 // leaves the file as it was and cannot be told apart, so the older unsaved
 // choice can still be written over it; restarting Readstr after a save
 // error avoids that.

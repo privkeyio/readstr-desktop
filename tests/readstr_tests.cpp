@@ -39393,6 +39393,25 @@ fi
         QVERIFY(!window.showSources());
     }
 
+    // Whatever the umask, the lock file is one the next change can open.
+    void settingsLockFileIsPrivateWhateverTheUmask()
+    {
+        QTemporaryDir dir;
+        const QString config = dir.path() + "/config", path = config + "/settings.json";
+        QVERIFY(QDir().mkpath(config));
+        Settings settings(path);
+        {
+            const auto restore = qScopeGuard([before = ::umask(0777)] { ::umask(before); });
+            settings.setLoadRemoteImages(true);
+        }
+        QVERIFY2(settings.error().isEmpty(), qPrintable(settings.error()));
+        QCOMPARE(mode(config + "/.settings.json.lock"), 0600);
+        QCOMPARE(mode(path), 0600);
+        settings.setLoadRemoteImages(false);
+        QVERIFY2(settings.error().isEmpty(), qPrintable(settings.error()));
+        QCOMPARE(readObject(path), (QJsonObject{{"loadRemoteImages", false}}));
+    }
+
     // A choice dropped for a newer one is not written after all when the
     // file turns unreadable while the change waits for the lock.
     void settingsDropAnUnsavedImageChoiceForGood()
