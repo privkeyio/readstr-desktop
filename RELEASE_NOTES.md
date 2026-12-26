@@ -88,7 +88,9 @@ Images:
   window opens or remote images are turned on, never because you scroll to a
   feed; a new feed's is fetched once you have subscribed and its site is known,
   and one that could not be had is asked for again when you refresh that feed
-  on its own. They are cached for up to 30 days. Nostr authors have none.
+  on its own. A cached icon over 30 days old is removed when the window next
+  opens, or when the cache is trimmed before then, and fetched again. Nostr
+  authors have none.
 - Behind a SOCKS5 proxy that looks names up itself, such as Tor, only the icons
   of .onion and .i2p sites are fetched, because checking the other sites would
   send their names to your DNS.
@@ -96,10 +98,13 @@ Images:
   the window or with `readstr unsubscribe`, and has it again if you subscribe
   to the same address. Before, the choice was forgotten, and the feed followed
   the setting. "Always" is still forgotten, unless you undo the unsubscribe.
-  To remember "Never", Readstr keeps the feed's address in
-  `~/.config/readstr/settings.json` after you unsubscribe, and `readstr
-  settings` lists it. To remove it, subscribe again and choose **Default**
-  before you unsubscribe.
+  To remember "Never", Readstr keeps the feed's address in its settings file
+  after you unsubscribe, and `readstr settings` lists it. The file is
+  `~/.config/readstr/settings.json` by default,
+  `$XDG_CONFIG_HOME/readstr/settings.json` if `XDG_CONFIG_HOME` is set, or
+  `$READSTR_HOME/config/settings.json` if `READSTR_HOME` is set, which comes
+  first. To remove the address, subscribe again and choose **Default** before
+  you unsubscribe.
 
 Saved views:
 
