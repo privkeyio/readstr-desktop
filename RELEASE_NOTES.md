@@ -1,13 +1,30 @@
-# v0.4.1
+# v0.5.0
 
-The fifth release of Readstr for Omarchy, a native desktop feed reader built
-with C++ and Qt Quick. It is a small release of fixes: words in some articles
-no longer run together or break in two, a cached image that has been deleted
-shows as a link, and very large video thumbnails are kept smaller. `readstr
-version` reports 0.4.1.
+The sixth release of Readstr for Omarchy, a native desktop feed reader built
+with C++ and Qt Quick. The list shows the start of each article, feeds can
+show their sites' icons, the panes have buttons for common actions, and the
+sources can be hidden. `readstr version` reports 0.5.0.
 
-**Quit Readstr before you update, or restart it right after.** What a window
-left running does once 0.4.1 has upgraded the library depends on its version:
+**If "Load remote images" is on, or a feed is set to "Always" load them,
+Readstr now also fetches feed icons.** Each time the window opens, it asks the
+site of every feed whose remote images are loaded, and whose icon it does not
+have yet, for `/favicon.ico`, which tells the site that someone follows the
+feed. A site with no icon Readstr can read is asked again at every start. To
+prevent that, before you update, turn the setting off and set no feed to
+"Always". From 0.3.0 or later you can instead set **Remote images** on a feed's
+right-click menu to **Never**, for that feed alone. Its articles' images then
+stay links too. With the setting off, which is the default, and no feed set to
+"Always", no icon is fetched.
+
+**Quit Readstr before you update, or restart it right after.** A window left
+running stays the version it was. From 0.4.1 the library is not affected:
+0.5.0 uses the same schema (26), so there is nothing to update, and 0.4.1 can
+still open it afterwards. A 0.4.1 window still forgets a feed's "Never" when
+you unsubscribe in it.
+
+From 0.4.0 or earlier, the first time 0.5.0 opens a library it moves it to
+schema version 26, as 0.4.1 did. What a window left running does then depends
+on its version:
 
 - 0.4.0 notices, and stops writing. It still shows what is there, but it saves
   no new articles, and a change you make, such as starring an article, fails
@@ -18,49 +35,85 @@ left running does once 0.4.1 has upgraded the library depends on its version:
   They also still fetch a video's thumbnail when you open it, whatever your
   image settings.
 
-The first time 0.4.1 opens a library, it moves it to a new schema version
-(26). It then goes through the stored articles in batches after the window
-opens, and works out the filter rules and the search index again only for
-those that the fix for deeply nested articles may affect: articles with many
-tags, quotes, lists, or descriptions, and every Nostr long-form article. This
-is the same from 0.2.0, 0.3.0, and 0.4.0. From 0.1.0, every article is
-updated. The status bar shows the progress, and until it is done a search may
-miss some articles. Your rules may then hide or highlight some of those
-articles that they did not before, or the other way around. Read and starred
-marks do not change. A command that opens the library finishes the update
-before it answers, except `readstr count`, which fails until the library has
-been updated.
+After that move, Readstr goes through the stored articles in batches after the
+window opens, and works out the filter rules and the search index again only
+for articles with many tags, quotes, lists, or descriptions, and every Nostr
+long-form article. From 0.1.0, every article is updated. The status bar shows
+the progress, and until it is done a search may miss some articles. Your rules
+may then hide or highlight some of those articles that they did not before, or
+the other way around. Read and starred marks do not change. A command that
+opens the library finishes the update before it answers, except `readstr
+count`, which fails until the library has been updated.
 
-There is no way back: 0.4.0 and earlier refuse to open a library that 0.4.1
-has opened, saying it "was written by a newer readstr". If you may want to go
-back, close Readstr and copy `~/.local/share/readstr` before you upgrade.
+There is no way back from that move: 0.4.0 and earlier refuse to open the
+library afterwards, saying it "was written by a newer readstr". If you may
+want to go back to one of them, close Readstr and copy
+`~/.local/share/readstr` before you upgrade.
 
-## Changes since v0.4.0
+## Changes since v0.4.1
 
-Feeds and reading:
+The window:
 
-- Words around a quote, list, paragraph, or table that is nested too deep to
-  be shown as one stay apart. Readstr shows at most 8 quotes, lists, and
-  descriptions (`<dd>`) inside each other, and 64 tags of any kind. Before,
-  the words on either side of one past that could run together, so "cry" and
-  "pto" read as "crypto". The same goes for text after a table cell past the
-  32nd in its row. The reader, filter rules, and search all read the text the
-  new way.
-- A word that follows an empty paragraph, list item, or other empty block, and
-  is partly bold, a link, or the like, stays on one line. Before, the reader
-  could break it in two, though search and the filter rules read it whole.
+- The articles in the list show the first two lines of their text, as plain
+  text and without what the reader leaves out. One with no text shows its
+  summary.
+- Each feed has its site's icon before its name when its remote images are
+  loaded, or else the first letter of its name. See "Images" below.
+- The panes have buttons, each with a tip that names its key. Above the
+  sources: refresh all feeds, add a feed, and the menu, now `☰` instead of
+  `⋮`. Above the articles: show or hide the sources, and mark everything in
+  the view read. Above the article, where they stay as it scrolls: mark it
+  read or unread, star it, copy its link, and open the original.
+- `F9` shows or hides the sources, as do the button and the menu, and Readstr
+  remembers it. While they are hidden, their buttons sit above the articles,
+  and the keys that move in the sources or change them (`V`, `Shift+V`, `F2`,
+  `Delete`, `Alt+Up`, and `Alt+Down`) do nothing. `readstr settings` lists this
+  as `showSources`, which `readstr settings set showSources false` changes.
+- `C` copies the open article's link, without any user name or password in it.
+  The menu has it too.
+- The article's column is at most 680 pixels wide, down from 760, and its
+  lines are further apart.
+- The app icon is green instead of yellow.
 
 Images:
 
-- When an image's cached copy is deleted while its article is open, the image
-  turns back into its link the next time the text is laid out, such as when
-  the theme changes. Before, a "missing image" icon was stretched over its
-  place.
-- A video thumbnail is kept at no more than 4 megapixels and 2 MiB, as an
-  article's images already were. A very tall one is scaled down, keeping its
-  proportions, and one that is still too large is not kept, so the video has
-  no thumbnail. A larger one that an earlier version cached is deleted and
-  fetched again when you open its video with images shown.
+- "Load remote images" in Settings now covers feed icons as well as the images
+  of the article you open. **Remote images** on a feed's right-click menu
+  overrides it for that feed's articles and icon alike: **Always**, **Never**,
+  or **Default** to follow the setting. Loading the images of one article
+  (`I`) fetches no icon. With images off for a feed, an icon that is already
+  cached is not shown either.
+- An icon is `/favicon.ico` at the site the feed names, or at the feed's own
+  address when it names none. Missing ones are fetched together, when the
+  window opens or remote images are turned on, never because you scroll to a
+  feed; a new feed's is fetched once you have subscribed and its site is known,
+  and one that could not be had is asked for again when you refresh that feed
+  on its own. A cached icon over 30 days old is removed when the window next
+  opens, or when the cache is trimmed before then, and fetched again. Nostr
+  authors have none.
+- Behind a SOCKS5 proxy that looks names up itself, such as Tor, only the icons
+  of .onion and .i2p sites are fetched, because checking the other sites would
+  send their names to your DNS.
+- A feed set to "Never" load remote images stays so after you unsubscribe, in
+  the window or with `readstr unsubscribe`, and has it again if you subscribe
+  to the same address. Before, the choice was forgotten, and the feed followed
+  the setting. "Always" is still forgotten, unless you undo the unsubscribe.
+  To remember "Never", Readstr keeps the feed's address in its settings file
+  after you unsubscribe, and `readstr settings` lists it. The file is
+  `~/.config/readstr/settings.json` by default,
+  `$XDG_CONFIG_HOME/readstr/settings.json` if `XDG_CONFIG_HOME` is set, or
+  `$READSTR_HOME/config/settings.json` if `READSTR_HOME` is set, which comes
+  first. To remove the address, subscribe again and choose **Default** before
+  you unsubscribe.
+
+Saved views:
+
+- A view's keywords and mute words are looked for in an article's text as the
+  reader shows it. A stray closing tag or a comment inside a word, such as
+  `cry</li>pto` with no list item open, no longer hides "crypto" from them, so
+  a feed cannot use one to get past your mute words. Text the reader leaves
+  out, such as a form's or a button's, is no longer looked in. A view may
+  therefore list some articles it did not before, or leave some out.
 
 ## What it does
 
@@ -68,14 +121,16 @@ Images:
   videos (NIP-71) by the authors you follow by npub or nprofile.
 - One window with three panes (sources, articles, reader), driven from the
   keyboard with the same keys as [omafeed](https://github.com/pch/omafeed)
-  where they overlap. `?` lists every shortcut, and `F10` opens the menu.
+  where they overlap, or with the buttons above each pane. `?` lists every
+  shortcut, `F10` opens the menu, and `F9` hides the sources.
   The window follows the Omarchy theme and language as they change, in
   English, Danish, Portuguese, Brazilian Portuguese, and Russian.
 - Shows articles as a strict subset of HTML, with no scripts, styles, frames,
   or forms. Images in articles, and the thumbnails of videos, are not loaded
   unless you ask for them, per article (`I`), per feed (its right-click menu),
   or for every article (Settings), because loading them tells the image's host
-  what you read.
+  what you read. The last two also load the feeds' icons, which tells their
+  sites that you follow them.
 - Plays Nostr videos in mpv through `readstr play`, which sends mpv's
   traffic through a local proxy that refuses addresses on this machine or the
   local network, and confines mpv as far as your system allows.
@@ -102,7 +157,7 @@ Images:
 - Ships a bar widget for the Omarchy shell that shows the unread count and
   opens Readstr when clicked.
 
-See [README.md](https://github.com/privkeyio/readstr-desktop/blob/v0.4.1/README.md)
+See [README.md](https://github.com/privkeyio/readstr-desktop/blob/v0.5.0/README.md)
 for the details and the limits of each feature.
 
 ## Requirements
@@ -137,9 +192,9 @@ Readstr is not in the Omarchy package repository yet, so
 the package from the release's source code with makepkg:
 
 ```sh
-curl -L -o readstr-desktop-0.4.1.tar.gz https://github.com/privkeyio/readstr-desktop/archive/refs/tags/v0.4.1.tar.gz
-tar -xzf readstr-desktop-0.4.1.tar.gz
-cd readstr-desktop-0.4.1/pkgbuild
+curl -L -o readstr-desktop-0.5.0.tar.gz https://github.com/privkeyio/readstr-desktop/archive/refs/tags/v0.5.0.tar.gz
+tar -xzf readstr-desktop-0.5.0.tar.gz
+cd readstr-desktop-0.5.0/pkgbuild
 makepkg -si
 ```
 
@@ -166,7 +221,7 @@ The bar widget:
   report anything that looks wrong.
 - After upgrading the package, the widget keeps running the old code until
   you run `omarchy restart shell`.
-- After upgrading from an earlier version, the widget shows its icon without a
+- After upgrading from 0.4.0 or earlier, the widget shows its icon without a
   count until Readstr has been opened once and has updated the library.
 - Clicking the widget focuses the first window whose app id or title is
   exactly "Readstr" (in any letter case), so another window titled "Readstr"
@@ -175,7 +230,7 @@ The bar widget:
 The library:
 
 - 0.3.0 and older do not check for a newer library once they are running, so
-  one left open keeps writing after 0.4.1 has upgraded it. Quit it, or restart
+  one left open keeps writing after 0.5.0 has upgraded it. Quit it, or restart
   it. Articles it saved in between keep the old search words and filter
   results.
 
@@ -217,9 +272,10 @@ Tor and I2P:
   name before Readstr sees the proxy, for a feed, image, or video address
   and for a relay you set, and a `dnsResolve()` call in it sends the name
   to your DNS.
-- A feed, image, or video link that someone else wrote can still make
-  Readstr send a request to any onion service your Tor client reaches,
-  though whoever wrote it does not see the answer.
+- A feed, image, or video link that someone else wrote, or the site a feed
+  names when its icon is fetched, can still make Readstr send a request to any
+  onion service your Tor client reaches, though whoever wrote it does not see
+  the answer.
 - A .onion, .i2p, or .exit relay in an nprofile or a relay list is skipped,
   even your own.
 - A .onion relay you set in `READSTR_RELAYS` is used as written, and so is
@@ -257,10 +313,12 @@ Feeds and reading:
   Latin-1 feed is corrected only when Readstr downloads the feed again with
   that article still in it. A feed that has not changed is not downloaded
   again, and an article that has left the feed stays as it was.
-- A stray closing tag inside a word, such as `cry</li>pto` with no list item
-  open, parts the word only in saved views. The reader, search, and filter
-  rules read "crypto", but a saved view that looks for "crypto" does not find
-  it there.
+- A saved view can list other articles here than in the web app, which also
+  looks for its words in text the reader leaves out, such as a form's, and
+  not in the summary.
+- In a Nostr long-form article, Markdown emphasis inside a word, such as
+  `cry**pt**o`, parts the word in saved views, though the reader shows it
+  whole.
 - Some markup does not render: MathML is dropped, KaTeX shows its flattened
   copy, and MathJax shows its TeX source. Table cells lose `colspan` and
   `rowspan`, and a table's caption shows as ordinary text. Code blocks have
@@ -271,6 +329,14 @@ Feeds and reading:
 
 The window:
 
+- A feed keeps its letter when its site has no icon at `/favicon.ico`, even if
+  its pages name one elsewhere, or when that file is of a kind Readstr does not
+  read, such as SVG, or an ICO file that holds only bitmaps of 256 colours or
+  fewer.
+- When the window could not save a feed's "Always", it keeps to it until it is
+  closed, and may save it later, even over a "Never" set meanwhile with
+  `readstr settings set`. Restart Readstr after such an error, and check the
+  feed's choice.
 - When a theme's text or accent colour is too close to its background,
   Readstr adjusts it to reach WCAG AA contrast, but dimmed secondary text,
   such as feed names, dates, and hints, is not adjusted and can fall below
