@@ -1,16 +1,64 @@
 #include "settings.h"
 
+#include <QDeadlineTimer>
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
 #include <QJsonDocument>
 #include <QJsonParseError>
+#include <QThread>
 
 #include <algorithm>
+#include <cerrno>
+#include <cstring>
+
+#include <fcntl.h>
+#include <sys/file.h>
+#include <sys/stat.h>
+#include <unistd.h>
 
 #include "library.h"
 #include "paths.h"
 #include "smallfile.h"
+
+namespace {
+
+// How long a change waits for another process's to be written, on the GUI
+// thread: a write takes milliseconds.
+constexpr int lockWaitMs = 1000;
+
+// What `values` holds for `key`, null for nothing.
+QJsonValue held(const QJsonObject &values, const QString &key) {
+    const QJsonValue value = values.value(key);
+    return value.isUndefined() ? QJsonValue(QJsonValue::Null) : value;
+}
+
+// Drops from `unsaved` each choice that `file` holds another value for than
+// `from`, what it held when the choice could not be saved. Where that is not
+// known, as the file could not be read, only never loading images is taken
+// for the newer choice. An unsaved choice of never gives way only to true or
+// false: an entry that is gone may have been tidied away with its feed.
+bool dropOutdated(QJsonObject *unsaved, QJsonObject *from, const QJsonObject &file) {
+    bool dropped = false;
+    const QStringList keys = unsaved->keys();
+    for (const QString &key : keys) {
+        // How the window is laid out is its own.
+        if (key == QLatin1String(Settings::showSourcesKey))
+            continue;
+        const QJsonValue now = held(file, key);
+        const bool differs = from->contains(key) ? now != from->value(key) : now == QJsonValue(false);
+        if (differs && (now.isBool() || unsaved->value(key) != QJsonValue(false))) {
+            unsaved->remove(key);
+            from->remove(key);
+            dropped = true;
+        } else {
+            from->insert(key, now);
+        }
+    }
+    return dropped;
+}
+
+}
 
 Settings::Settings(QObject *parent) : Settings(Paths::settingsFile(), parent) {}
 
@@ -70,9 +118,11 @@ bool Settings::loadRemoteImagesFor(const QString &feedUrl) const {
     return own.isBool() ? own.toBool() : loadRemoteImages();
 }
 
-bool Settings::read(QJsonObject *values, QString *error) const {
+bool Settings::read(QJsonObject *values, QString *error, bool *missing) const {
     if (m_path.isEmpty() || !QFileInfo::exists(m_path)) {
         *values = {};
+        if (missing)
+            *missing = true;
         return true;
     }
     const QByteArray data = readSmallFile(m_path);
@@ -89,6 +139,56 @@ bool Settings::read(QJsonObject *values, QString *error) const {
         return true;
     }
     return false;
+}
+
+bool Settings::lock(QFile *file, QString *error) const {
+    if (m_path.isEmpty()) {
+        *error = QStringLiteral("no config directory: READSTR_HOME must be an absolute path, or unset it and set "
+                                "XDG_CONFIG_HOME");
+        return false;
+    }
+    // The directory holds the library's settings and, beside them, the
+    // user's other private files, so only they may list it.
+    const QFileInfo info(m_path);
+    const QString directory = info.absolutePath();
+    if (!QDir().mkpath(directory)
+        || !QFile::setPermissions(directory,
+                                  QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner)) {
+        *error = QStringLiteral("cannot create %1").arg(directory);
+        return false;
+    }
+    // An empty file that stays, rather than a QLockFile: the kernel lets go
+    // of the lock however its holder ends, so there is never a stale one to
+    // tell from a slow holder's, and the watched directory is left alone.
+    // Not through a symlink, which could have it made elsewhere.
+    const QString lockPath = directory + QStringLiteral("/.") + info.fileName() + QStringLiteral(".lock");
+    const int fd = ::open(QFile::encodeName(lockPath).constData(), O_RDWR | O_CREAT | O_NOFOLLOW | O_CLOEXEC, 0600);
+    if (fd < 0) {
+        *error = QStringLiteral("cannot lock %1: %2").arg(m_path, QString::fromLocal8Bit(std::strerror(errno)));
+        return false;
+    }
+    struct stat status;
+    if (::fstat(fd, &status) != 0 || !S_ISREG(status.st_mode) || status.st_uid != ::getuid()
+        || !file->open(fd, QIODevice::ReadWrite, QFileDevice::AutoCloseHandle)) {
+        ::close(fd);
+        *error = QStringLiteral("cannot lock %1: %2 is not a regular file owned by this user").arg(m_path, lockPath);
+        return false;
+    }
+    const QDeadlineTimer deadline(lockWaitMs);
+    while (::flock(fd, LOCK_EX | LOCK_NB) != 0) {
+        const int failure = errno;
+        const bool busy = failure == EWOULDBLOCK || failure == EINTR;
+        if (busy && !deadline.hasExpired()) {
+            QThread::msleep(10);
+            continue;
+        }
+        file->close();
+        *error = QStringLiteral("cannot lock %1: %2")
+                     .arg(m_path, busy ? QStringLiteral("another Readstr is still changing it")
+                                       : QString::fromLocal8Bit(std::strerror(failure)));
+        return false;
+    }
+    return true;
 }
 
 void Settings::watch() {
@@ -114,14 +214,27 @@ void Settings::reload() {
     QJsonObject values;
     QString error;
     // As at the start, a file that cannot be read is the defaults.
-    const bool readable = read(&values, &error);
+    bool missing = false;
+    const bool readable = read(&values, &error, &missing);
+    if (readable && !missing)
+        dropOutdatedUnsaved(values);
     apply(readable ? values : QJsonObject());
     // A failed write's error stays until a write succeeds, and comes back
     // once a file that could not be read in the meantime reads again.
     if (!readable)
         setError(error, true);
     else
-        setError(m_unsaved.isEmpty() && m_unsavedFeeds.isEmpty() ? QString() : m_saveError);
+        setError(unsavedError());
+}
+
+bool Settings::dropOutdatedUnsaved(const QJsonObject &file) {
+    bool dropped = dropOutdated(&m_unsaved, &m_unsavedFrom, file);
+    const QJsonObject feeds = file.value(QLatin1String(feedRemoteImagesKey)).toObject();
+    dropped = dropOutdated(&m_unsavedFeeds, &m_unsavedFeedsFrom, feeds) || dropped;
+    // So that it is not the reason given for a layout held back later.
+    if (m_unsaved.isEmpty() && m_unsavedFeeds.isEmpty())
+        m_saveError.clear();
+    return dropped;
 }
 
 QJsonObject Settings::withUnsaved(QJsonObject values) const {
@@ -167,87 +280,115 @@ void Settings::setError(const QString &error, bool unreadable) {
 
 bool Settings::change(const QString &key, const QJsonValue &value, const QString &feedUrl, QJsonValue *previous,
                       bool keepNever, bool layoutOnly) {
-    // From the file as it is now, so what was changed elsewhere since it
-    // was last read is neither lost nor written back over. A file that
-    // cannot be read is replaced with what this session holds, unless it is
-    // to be kept.
+    QFile lockFile;
     QJsonObject values = m_values;
+    QJsonObject merged;
     QString error;
-    if (!read(&values, &error) && layoutOnly) {
-        m_unsaved.insert(key, value);
-        reload();
-        return true;
-    }
-    error.clear();
-    // A value whose write failed is written again even when it is asked
-    // for again unchanged, so a retry once the problem is mended saves it
-    // and clears the error; only one the file already holds is skipped.
-    const bool feedsUnsaved = key == QLatin1String(feedRemoteImagesKey) && !m_unsavedFeeds.isEmpty();
-    const bool pending = m_unsaved.contains(key) || feedsUnsaved;
-    // What this session could not save is the value it holds. A change of
-    // layout leaves it unsaved, as it may be older than the file's.
-    QJsonObject merged = layoutOnly ? values : withUnsaved(values);
-    // One feed's entry is set or removed in the feeds as they are now, the
-    // others left as they are, even those this version cannot use.
+    bool readable = false;
+    bool missing = false;
+    bool dropped = false;
     bool feedChanged = false;
-    QJsonValue next = value;
-    if (!feedUrl.isEmpty()) {
-        QJsonObject feeds = merged.value(key).toObject();
-        const QJsonValue own = feeds.value(feedUrl);
-        if (previous)
-            *previous = own;
-        feedChanged = own != value && !(keepNever && own == QJsonValue(false));
-        if (value.isUndefined())
-            feeds.remove(feedUrl);
-        else
-            feeds.insert(feedUrl, value);
-        next = feedChanged ? QJsonValue(feeds) : merged.value(key);
+    // Read once to see whether there is anything to change, and if there is
+    // again with the file locked, so that no other process's change lands
+    // between that reading and the write, to be lost.
+    for (;;) {
+        // From the file as it is now, so what was changed elsewhere since it
+        // was last read is neither lost nor written back over. A file that
+        // cannot be read is replaced with what this session holds, or what
+        // the first reading found, unless it is to be kept.
+        missing = false;
+        QString unread;
+        readable = read(&values, &unread, &missing);
+        if (!readable && layoutOnly) {
+            lockFile.close();
+            m_unsaved.insert(key, value);
+            reload();
+            return true;
+        }
+        if (readable && !missing && dropOutdatedUnsaved(values))
+            dropped = true;
+        // A value whose write failed is written again even when it is asked
+        // for again unchanged, so a retry once the problem is mended saves it
+        // and clears the error; only one the file already holds is skipped.
+        const bool feedsUnsaved = key == QLatin1String(feedRemoteImagesKey) && !m_unsavedFeeds.isEmpty();
+        const bool pending = m_unsaved.contains(key) || feedsUnsaved;
+        // What this session could not save is the value it holds. A change of
+        // layout leaves it unsaved, for another setting's change to write.
+        merged = layoutOnly ? values : withUnsaved(values);
+        // One feed's entry is set or removed in the feeds as they are now, the
+        // others left as they are, even those this version cannot use.
+        QJsonValue next = value;
+        if (!feedUrl.isEmpty()) {
+            QJsonObject feeds = merged.value(key).toObject();
+            const QJsonValue own = feeds.value(feedUrl);
+            if (previous)
+                *previous = own;
+            feedChanged = own != value && !(keepNever && own == QJsonValue(false));
+            if (value.isUndefined())
+                feeds.remove(feedUrl);
+            else
+                feeds.insert(feedUrl, value);
+            next = feedChanged ? QJsonValue(feeds) : merged.value(key);
+        }
+        if (values.value(key) == next && !pending) {
+            // Unlocked before anything hears of it and changes a setting.
+            lockFile.close();
+            apply(values);
+            if (dropped)
+                setError(unsavedError());
+            return false;
+        }
+        merged.insert(key, next);
+        if (lockFile.isOpen() || !lock(&lockFile, &error))
+            break;
     }
-    if (values.value(key) == next && !pending) {
-        apply(values);
-        return false;
-    }
-    merged.insert(key, next);
     // Compact, so that a file of large unknown keys which reads now is not
     // pushed past the read limit by indentation; one that would still not
     // read again is left as it is.
     const QByteArray data = QJsonDocument(merged).toJson(QJsonDocument::Compact);
-    const QString directory = QFileInfo(m_path).absolutePath();
-    // The directory holds the library's settings and, beside them, the
-    // user's other private files, so only they may list it.
-    if (m_path.isEmpty())
-        error = QStringLiteral("no config directory: READSTR_HOME must be an absolute path, or unset it and set "
-                               "XDG_CONFIG_HOME");
-    else if (data.size() > maxSmallFileSize)
+    if (error.isEmpty() && data.size() > maxSmallFileSize)
         error = QStringLiteral("cannot write %1: the settings would come to %2 bytes, more than the %3 that can be "
                                "read back")
                     .arg(m_path)
                     .arg(data.size())
                     .arg(maxSmallFileSize);
-    else if (!QDir().mkpath(directory)
-             || !QFile::setPermissions(directory,
-                                       QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner))
-        error = QStringLiteral("cannot create %1").arg(directory);
-    else
+    else if (error.isEmpty())
         Library::writePrivately(m_path, data, &error);
+    lockFile.close();
+    // What the file held for a change that could not be saved, to tell a
+    // newer choice made there; not known while it, or its directory, could
+    // not be read.
+    const bool known = readable && (!missing || QFileInfo(QFileInfo(m_path).absolutePath()).isDir());
+    const auto keep = [known](QJsonObject *unsaved, QJsonObject *from, const QString &name, const QJsonValue &choice,
+                              const QJsonObject &file) {
+        unsaved->insert(name, choice);
+        if (known)
+            from->insert(name, held(file, name));
+        else
+            from->remove(name);
+    };
     if (error.isEmpty() && layoutOnly) {
         m_unsaved.remove(key);
-        if (!m_unsaved.isEmpty() || !m_unsavedFeeds.isEmpty())
-            error = m_saveError;
+        error = unsavedError();
     } else if (error.isEmpty()) {
         m_unsaved = {};
+        m_unsavedFrom = {};
         m_unsavedFeeds = {};
+        m_unsavedFeedsFrom = {};
     } else if (feedUrl.isEmpty()) {
-        m_unsaved.insert(key, value);
+        keep(&m_unsaved, &m_unsavedFrom, key, value, values);
         // Every feed's choice replaced, so none of the earlier ones is
         // laid over it.
-        if (key == QLatin1String(feedRemoteImagesKey))
+        if (key == QLatin1String(feedRemoteImagesKey)) {
             m_unsavedFeeds = {};
+            m_unsavedFeedsFrom = {};
+        }
     } else if (feedChanged) {
         // Kept as this one feed's change, a removal as null, rather than as
         // the whole object, which would hide what is changed elsewhere for
         // the other feeds.
-        m_unsavedFeeds.insert(feedUrl, value.isUndefined() ? QJsonValue(QJsonValue::Null) : value);
+        keep(&m_unsavedFeeds, &m_unsavedFeedsFrom, feedUrl,
+             value.isUndefined() ? QJsonValue(QJsonValue::Null) : value, values.value(key).toObject());
     }
     m_saveError = error;
     apply(merged);
