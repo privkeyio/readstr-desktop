@@ -43,6 +43,7 @@
 #include <QSslKey>
 #include <QSslServer>
 #include <QFile>
+#include <QFileSystemWatcher>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
@@ -81,6 +82,7 @@
 #include <thread>
 #include <unistd.h>
 #include <tuple>
+#include <vector>
 
 #include "articlemodel.h"
 #include "backend.h"
@@ -37877,9 +37879,9 @@ fi
         QVERIFY(!Settings().loadRemoteImagesFor(b));
 
         // An entry changed elsewhere, other than a, wins over the session's
-        // older view of it; a is still the session's.
-        write(path, "{\"loadRemoteImages\":true,\"feedRemoteImages\":{\"" + a.toUtf8() + "\":true,\""
-                        + b.toUtf8() + "\":true}}");
+        // older view of it; a, which the file still has nothing for, is
+        // still the session's.
+        write(path, "{\"loadRemoteImages\":true,\"feedRemoteImages\":{\"" + b.toUtf8() + "\":true}}");
         QTRY_COMPARE(changed.size(), 2);
         QCOMPARE(settings.feedRemoteImages(), (QJsonObject{{a, false}, {b, true}}));
 
@@ -39105,8 +39107,8 @@ fi
     }
 
     // Showing or hiding the sources writes that alone: a choice about images
-    // that could not be saved is not written over a newer one made elsewhere,
-    // and stays unsaved, with its error, until another setting changes.
+    // that could not be saved is dropped for a newer one made elsewhere, and
+    // otherwise stays unsaved, with its error, until another setting changes.
     void showSourcesLeavesUnsavedImageChoicesAlone()
     {
         QTemporaryDir dir;
@@ -39132,20 +39134,22 @@ fi
         QCOMPARE(readObject(path), hidden);
         QVERIFY(!settings.showSources());
         QVERIFY(settings.loadRemoteImages());
-        QVERIFY(settings.loadRemoteImagesFor(feed));
+        QVERIFY(!settings.loadRemoteImagesFor(feed));
         QCOMPARE(settings.error(), error);
-        QCOMPARE(settings.feedSaveError(feed), error);
+        QCOMPARE(settings.feedSaveError(feed), QString());
 
-        // Nor does reading the file again clear the error, or lose either.
+        // Nor does reading the file again clear the error, or lose what is
+        // still unsaved.
         QTest::qWait(200);
-        QVERIFY(settings.loadRemoteImagesFor(feed));
+        QVERIFY(settings.loadRemoteImages());
+        QVERIFY(!settings.loadRemoteImagesFor(feed));
         QCOMPARE(settings.error(), error);
         QCOMPARE(readObject(path), hidden);
 
-        // Another setting's change still saves them.
+        // Another setting's change still saves that.
         settings.setFeedRemoteImages(other, false);
         QVERIFY2(settings.error().isEmpty(), qPrintable(settings.error()));
-        QCOMPARE(readObject(path), (QJsonObject{{"feedRemoteImages", QJsonObject{{feed, true}, {other, false}}},
+        QCOMPARE(readObject(path), (QJsonObject{{"feedRemoteImages", QJsonObject{{feed, false}, {other, false}}},
                                                 {"loadRemoteImages", true}, {"showSources", false}}));
 
         // The sources' own failed write is retried, and clears its error.
@@ -39156,6 +39160,383 @@ fi
         settings.setShowSources(true);
         QVERIFY2(settings.error().isEmpty(), qPrintable(settings.error()));
         QCOMPARE(readObject(path), (QJsonObject{{"showSources", true}}));
+    }
+
+    // A change is written only under the lock other processes write under:
+    // while one of them holds it, the change is a failed write like any
+    // other, kept for the session and saved with the next.
+    void settingsAreWrittenUnderTheirLock()
+    {
+        QTemporaryDir dir;
+        const QString config = dir.path() + "/config", path = config + "/settings.json";
+        const QString lockPath = config + "/.settings.json.lock";
+        const QString a = "https://a.invalid/feed", b = "https://b.invalid/feed";
+        QVERIFY(QDir().mkpath(config));
+        // Left behind by a process that died, it is no one's.
+        write(lockPath, "4194304\nreadstr\n");
+        Settings settings(path);
+        settings.setFeedRemoteImages(b, true);
+        QVERIFY2(settings.error().isEmpty(), qPrintable(settings.error()));
+        const QJsonObject before{{"feedRemoteImages", QJsonObject{{b, true}}}};
+        QCOMPARE(readObject(path), before);
+
+        // Held, as by a slow writer, however old the file is.
+        QFile holder(lockPath);
+        QVERIFY(holder.open(QIODevice::ReadWrite));
+        QVERIFY(holder.setFileTime(QDateTime::currentDateTime().addDays(-1), QFileDevice::FileModificationTime));
+        QCOMPARE(::flock(holder.handle(), LOCK_EX | LOCK_NB), 0);
+        QElapsedTimer elapsed;
+        elapsed.start();
+        settings.setFeedRemoteImages(a, false);
+        QVERIFY2(elapsed.elapsed() < 5000, qPrintable(QString::number(elapsed.elapsed())));
+        QVERIFY2(settings.error().startsWith("cannot lock " + path), qPrintable(settings.error()));
+        QCOMPARE(settings.feedSaveError(a), settings.error());
+        QCOMPARE(settings.feedRemoteImages(), (QJsonObject{{a, false}, {b, true}}));
+        QCOMPARE(readObject(path), before);
+        // What the file already holds needs no lock.
+        Settings same(path);
+        same.setFeedRemoteImages(b, true);
+        QVERIFY2(same.error().isEmpty(), qPrintable(same.error()));
+
+        // Let go of, the next change saves both.
+        holder.close();
+        settings.setLoadRemoteImages(true);
+        QVERIFY2(settings.error().isEmpty(), qPrintable(settings.error()));
+        QCOMPARE(settings.feedSaveError(a), QString());
+        QCOMPARE(readObject(path), (QJsonObject{{"feedRemoteImages", QJsonObject{{a, false}, {b, true}}},
+                                                {"loadRemoteImages", true}}));
+
+        // A lock file that cannot be opened is no reason to write without.
+        QVERIFY(QFile::remove(lockPath));
+        QVERIFY(QDir().mkpath(lockPath));
+        settings.setLoadRemoteImages(false);
+        QVERIFY2(settings.error().startsWith("cannot lock " + path), qPrintable(settings.error()));
+        QVERIFY(readObject(path).value("loadRemoteImages").toBool());
+        QVERIFY(QDir().rmdir(lockPath));
+        settings.setLoadRemoteImages(false);
+        QVERIFY2(settings.error().isEmpty(), qPrintable(settings.error()));
+        QVERIFY(!readObject(path).value("loadRemoteImages").toBool());
+        QCOMPARE(mode(lockPath), 0600);
+        QCOMPARE(QFileInfo(lockPath).size(), 0);
+
+        // Nor is a symlink there followed, to make or lock a file elsewhere.
+        const QString elsewhere = dir.path() + "/elsewhere";
+        QVERIFY(QFile::remove(lockPath));
+        QVERIFY(QFile::link(elsewhere, lockPath));
+        settings.setLoadRemoteImages(true);
+        QVERIFY2(settings.error().startsWith("cannot lock " + path), qPrintable(settings.error()));
+        QVERIFY(!QFileInfo::exists(elsewhere));
+        QVERIFY(!readObject(path).value("loadRemoteImages").toBool());
+        QVERIFY(QFile::remove(lockPath));
+        settings.setLoadRemoteImages(true);
+        QVERIFY2(settings.error().isEmpty(), qPrintable(settings.error()));
+
+        // Reading the file again after a write touches nothing the window
+        // watches, which would have it read for ever.
+        QTest::qWait(200);
+        QFileSystemWatcher watcher({config, path});
+        QSignalSpy directories(&watcher, &QFileSystemWatcher::directoryChanged);
+        QSignalSpy files(&watcher, &QFileSystemWatcher::fileChanged);
+        QTest::qWait(300);
+        QCOMPARE(directories.size() + files.size(), 0);
+    }
+
+    // Changes made at once, each with its own Settings as the window and
+    // the CLI have, are all kept. On a slow disk one may not have the lock
+    // in time, and is asked for again.
+    void settingsKeepChangesMadeAtOnce()
+    {
+        QTemporaryDir dir;
+        const QString path = dir.path() + "/config/settings.json";
+        constexpr int writers = 2, changes = 50, attempts = 20;
+        std::atomic<int> ready = 0;
+        QStringList errors[writers];
+        std::vector<std::unique_ptr<QThread>> threads;
+        for (int writer = 0; writer < writers; ++writer) {
+            threads.emplace_back(QThread::create([&, writer] {
+                Settings settings(path);
+                ++ready;
+                while (ready < writers)
+                    QThread::yieldCurrentThread();
+                for (int i = 0; i < changes; ++i) {
+                    const QString feed = QString("https://%1.invalid/%2").arg(writer).arg(i);
+                    settings.setFeedRemoteImages(feed, false);
+                    for (int n = 1; n < attempts && settings.error().startsWith("cannot lock"); ++n)
+                        settings.setFeedRemoteImages(feed, false);
+                    if (!settings.error().isEmpty())
+                        errors[writer] << settings.error();
+                }
+            }));
+            threads.back()->start();
+        }
+        for (const auto &thread : threads)
+            thread->wait();
+        for (const QStringList &failed : errors)
+            QVERIFY2(failed.isEmpty(), qPrintable(failed.join('\n')));
+        QCOMPARE(Settings(path).feedRemoteImages().size(), writers * changes);
+    }
+
+    // A choice about images that could not be saved gives way to one made
+    // in the file since, in the window as in the file, and its error goes
+    // with the last of them.
+    void settingsDropAnUnsavedImageChoiceForANewerOne()
+    {
+        QTemporaryDir dir;
+        const EnvironmentGuard guard({"READSTR_HOME"});
+        qputenv("READSTR_HOME", dir.path().toUtf8());
+        const QString path = dir.path() + "/config/settings.json";
+        const QString a = "https://a.invalid/feed", b = "https://b.invalid/feed", c = "https://c.invalid/feed";
+        // Reads, but has no room for another setting.
+        const QByteArray full = "{\"future\":\"" + QByteArray(64 * 1024 - 110, 'x')
+            + "\",\"feedRemoteImages\":{\"" + b.toUtf8() + "\":true,\"" + c.toUtf8() + "\":true}}";
+        QVERIFY(QDir().mkpath(dir.path() + "/config"));
+        write(path, full);
+        Settings window;
+        QVERIFY(window.error().isEmpty());
+        window.setFeedRemoteImages(a, true);
+        window.setLoadRemoteImages(true);
+        window.clearFeedRemoteImages(c);
+        const QString error = window.error();
+        QVERIFY2(error.startsWith("cannot write " + path), qPrintable(error));
+        QCOMPARE(window.feedRemoteImages(), (QJsonObject{{a, true}, {b, true}}));
+
+        // Room again, with nothing said of any of them.
+        write(path, "{\"feedRemoteImages\":{\"" + c.toUtf8() + "\":true}}");
+        QTRY_COMPARE(window.feedRemoteImages(), (QJsonObject{{a, true}}));
+        QCOMPARE(window.error(), error);
+
+        // Never from the CLI, for a feed set to always and for one whose
+        // choice was removed.
+        QSignalSpy feeds(&window, &Settings::feedRemoteImagesChanged);
+        QSignalSpy global(&window, &Settings::loadRemoteImagesChanged);
+        Settings().setFeedRemoteImages(a, false);
+        QTRY_VERIFY(!window.loadRemoteImagesFor(a));
+        QCOMPARE(window.feedSaveError(a), QString());
+        QCOMPARE(window.feedSaveError(c), error);
+        Settings().setFeedRemoteImages(c, false);
+        QTRY_COMPARE(window.feedRemoteImages(), (QJsonObject{{a, false}, {c, false}}));
+        QCOMPARE(feeds.size(), 2);
+        QCOMPARE(window.error(), error);
+        QVERIFY(window.loadRemoteImages());
+
+        // Off from the CLI: the last one unsaved, so the error goes too.
+        QString out, err;
+        QCOMPARE(run({"settings", "set", "loadRemoteImages", "false"}, out, err), 0);
+        QTRY_VERIFY(!window.loadRemoteImages());
+        QCOMPARE(global.size(), 1);
+        QCOMPARE(window.error(), QString());
+
+        // None of them is written back.
+        window.setFeedRemoteImages(b, true);
+        QCOMPARE(readObject(path), (QJsonObject{{"loadRemoteImages", false},
+                                                {"feedRemoteImages", QJsonObject{{a, false}, {b, true}, {c, false}}}}));
+
+        // Nor before the window has heard of the newer choice, by a change
+        // or by one that is already the file's.
+        for (const bool same : {false, true}) {
+            write(path, full);
+            window.setFeedRemoteImages(a, true);
+            QVERIFY(!window.feedSaveError(a).isEmpty());
+            write(path, "{\"feedRemoteImages\":{\"" + a.toUtf8() + "\":false}}");
+            if (same)
+                window.setFeedRemoteImages(a, false);
+            else
+                window.setLoadRemoteImages(true);
+            QVERIFY(!window.loadRemoteImagesFor(a));
+            QCOMPARE(window.error(), QString());
+            QCOMPARE(readObject(path).value("feedRemoteImages").toObject(), (QJsonObject{{a, false}}));
+        }
+
+        // A choice removed elsewhere is newer than one of always as well.
+        const QByteArray always = "{\"feedRemoteImages\":{\"" + b.toUtf8() + "\":true}}";
+        QFile holder(dir.path() + "/config/.settings.json.lock");
+        const auto hold = [&holder] {
+            return holder.open(QIODevice::ReadWrite) && ::flock(holder.handle(), LOCK_EX | LOCK_NB) == 0;
+        };
+        write(path, "{\"feedRemoteImages\":{\"" + b.toUtf8() + "\":false}}");
+        QVERIFY(hold());
+        window.setFeedRemoteImages(b, true);
+        QVERIFY(!window.feedSaveError(b).isEmpty());
+        holder.close();
+        write(path, "{}");
+        QTRY_COMPARE(window.feedRemoteImages(), QJsonObject());
+        QCOMPARE(window.error(), QString());
+
+        // Nor does an undone unsubscribe, neither of them saved, put always
+        // back over never.
+        write(path, always);
+        QVERIFY(hold());
+        QCOMPARE(window.takeFeedRemoteImages(b), std::optional<bool>(true));
+        window.restoreFeedRemoteImages(b, true);
+        QVERIFY(!window.feedSaveError(b).isEmpty());
+        holder.close();
+        write(path, "{\"feedRemoteImages\":{\"" + b.toUtf8() + "\":false}}");
+        window.restoreFeedRemoteImages(b, true);
+        QCOMPARE(window.error(), QString());
+        QCOMPARE(window.takeFeedRemoteImages(b), std::nullopt);
+        QCOMPARE(readObject(path), (QJsonObject{{"feedRemoteImages", QJsonObject{{b, false}}}}));
+
+        // The error gone with the last of them is not back for the sources
+        // hidden while the file cannot be read.
+        QVERIFY(hold());
+        window.setFeedRemoteImages(a, true);
+        QVERIFY(!window.feedSaveError(a).isEmpty());
+        holder.close();
+        write(path, "{\"feedRemoteImages\":{\"" + a.toUtf8() + "\":false}}");
+        QTRY_COMPARE(window.error(), QString());
+        write(path, "{");
+        QTRY_VERIFY(window.unreadable());
+        window.setShowSources(false);
+        write(path, "{}");
+        QTRY_VERIFY(!window.unreadable());
+        QCOMPARE(window.error(), QString());
+        QVERIFY(!window.showSources());
+    }
+
+    // A choice dropped for a newer one is not written after all when the
+    // file turns unreadable while the change waits for the lock.
+    void settingsDropAnUnsavedImageChoiceForGood()
+    {
+        QTemporaryDir dir;
+        const QString config = dir.path() + "/config", path = config + "/settings.json";
+        const QString a = "https://a.invalid/feed";
+        QVERIFY(QDir().mkpath(config));
+        // As the links in /proc name it, whatever TMPDIR goes through.
+        const QString lockPath = QFileInfo(config).canonicalFilePath() + "/.settings.json.lock";
+        write(path, "{}");
+        Settings window(path);
+        QFile holder(lockPath);
+        QVERIFY(holder.open(QIODevice::ReadWrite));
+        QCOMPARE(::flock(holder.handle(), LOCK_EX | LOCK_NB), 0);
+        window.setFeedRemoteImages(a, true);
+        QVERIFY(!window.feedSaveError(a).isEmpty());
+        write(path, "{\"feedRemoteImages\":{\"" + a.toUtf8() + "\":false}}");
+        // The change opens the lock file once it has read the settings.
+        const std::unique_ptr<QThread> other(QThread::create([&] {
+            const auto opened = [&lockPath] {
+                int count = 0;
+                const QFileInfoList fds = QDir("/proc/self/fd").entryInfoList(QDir::Files | QDir::System);
+                for (const QFileInfo &fd : fds)
+                    count += fd.symLinkTarget() == lockPath;
+                return count;
+            };
+            const QDeadlineTimer deadline(5000);
+            while (opened() < 2 && !deadline.hasExpired())
+                QThread::msleep(1);
+            write(path, "{");
+            holder.close();
+        }));
+        other->start();
+        window.setLoadRemoteImages(true);
+        other->wait();
+        QVERIFY2(window.error().isEmpty(), qPrintable(window.error()));
+        QCOMPARE(readObject(path), (QJsonObject{{"loadRemoteImages", true},
+                                                {"feedRemoteImages", QJsonObject{{a, false}}}}));
+    }
+
+    // Never, not saved, holds when the file's entry is only gone, as after
+    // `readstr unsubscribe`, and gives way to always chosen after that.
+    void settingsKeepAnUnsavedNeverOverARemoval()
+    {
+        QTemporaryDir dir;
+        const QString config = dir.path() + "/config", path = config + "/settings.json";
+        const QString a = "https://a.invalid/feed", b = "https://b.invalid/feed";
+        const QByteArray always = "{\"loadRemoteImages\":true,\"feedRemoteImages\":{\"" + a.toUtf8() + "\":true}}";
+        QVERIFY(QDir().mkpath(config));
+        write(path, always);
+        Settings window(path);
+        QFile holder(config + "/.settings.json.lock");
+        const auto neverUnsaved = [&] {
+            if (!holder.open(QIODevice::ReadWrite) || ::flock(holder.handle(), LOCK_EX | LOCK_NB) != 0)
+                return false;
+            window.setFeedRemoteImages(a, false);
+            window.setLoadRemoteImages(false);
+            holder.close();
+            return !window.feedSaveError(a).isEmpty();
+        };
+        QVERIFY(neverUnsaved());
+        const QString error = window.error();
+        QCOMPARE(Settings(path).takeFeedRemoteImages(a), std::optional<bool>(true));
+        QTest::qWait(200);
+        QCOMPARE(window.feedRemoteImages(), (QJsonObject{{a, false}}));
+        QCOMPARE(window.feedSaveError(a), error);
+        // The file deleted and made again, or its entries of no use.
+        QVERIFY(QFile::remove(path));
+        QTest::qWait(200);
+        write(path, "{\"loadRemoteImages\":null,\"feedRemoteImages\":[]}");
+        QTest::qWait(200);
+        QVERIFY(!window.loadRemoteImages());
+        QCOMPARE(window.feedSaveError(a), error);
+        window.setFeedRemoteImages(b, true);
+        QVERIFY2(window.error().isEmpty(), qPrintable(window.error()));
+        QCOMPARE(readObject(path), (QJsonObject{{"loadRemoteImages", false},
+                                                {"feedRemoteImages", QJsonObject{{a, false}, {b, true}}}}));
+
+        write(path, always);
+        QVERIFY(neverUnsaved());
+        // Waited for by the pane, so that the removal is known to be read.
+        write(path, "{\"showSources\":false}");
+        QTRY_VERIFY(!window.showSources());
+        QCOMPARE(window.feedSaveError(a), window.error());
+        QVERIFY(!window.error().isEmpty());
+        write(path, always);
+        QTRY_VERIFY(window.loadRemoteImagesFor(a));
+        QVERIFY(window.loadRemoteImages());
+        QCOMPARE(window.error(), QString());
+    }
+
+    // While the file still holds what it did when the write failed, the
+    // choice that could not be saved is the newer one, and is saved; a file
+    // that cannot be read, or is gone, says nothing of it.
+    void settingsSaveAnUnsavedImageChoiceTheFileHasNoNewerFor()
+    {
+        QTemporaryDir dir;
+        const QString config = dir.path() + "/config", path = config + "/settings.json";
+        const QString a = "https://a.invalid/feed";
+        const QByteArray off = "\"loadRemoteImages\":false,\"feedRemoteImages\":{\"" + a.toUtf8() + "\":false}}";
+        QVERIFY(QDir().mkpath(config));
+        write(path, "{" + off);
+        Settings window(path);
+        const auto hold = [&config](QFile &holder) {
+            holder.setFileName(config + "/.settings.json.lock");
+            return holder.open(QIODevice::ReadWrite) && ::flock(holder.handle(), LOCK_EX | LOCK_NB) == 0;
+        };
+        QFile holder;
+        QVERIFY(hold(holder));
+        window.setFeedRemoteImages(a, true);
+        window.setLoadRemoteImages(true);
+        const QString error = window.error();
+        QVERIFY2(error.startsWith("cannot lock " + path), qPrintable(error));
+        holder.close();
+        write(path, "{\"loadRemoteImages\": fal");
+        QTRY_VERIFY(window.unreadable());
+        QVERIFY(QFile::remove(path));
+        QTRY_VERIFY(!window.unreadable());
+        write(path, "{\"future\":1," + off);
+        QTest::qWait(200);
+        QVERIFY(window.loadRemoteImages());
+        QVERIFY(window.loadRemoteImagesFor(a));
+        QCOMPARE(window.error(), error);
+        window.setFeedRemoteImages("https://b.invalid/feed", false);
+        QVERIFY2(window.error().isEmpty(), qPrintable(window.error()));
+        QCOMPARE(readObject(path),
+                 (QJsonObject{{"future", 1}, {"loadRemoteImages", true},
+                              {"feedRemoteImages", QJsonObject{{a, true}, {"https://b.invalid/feed", false}}}}));
+
+        // What an unreadable file held when the write failed is not known,
+        // so once it reads, never is kept whichever has it.
+        const QString b = "https://b.invalid/feed";
+        write(path, "{");
+        QTRY_VERIFY(window.unreadable());
+        QVERIFY(hold(holder));
+        window.setFeedRemoteImages(a, true);
+        window.setFeedRemoteImages(b, false);
+        holder.close();
+        write(path, "{\"feedRemoteImages\":{\"" + a.toUtf8() + "\":false,\"" + b.toUtf8() + "\":true}}");
+        QTRY_COMPARE(window.feedRemoteImages(), (QJsonObject{{a, false}, {b, false}}));
+        QCOMPARE(window.feedSaveError(a), QString());
+        QCOMPARE(window.feedSaveError(b), window.error());
+        QVERIFY(!window.error().isEmpty());
     }
 
     // A running window follows the settings changed elsewhere, and a
@@ -39237,7 +39618,7 @@ fi
         QTRY_VERIFY(window.unreadable());
         QVERIFY2(window.error().startsWith("cannot read " + path), qPrintable(window.error()));
         QVERIFY(window.loadRemoteImages());
-        write(path, "{\"loadRemoteImages\": false}");
+        write(path, "{\"future\": 1}");
         QTRY_VERIFY(!window.unreadable());
         QCOMPARE(window.error(), saveError);
         QVERIFY(window.loadRemoteImages());

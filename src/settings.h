@@ -1,5 +1,6 @@
 #pragma once
 
+#include <QFile>
 #include <QFileSystemWatcher>
 #include <QJsonObject>
 #include <QJsonValue>
@@ -20,7 +21,19 @@
 // crash never leaves half of it, mode 0600 in a 0700 directory. The file is
 // read again first and only the changed key is set in it, so a change made
 // meanwhile elsewhere (`readstr settings set`, another window) is kept. A
-// failed write keeps the change for this session and says why in error().
+// failed write keeps the change for this session and says why in error(). The
+// reading and the write hold a lock on an empty file beside it, so that two
+// changes at once are both kept; one that cannot have the lock is a failed
+// write.
+//
+// A choice about remote images whose write failed is written with the next
+// change to a setting other than the sources pane, unless the file has
+// another value for it by then: that is a newer choice, made elsewhere,
+// and the unsaved one is dropped; a choice of never only for true or
+// false, not for an entry removed. The same value saved again elsewhere
+// leaves the file as it was and cannot be told apart, so the older unsaved
+// choice can still be written over it; restarting Readstr after a save
+// error avoids that.
 //
 // The file, and the directory it is renamed into, are watched, so a change
 // made elsewhere is read as it lands and each setting it changes is
@@ -123,12 +136,24 @@ private:
     // returns what it was.
     QJsonValue changeFeedRemoteImages(const QString &feedUrl, const QJsonValue &load, bool keepNever = false);
     // The file's settings into `values`, an empty object when there is no
-    // file; false, with the reason in `error`, when it cannot be read.
-    bool read(QJsonObject *values, QString *error) const;
+    // file, which sets `missing`; false, with the reason in `error`, when it
+    // cannot be read.
+    bool read(QJsonObject *values, QString *error, bool *missing = nullptr) const;
+    // Makes the config directory and opens `file` in it, locked against
+    // every other Settings until closed; false, with the reason in `error`,
+    // when it cannot, or another holds the lock for too long.
+    bool lock(QFile *file, QString *error) const;
     // Reads the file again, after a change made elsewhere.
     void reload();
     // `values` with the changes this session could not save on top.
     QJsonObject withUnsaved(QJsonObject values) const;
+    // Drops the unsaved choices about remote images that `file`, just read,
+    // has a newer one for; whether there were any.
+    bool dropOutdatedUnsaved(const QJsonObject &file);
+    // Why what is still unsaved is; empty when nothing is.
+    QString unsavedError() const {
+        return m_unsaved.isEmpty() && m_unsavedFeeds.isEmpty() ? QString() : m_saveError;
+    }
     // Takes `values`, with the changes this session could not save on top,
     // and signals each known setting whose value that changes.
     void apply(const QJsonObject &values);
@@ -146,6 +171,10 @@ private:
     // Likewise each feed's entry in feedRemoteImages, by its URL, null for
     // one removed, laid over the file's feeds rather than replacing them.
     QJsonObject m_unsavedFeeds;
+    // What the file held for each of them when its write failed, null for
+    // nothing; one not in here is not known.
+    QJsonObject m_unsavedFrom;
+    QJsonObject m_unsavedFeedsFrom;
     // Why m_unsaved or m_unsavedFeeds could not be written, kept so that it
     // is the error again once a file that was unreadable meanwhile reads
     // again.

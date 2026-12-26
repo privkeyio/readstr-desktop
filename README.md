@@ -1132,10 +1132,20 @@ are never the ones that go. The feeds' icons are in
 when it was fetched. The settings are one JSON
 object in `$XDG_CONFIG_HOME/readstr/settings.json` (a 0700 directory, the file
 0600), read again before each change, which sets only its own key, and
-written whole beside it and renamed over it; a running window watches it,
-so `readstr settings set` takes effect there at once. A missing file means
-the defaults, and one that cannot be read means the defaults too, with the
-reason in the status bar, and is kept as it is until a setting changes
+written whole beside it and renamed over it, under a lock on the empty
+`.settings.json.lock` there, so that a window and a command changing settings
+at once both keep their change; a running window watches it, so
+`readstr settings set` takes effect there at once. A change that cannot be
+saved, as when the lock is not free within a second, holds in the window, which
+says why in the status bar and saves it with a later change (showing or
+hiding the sources saves only itself), but a choice
+about remote images gives way to a newer one made in the file since (one never
+to load them, only to another choice, not to its removal). The same choice made
+again elsewhere leaves the file as it was, so the window cannot tell, and can
+still write its older unsaved one over it; restarting Readstr after such an
+error avoids that. A missing file means the defaults, and one that cannot be
+read means the defaults too, with the reason in the status bar, and is kept as
+it is until a setting changes
 (showing or hiding the sources in the window leaves it alone, and holds for
 that session).
 `READSTR_HOME` moves the data, config, and cache
