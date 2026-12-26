@@ -1,21 +1,25 @@
-# v0.5.1
+# v0.5.2
 
-The seventh release of Readstr for Omarchy, a native desktop feed reader built
-with C++ and Qt Quick. It is a small release of fixes: a relay that does not
-serve saved views no longer keeps yours from being published, Readstr says
-which relays did not answer, and an older choice about remote images that could
-not be saved now gives way to a newer one in most cases. `readstr version`
-reports 0.5.1.
+The eighth release of Readstr for Omarchy, a native desktop feed reader built
+with C++ and Qt Quick. It has one fix: some relays refuse a sync's request
+because it asks for too many things at once (Nostr calls them filters; they are
+not your keyword filters). Such a relay from your relay list or nprofile is now
+asked in smaller requests, so that refusal alone no longer keeps your saved
+views and read articles from being published. `readstr version` reports 0.5.2.
 
 **Quit Readstr before you update, or restart it right after.** A window left
-running stays the version it was. From 0.4.1 or 0.5.0 the library is not
-affected: 0.5.1 uses the same schema (26), so there is nothing to update, and
-both can still open it afterwards. But an older window, or an older `readstr`
-command still running, does not take the lock that 0.5.1 takes to change the
-settings, so if both change a setting at the same moment, one of the changes
-can be lost. An older window also publishes by its old rules (see "Sync"
-below), and one of 0.4.1 or earlier still forgets a feed's "Never" when you
-unsubscribe in it.
+running stays the version it was, and syncs by its old rules. From 0.4.1 or
+later the library is not affected: 0.5.2 uses the same schema (26), so there is
+nothing to update, and those versions can still open it afterwards. From 0.5.1
+nothing else changes. But a window or `readstr` command of 0.5.0 or earlier that
+is still running does not take the lock that Readstr has taken since 0.5.1 to
+change the settings, so if both change a setting at the same moment, one of the
+changes can be lost. A window of 0.4.1 or earlier also still forgets a feed's
+"Never" when you unsubscribe in it.
+
+From 0.5.0 or earlier, the
+[0.5.1 release notes](https://github.com/privkeyio/readstr-desktop/releases/tag/v0.5.1)
+list what else changed in sync and in how settings are saved.
 
 **From 0.4.1 or earlier: if "Load remote images" is on, or a feed is set to
 "Always" load them, Readstr now also fetches feed icons,** as it has since
@@ -32,9 +36,9 @@ Readstr keeps its address in its settings file; the
 [0.5.0 release notes](https://github.com/privkeyio/readstr-desktop/releases/tag/v0.5.0)
 say how to remove it, and list what else changed in that release.
 
-From 0.4.0 or earlier, the first time 0.5.1 opens a library it moves it to
-schema version 26, as 0.4.1 and 0.5.0 did. What a window left running does then
-depends on its version:
+From 0.4.0 or earlier, the first time 0.5.2 opens a library it moves it to
+schema version 26, as every release since 0.4.1 has. What a window left running
+does then depends on its version:
 
 - 0.4.0 notices, and stops writing. It still shows what is there, but it saves
   no new articles, and a change you make, such as starring an article, fails
@@ -60,52 +64,27 @@ library afterwards, saying it "was written by a newer readstr". If you may
 want to go back to one of them, close Readstr and copy
 `~/.local/share/readstr` before you upgrade.
 
-## Changes since v0.5.0
+## Changes since v0.5.1
 
 Sync:
 
-- A relay from your nprofile or your NIP-65 relay list that says it does not
-  serve one of the kinds Readstr syncs (strfry's `kind not allowed: 30406`,
-  for saved views) is asked again for the others, and gets what you publish of
-  those. Before, it was not asked again, and your saved views and read articles
-  were not published while it answered so. A relay that an author's nprofile
-  names is asked again in the same way when Readstr fetches that author's feed.
-  Readstr takes the relay at its word: if it does hold a newer version of that
-  kind from another device, Readstr does not see it, and what you publish to
-  the other relays can replace it without its changes.
-- When saved views or read articles wait because a relay did not answer, the
-  Sync dialog names up to three such relays, each with its reason, and stderr
-  lists them all. They no longer count as waiting when there is nothing new in
-  them to publish.
-- The pull waits for a relay that is still connecting, up to its 6 seconds to
-  connect and a few more to answer, so a slow one is less likely to hold your
-  saved views and read articles back. A sync can take a few seconds longer for
-  it. A relay the pull first finds in your relay list is not waited for this
-  way.
-- Saved views and read articles are published only to relays that answered the
-  pull just before. Before, one of the default relays (or of those in
-  `READSTR_RELAYS`) that could not be reached for the pull was sent them all
-  the same, and could lose a newer version from another device. The
-  subscription list still goes to every default relay.
-- When no relay that answered serves a kind, the sync says so as an error, and
-  `readstr sync` exits with 1. What you changed of that kind, the subscription
-  list included, is not published, but kept to be tried again after a later
-  sync.
-- The errors of a sync or a publish leave out what follows a `?` in a relay's
-  address, as it may hold a token.
+- A relay from your nprofile or your NIP-65 relay list that says a sync's
+  request has more filters than it takes is asked again with half as many at
+  a time, down to one. strfry says `invalid number of filters: 4`, where 4 is
+  how many Readstr sent. Before, such a relay was not asked again and counted
+  as not having answered, so for as long as it refused, your saved views and
+  read articles were not published, and the Sync dialog could keep showing
+  "Cannot publish to Nostr". The subscription list was not held back.
+- Kinds such a relay says it does not serve are left out, as since 0.5.1, and
+  are not published to it.
+- All the requests of a sync to such a relay share the time one request has:
+  15 seconds, or about 4 once another relay has answered. Asking again does not
+  hold a sync up for longer, but a slow relay that needs many requests may still
+  not finish in time, and then holds them back as before.
 
-Settings:
-
-- The window and `readstr settings set` can change settings at the same moment
-  without one losing the other's change. For that, Readstr keeps an empty file,
-  `.settings.json.lock`, beside `settings.json`, and locks it while it saves. A
-  change that cannot have the lock within a second is not saved, and Readstr
-  says so.
-- When the window could not save a choice about remote images, it keeps to it
-  and saves it with a later one, but now gives way to a different choice made
-  meanwhile with `readstr settings set` or in another window. Before, it could
-  write an "Always" that had failed over a newer "Never". "The window" under
-  "Known issues" has the cases it still cannot tell.
+This was tested with stand-in relays that answer in strfry's words, not with
+the public relays themselves. A default relay, or one in `READSTR_RELAYS`, is
+not asked again this way: see "Sync" under "Known issues".
 
 ## What it does
 
@@ -149,7 +128,7 @@ Settings:
 - Ships a bar widget for the Omarchy shell that shows the unread count and
   opens Readstr when clicked.
 
-See [README.md](https://github.com/privkeyio/readstr-desktop/blob/v0.5.1/README.md)
+See [README.md](https://github.com/privkeyio/readstr-desktop/blob/v0.5.2/README.md)
 for the details and the limits of each feature.
 
 ## Requirements
@@ -184,9 +163,9 @@ Readstr is not in the Omarchy package repository yet, so
 the package from the release's source code with makepkg:
 
 ```sh
-curl -L -o readstr-desktop-0.5.1.tar.gz https://github.com/privkeyio/readstr-desktop/archive/refs/tags/v0.5.1.tar.gz
-tar -xzf readstr-desktop-0.5.1.tar.gz
-cd readstr-desktop-0.5.1/pkgbuild
+curl -L -o readstr-desktop-0.5.2.tar.gz https://github.com/privkeyio/readstr-desktop/archive/refs/tags/v0.5.2.tar.gz
+tar -xzf readstr-desktop-0.5.2.tar.gz
+cd readstr-desktop-0.5.2/pkgbuild
 makepkg -si
 ```
 
@@ -222,7 +201,7 @@ The bar widget:
 The library:
 
 - 0.3.0 and older do not check for a newer library once they are running, so
-  one left open keeps writing after 0.5.1 has upgraded it. Quit it, or restart
+  one left open keeps writing after 0.5.2 has upgraded it. Quit it, or restart
   it. Articles it saved in between keep the old search words and filter
   results.
 
@@ -284,10 +263,13 @@ Sync:
   published, though not the subscription list: one that connects but does not
   answer in time, or drops the connection; a default relay (or one in
   `READSTR_RELAYS`) that refuses the request for any reason; or another relay
-  that refuses it for any reason but a kind it does not serve, in strfry's
-  words, or authentication (`auth-required:` or `restricted:`). The Sync dialog
-  names up to three of them. What to do depends on where the relay comes from,
-  which can be more than one of these:
+  that refuses it for any reason but a kind it does not serve or too many
+  filters, both in strfry's words, or authentication (`auth-required:` or
+  `restricted:`). A relay that is asked in smaller requests still holds your
+  saved views and read articles back if it refuses even one filter as too many,
+  or if it asks for authentication for only part of what it was asked. The
+  Sync dialog names up to three of the relays that hold them back. What to do
+  depends on where the relay comes from, which can be more than one of these:
   - Your relay list: take it out there with another Nostr client.
   - The nprofile you gave Readstr: enter your npub instead in the Sync dialog,
     or run `readstr sync login` with it. Your signing key and what you chose to
