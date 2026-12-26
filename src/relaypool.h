@@ -87,7 +87,10 @@ struct NostrResult {
     QList<NostrEvent> events;
     // How many relays were asked, and how many answered (sent EOSE) in
     // time. A relay that closes the subscription with CLOSED counts as
-    // failing, with its reason in `error` when none answers.
+    // failing, with its reason in `error` when none answers. One named only
+    // in the query's extraRelays that takes fewer filters in a REQ than the
+    // query has is asked for some of them at a time, and answered once it
+    // sent EOSE for all of them, less those of refusedKinds.
     int relays = 0;
     int answered = 0;
     // Relays that failed without ever connecting, which cannot hold
