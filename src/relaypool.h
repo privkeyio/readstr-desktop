@@ -97,7 +97,8 @@ struct NostrResult {
     // anything this pull missed. Also counted: a relay named only in the
     // query's extraRelays, never the pool's own, that refused the
     // subscription with CLOSED "auth-required:" (NIP-42) or "restricted:"
-    // before sending any event, or refused every kind asked for one by one
+    // before sending any event, when that asked for all it had not refused by
+    // kind and not only a part, or refused every kind asked for one by one
     // (refusedKinds), as it will not hand this app what it holds however long
     // it waits; and one still connecting when a startInGrace
     // query's grace ends, which may hold something the pull missed but is
@@ -286,9 +287,9 @@ private:
     void pump(const std::shared_ptr<Batch> &batch);
     // `error` is empty for a relay that answered. `reached` is false for one
     // that never connected; `refused` is set for one that closed the
-    // subscription with "auth-required:" or "restricted:" before any event,
-    // or refused every kind, which counts as unreachable
-    // (NostrResult::unreachable) only for a relay not the pool's.
+    // subscription for all that was left to ask with "auth-required:" or
+    // "restricted:" before any event, or refused every kind, which counts as
+    // unreachable (NostrResult::unreachable) only for a relay not the pool's.
     // `refusedKinds` are the kinds it was not asked for in the end.
     void relayDone(const std::shared_ptr<Batch> &batch, int queryIndex, const QString &relay, const QString &error,
                    bool reached, bool refused, const QSet<int> &refusedKinds);

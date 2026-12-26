@@ -28617,8 +28617,30 @@ private slots:
         QCOMPARE(result.answeredRelays, goodOnly);
         QCOMPARE(result.unanswered.size(), 1);
 
-        // Not one of the pool's own.
+        // Wanting authentication for the first part says nothing of the
+        // kinds it was not asked for yet; for all that is left, it does.
         capped.maxFilters = 3;
+        for (const char *reason : {"auth-required: x", "restricted: x"}) {
+            capped.closeWith = reason;
+            capped.refuseKinds.clear();
+            result = ask();
+            QCOMPARE(sizes(), (QList<int>{4, 2}));
+            QVERIFY2(result.unreachable == 0, reason);
+            QVERIFY2(!result.settled(), reason);
+            QCOMPARE(result.answeredRelays, goodOnly);
+            QCOMPARE(result.unanswered, (QList<std::pair<QString, QString>>{{capped.url(), reason}}));
+
+            capped.refuseKinds = {Sync::subscriptionsKind, Sync::readStatusKind};
+            result = ask();
+            QCOMPARE(sizes(), (QList<int>{4, 2, 2, 2}));
+            QVERIFY2(result.unreachable == 1, reason);
+            QVERIFY2(result.settled(), reason);
+            QCOMPARE(result.answeredRelays, goodOnly);
+        }
+        capped.closeWith.clear();
+        capped.refuseKinds.clear();
+
+        // Not one of the pool's own.
         pool.setRelays({good.url(), capped.url()});
         result = ask();
         QCOMPARE(sizes(), QList<int>{4});
@@ -28706,7 +28728,7 @@ private slots:
     }
 
     // A connection that drops between parts is asked on the next one only for
-    // what is left.
+    // what is left, in what is left of the time the first request had.
     void relayPoolKeepsThePartsAnsweredAcrossAReconnect()
     {
         FakeRelay capped;
@@ -28726,6 +28748,27 @@ private slots:
         QVERIFY(result.complete());
         QCOMPARE(capped.requests.last().size(), 2);
         QCOMPARE(capped.requests.last().first().toObject().value("kinds").toArray(), QJsonArray{Sync::viewsKind});
+
+        // The two answers take 3 s of the 4 before the connection drops, so
+        // the silence after it ends the query at 4 s, or at 7 s had the last
+        // part got the whole time anew.
+        FakeRelay slow;
+        slow.honourFilters = true;
+        slow.maxFilters = 3;
+        slow.delayMs = 1500;
+        slow.dropAfter = 1;
+        slow.silentAfter = 2;
+        RelayPool::publicRelaysForTests = {slow.url()};
+        query.extraRelays = {slow.url()};
+        RelayPool::Limits limits;
+        limits.subscriptionTimeoutMs = 4000;
+        pool.setLimits(limits);
+        QElapsedTimer elapsed;
+        elapsed.start();
+        const NostrResult late = pool.query(query);
+        QVERIFY2(elapsed.elapsed() < 5500, qPrintable(QString::number(elapsed.elapsed())));
+        QCOMPARE(slow.connections, 2);
+        QCOMPARE(late.unanswered, (QList<std::pair<QString, QString>>{{slow.url(), "timed out"}}));
     }
 
     // The message names three relays at most, and counts the rest.

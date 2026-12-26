@@ -553,9 +553,11 @@ private:
             // events to some will not send them to this app, which never
             // authenticates; one that sent an event first or gives another
             // reason, such as "rate-limited:", may still hold more, and so
-            // may one that answered for some of the pairs.
+            // may one that answered for some of the pairs, or that was asked
+            // for only some of those left and so never refused the rest.
             Ask &ask = subscription->ask;
-            bool refused = !subscription->sentEvent && !ask.answered
+            const NostrQuery part = ask.part();
+            bool refused = !subscription->sentEvent && !ask.answered && part.dTags.size() == ask.left.dTags.size()
                 && (reason.startsWith(QLatin1String("auth-required:"))
                     || reason.startsWith(QLatin1String("restricted:")));
             // A relay that does not serve one kind refuses the whole
@@ -565,7 +567,6 @@ private:
             // half as many at a time. Only a relay not the pool's own: one
             // that is is a setup to fix (relayDone()).
             if (!subscription->sentEvent && m_batch->queries.at(ask.query).untrusted.contains(m_relay)) {
-                const NostrQuery part = ask.part();
                 if (part.dTags.size() > 1 && refusedFilterCount(reason) == part.dTags.size()) {
                     ask.maxFilters = part.dTags.size() / 2;
                     askAgain(id);
