@@ -628,7 +628,11 @@ pull's relay limit leaves room for, and the rest with the next pull.
 Read-only relays are not used, a `.onion`, `.i2p`, or `.exit` relay in the
 list is skipped, and Readstr never publishes a relay list. A publish goes
 to the hints and write relays only when they answered the pull before it;
-the relays under Nostr always get it.
+the relays under Nostr always get the subscription list, but the read
+articles and saved views only when they answered too, as one that could not
+be reached may hold newer ones. A hint or write relay that says it does
+not serve one of these kinds (strfry's `kind not allowed: 30406`) is asked
+again for the others, and events of that kind are not published to it.
 
 The dialog also takes the account's signing key (its `nsec`, or the same 64
 hex characters), for publishing (below). It is kept only if it is
@@ -817,7 +821,20 @@ changes are kept, and they go out with that first "Publish now".
 Before publishing, Readstr pulls, so an event another device published
 meanwhile is merged first and never replaced unseen, and a new event is
 dated after the newest one of its kind it has seen. The read articles wait,
-as on the web, for a pull every connected relay answered; any kind whose
+as on the web, for a pull every connected relay answered, and so do the
+saved views. The pull waits for a relay still connecting to connect or time
+out (6 seconds), then a few seconds more for its answer; one that has only
+just connected gets those few seconds too. Three things hold
+nothing up: a relay that cannot be reached, a hint or write relay that wants
+authentication (`auth-required:`, `restricted:`), and, for the kinds it says
+it does not serve, one that serves only some. A write relay first found in
+that pull gets only a few seconds to connect and answer: one still connecting
+then holds nothing up either, and gets no publish. When no relay that answered
+serves a kind, the subscription list included, the pull reports that as an
+error and the kind waits as well. When something is held, the
+dialog names up to three of the relays that did not answer and why, and stderr
+all of them; a relay that could not be reached at all is not named. Any kind
+whose
 event the relays hold in a form Readstr cannot read is not replaced. An
 event is published once at least one relay accepts it (each relay gets 10
 seconds to say OK); refusals are logged on stderr. "Publish now" pulls and

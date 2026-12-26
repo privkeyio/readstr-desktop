@@ -80,6 +80,11 @@
     "many": "Não foi possível atualizar %Ln de feeds, entre eles %1",
     "other": "Não foi possível atualizar %Ln feeds, entre eles %1"
   },
+  "%Ln relays did not answer in full, among them %1": {
+    "one": "%Ln relay não respondeu por completo: %1",
+    "many": "%Ln de relays não responderam por completo, entre eles %1",
+    "other": "%Ln relays não responderam por completo, entre eles %1"
+  },
   "%Ln new articles": {
     "one": "%Ln artigo novo",
     "many": "%Ln de artigos novos",
@@ -212,6 +217,9 @@
   "the relays hold saved views this app cannot read, so they are not replaced": "os relays têm vistas guardadas que esta aplicação não consegue ler, por isso não são substituídas",
   "not every relay answered, so the read status is not replaced": "nem todos os relays responderam, por isso o estado de leitura não é substituído",
   "cannot sign: %1": "não é possível assinar: %1",
+  "no relay that answered serves the subscription list": "nenhum dos relays que responderam serve a lista de subscrições",
+  "no relay that answered serves the read status": "nenhum dos relays que responderam serve o estado de leitura",
+  "no relay that answered serves the saved views": "nenhum dos relays que responderam serve as vistas guardadas",
   "no relay took the subscription list: %1": "nenhum relay aceitou a lista de subscrições: %1",
   "no relay took the read status: %1": "nenhum relay aceitou o estado de leitura: %1",
   "no relay took the saved views: %1": "nenhum relay aceitou as vistas guardadas: %1",
@@ -425,6 +433,7 @@
   "The view changed; try again": "A vista mudou; tente de novo",
   "the last saved views applied here have not been pulled again yet, so they are not replaced": "as últimas vistas guardadas aplicadas aqui ainda não foram obtidas de novo, por isso não são substituídas",
   "not every relay answered, so the saved views are not replaced": "nem todos os relays responderam, por isso as vistas guardadas não são substituídas",
+  "no answer in time": "sem resposta a tempo",
   "Set on the web": "Definida na web",
   "the view has changed since": "a vista mudou entretanto",
   "the sync account changed": "a conta de sincronização mudou",

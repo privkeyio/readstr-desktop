@@ -434,6 +434,7 @@ NostrQuery query(const SyncAccount &account) {
     query.limit = 100;
     query.extraRelays = extraRelays(account);
     query.hintSource = HintSource::Own;
+    query.waitForConnecting = true;
     query.maxContentLength = maxContentLength;
     // The relay list comes with them, from the same relays, so a pull finds
     // where else the account publishes without a request of its own.
@@ -572,6 +573,9 @@ NostrResult merged(const NostrResult &first, const NostrResult &second) {
     out.answered += second.answered;
     out.unreachable += second.unreachable;
     out.answeredRelays.unite(second.answeredRelays);
+    for (auto it = second.refusedKinds.cbegin(); it != second.refusedKinds.cend(); ++it)
+        out.refusedKinds[it.key()].unite(it.value());
+    out.unanswered << second.unanswered;
     out.truncated = out.truncated || second.truncated;
     out.deferred = out.deferred || second.deferred;
     QStringList errors;
@@ -1145,6 +1149,19 @@ bool mirrorList(Store &store, const QJsonObject &list, bool *wrote = nullptr) {
         *wrote = true;
     return true;
 }
+
+// Why the pull of `outcome` says nothing of `kind`: every relay that
+// answered refused it. Empty when one served it.
+QString unserved(const Outcome &outcome, int kind) {
+    if (outcome.answeredRelays.isEmpty()
+        || !(outcome.answeredRelays - outcome.refusedKinds.value(kind)).isEmpty())
+        return {};
+    if (kind == subscriptionsKind)
+        return tr("no relay that answered serves the subscription list");
+    if (kind == readStatusKind)
+        return tr("no relay that answered serves the read status");
+    return tr("no relay that answered serves the saved views");
+}
 }
 
 bool namesCategory(const QString &content, const QString &name) {
@@ -1190,6 +1207,8 @@ Outcome apply(Store &store, const SyncAccount &account, const NostrResult &resul
     }
     outcome.settled = result.settled();
     outcome.answeredRelays = result.answeredRelays;
+    outcome.refusedKinds = result.refusedKinds;
+    outcome.unanswered = result.unanswered;
     for (const QList<NostrEvent> *events : {&result.events, &result.oversized})
         for (const NostrEvent &event : *events) {
             const char *tag = Sync::dTag(event.kind);
@@ -1207,6 +1226,20 @@ Outcome apply(Store &store, const SyncAccount &account, const NostrResult &resul
         outcome.error = store.lastError();
         return outcome;
     }
+
+    // A relay that refused a kind has not answered for it, so with no other
+    // heard the pull failed for that kind, and altogether when no kind was
+    // served.
+    constexpr int kinds[] = {subscriptionsKind, readStatusKind, viewsKind};
+    QStringList missed;
+    for (int kind : kinds)
+        if (const QString why = unserved(outcome, kind); !why.isEmpty())
+            missed << why;
+    if (missed.size() == qsizetype(std::size(kinds))) {
+        outcome.error = missed.join(QStringLiteral("; "));
+        return outcome;
+    }
+    outcome.problems << missed;
 
     bool refused = false;
     const auto refuse = [&](int kind) {
@@ -1496,9 +1529,10 @@ Outcome apply(Store &store, const SyncAccount &account, const NostrResult &resul
     if (!store.lastError().isEmpty())
         return storeFailed();
     outcome.views = int(saved.size());
-    // A refused payload leaves its kind as it was, so the pull is not
-    // recorded as the last sync either, though what did fit stays applied.
-    if (!result.truncated && !refused) {
+    // A refused payload, or a kind no relay served, leaves its kind as it
+    // was, so the pull is not recorded as the last sync either, though what
+    // did fit stays applied.
+    if (!result.truncated && !refused && missed.isEmpty()) {
         // Under the same check, so a pull for an account stopped meanwhile
         // never dates the next one's.
         const bool recorded = store.transaction([&] {
@@ -1819,13 +1853,30 @@ std::optional<QString> subscriptionsContent(const QList<Feed> &feeds, const QStr
 }
 
 QString unsettledHold(const Outcome &outcome, int kind) {
-    if (outcome.settled)
+    if (const QString why = unserved(outcome, kind); !why.isEmpty())
+        return why;
+    if (outcome.settled && !outcome.answeredRelays.isEmpty())
         return {};
     if (kind == readStatusKind)
         return tr("not every relay answered, so the read status is not replaced");
     if (kind == viewsKind)
         return tr("not every relay answered, so the saved views are not replaced");
     return {};
+}
+
+QString unansweredRelays(const Outcome &outcome) {
+    if (outcome.unanswered.isEmpty())
+        return {};
+    // Cut, as a hint's URL can be of any length and the relay words its
+    // reason, which must not read as another relay's entry either.
+    const auto shown = [](const QString &text) { return FeedParser::limited(FeedParser::cleanText(text), 100); };
+    QStringList relays;
+    for (const auto &[relay, reason] : outcome.unanswered.first(qMin<qsizetype>(outcome.unanswered.size(), 3)))
+        relays << QStringLiteral("%1 (%2)").arg(
+            shown(RelayPool::shownRelay(relay)),
+            reason.isEmpty() ? tr("no answer in time") : shown(reason).replace('(', '[').replace(')', ']'));
+    return tr("%Ln relays did not answer in full, among them %1", int(outcome.unanswered.size()))
+        .arg(relays.join(QStringLiteral(", ")));
 }
 
 QString readStatusContent(const QStringList &guids, qint64 now) {

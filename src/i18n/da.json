@@ -76,6 +76,10 @@
     "one": "%Ln feed kunne ikke opdateres: %1",
     "other": "%Ln feeds kunne ikke opdateres, bl.a. %1"
   },
+  "%Ln relays did not answer in full, among them %1": {
+    "one": "%Ln relæ svarede ikke fuldt ud: %1",
+    "other": "%Ln relæer svarede ikke fuldt ud, bl.a. %1"
+  },
   "%Ln new articles": {
     "one": "%Ln ny artikel",
     "other": "%Ln nye artikler"
@@ -203,6 +207,9 @@
   "the relays hold saved views this app cannot read, so they are not replaced": "relæerne har gemte visninger, som denne app ikke kan læse, så de erstattes ikke",
   "not every relay answered, so the read status is not replaced": "ikke alle relæer svarede, så læsestatussen erstattes ikke",
   "cannot sign: %1": "kan ikke signere: %1",
+  "no relay that answered serves the subscription list": "ingen af de relæer, der svarede, understøtter abonnementslisten",
+  "no relay that answered serves the read status": "ingen af de relæer, der svarede, understøtter læsestatussen",
+  "no relay that answered serves the saved views": "ingen af de relæer, der svarede, understøtter de gemte visninger",
   "no relay took the subscription list: %1": "intet relæ tog imod abonnementslisten: %1",
   "no relay took the read status: %1": "intet relæ tog imod læsestatussen: %1",
   "no relay took the saved views: %1": "intet relæ tog imod de gemte visninger: %1",
@@ -413,6 +420,7 @@
   "The view changed; try again": "Visningen er ændret; prøv igen",
   "the last saved views applied here have not been pulled again yet, so they are not replaced": "de seneste gemte visninger, der blev anvendt her, er ikke hentet igen endnu, så de erstattes ikke",
   "not every relay answered, so the saved views are not replaced": "ikke alle relæer svarede, så de gemte visninger erstattes ikke",
+  "no answer in time": "intet svar i tide",
   "Set on the web": "Angivet på webben",
   "the view has changed since": "visningen er ændret siden",
   "the sync account changed": "synkroniseringskontoen er skiftet",

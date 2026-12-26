@@ -15,6 +15,10 @@
     "one": "%Ln feed could not be refreshed: %1",
     "other": "%Ln feeds could not be refreshed, among them %1"
   },
+  "%Ln relays did not answer in full, among them %1": {
+    "one": "%Ln relay did not answer in full: %1",
+    "other": "%Ln relays did not answer in full, among them %1"
+  },
   "%Ln new articles": {
     "one": "%Ln new article",
     "other": "%Ln new articles"

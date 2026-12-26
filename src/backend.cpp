@@ -3152,6 +3152,7 @@ struct Backend::PublishRun {
     // Relays that answered the pull before it (Sync::Outcome::answeredRelays).
     // Kept for the run only, as every run pulls first and asks them again.
     QSet<QString> answeredRelays;
+    QHash<int, QSet<QString>> refusedKinds;
 };
 
 namespace {
@@ -3322,6 +3323,7 @@ void Backend::continuePublish(const Sync::Outcome &outcome) {
     run->epoch = m_publishEpoch;
     run->account = m_syncAccount;
     run->answeredRelays = outcome.answeredRelays;
+    run->refusedKinds = outcome.refusedKinds;
     QList<int> kinds(m_publishKinds.cbegin(), m_publishKinds.cend());
     m_publishKinds.clear();
     std::sort(kinds.begin(), kinds.end());
@@ -3337,17 +3339,19 @@ void Backend::continuePublish(const Sync::Outcome &outcome) {
         return publishDone(run);
     }
     QList<int> ready;
+    // Kinds not to publish, and why.
+    QHash<int, QString> held;
     for (int kind : std::as_const(kinds)) {
         if (outcome.refused.contains(kind)) {
             // Replacing what cannot be read here would lose it.
             run->failed << kind;
             run->errors << unreadable(kind);
-        } else if (const QString why = Sync::unsettledHold(outcome, kind); !why.isEmpty()) {
-            // Another device's reads or views may sit on a relay that did
-            // not answer, or answered only in part.
-            run->failed << kind;
-            run->errors << why;
         } else {
+            // Another device's reads or views may sit on a relay that did
+            // not answer, or answered only in part. Drafted all the same, as
+            // only the draft tells whether there is anything to hold.
+            if (const QString why = Sync::unsettledHold(outcome, kind); !why.isEmpty())
+                held.insert(kind, why);
             ready << kind;
         }
     }
@@ -3358,7 +3362,8 @@ void Backend::continuePublish(const Sync::Outcome &outcome) {
         [pubkey = run->account.pubkey, ready, newest = outcome.newest, now = run->builtAt](Store &store) {
             return Sync::drafts(store, pubkey, ready, newest, now);
         },
-        [this, run, ready](const Sync::Drafts &drafts) {
+        [this, run, ready, held, relays = Sync::unansweredRelays(outcome),
+         unanswered = outcome.unanswered](const Sync::Drafts &drafts) {
             if (run->epoch != m_publishEpoch)
                 return;
             if (!drafts.error.isEmpty()) {
@@ -3367,6 +3372,22 @@ void Backend::continuePublish(const Sync::Outcome &outcome) {
                 return publishDone(run);
             }
             run->events = drafts.events;
+            run->events.removeIf([&held](const NostrEvent &draft) { return held.contains(draft.kind); });
+            bool holds = false;
+            for (int kind : ready)
+                if (held.contains(kind) && !drafts.unchanged.contains(kind)) {
+                    holds = true;
+                    run->failed << kind;
+                    run->errors << held.value(kind);
+                }
+            if (holds) {
+                if (!relays.isEmpty())
+                    run->errors << relays;
+                // All of them, where the message names only a few.
+                for (const auto &[relay, reason] : unanswered)
+                    qWarning("readstr: sync: %s: %s", qPrintable(RelayPool::shownRelay(relay)),
+                             reason.isEmpty() ? "no answer in time" : qPrintable(reason));
+            }
             run->viewsEdits = drafts.viewsEdits;
             run->subscriptionEdits = drafts.subscriptionEdits;
             run->settled << drafts.unchanged;
@@ -3414,11 +3435,15 @@ void Backend::publishNext(const std::shared_ptr<PublishRun> &run) {
         // answered the pull in full: any other, such as one that refused
         // it, one still connecting when a follow-up's grace ended, or a
         // write relay the pull found only in its follow-up, may hold a newer
-        // event from another device that this would replace unmerged. The
-        // configured relays always get it.
+        // event from another device that this would replace unmerged. So may
+        // one that does not serve this kind, and a configured relay the pull
+        // could not reach, which gets only the subscription list.
+        const QSet<QString> heard = run->answeredRelays - run->refusedKinds.value(event.kind);
         QStringList extraRelays = Sync::extraRelays(run->account);
-        extraRelays.removeIf(
-            [&run](const QString &relay) { return !run->answeredRelays.contains(RelayPool::relayKey(relay)); });
+        extraRelays.removeIf([&heard](const QString &relay) { return !heard.contains(RelayPool::relayKey(relay)); });
+        std::optional<QSet<QString>> only;
+        if (event.kind != Sync::subscriptionsKind)
+            only = heard;
         self->m_syncRelays->publish(event, extraRelays, [self, run, event](const PublishResult &result) {
             if (!self || run->epoch != self->m_publishEpoch)
                 return;
@@ -3428,7 +3453,8 @@ void Backend::publishNext(const std::shared_ptr<PublishRun> &run) {
             }
             for (const PublishResult::Relay &relay : result.relays)
                 if (!relay.accepted)
-                    qWarning("readstr: publish: %s: %s", qPrintable(relay.relay), qPrintable(relay.message));
+                    qWarning("readstr: publish: %s: %s", qPrintable(RelayPool::shownRelay(relay.relay)),
+                             qPrintable(relay.message));
             if (!result.ok()) {
                 run->failed << event.kind;
                 run->errors << refused(event.kind, result.error());
@@ -3476,7 +3502,7 @@ void Backend::publishNext(const std::shared_ptr<PublishRun> &run) {
                     }
                     self->publishNext(run);
                 });
-        }, stillWanted, HintSource::Own);
+        }, stillWanted, HintSource::Own, only);
     });
 }
 
