@@ -632,7 +632,9 @@ the relays under Nostr always get the subscription list, but the read
 articles and saved views only when they answered too, as one that could not
 be reached may hold newer ones. A hint or write relay that says it does
 not serve one of these kinds (strfry's `kind not allowed: 30406`) is asked
-again for the others, and events of that kind are not published to it.
+again for the others, and events of that kind are not published to it. One
+that takes fewer filters per request than a pull has (strfry's `invalid number
+of filters: 4`) is asked for them in smaller requests.
 
 The dialog also takes the account's signing key (its `nsec`, or the same 64
 hex characters), for publishing (below). It is kept only if it is

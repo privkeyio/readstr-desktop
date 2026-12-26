@@ -66,6 +66,16 @@ int refusedKind(const QString &reason) {
     return match.hasMatch() ? match.captured(1).toInt() : -1;
 }
 
+// The number of filters a CLOSED says is more than the relay takes in one
+// REQ, or -1: again only strfry's whole message. It names how many were sent,
+// not how many it takes.
+int refusedFilterCount(const QString &reason) {
+    static const QRegularExpression refusal(
+        QStringLiteral("\\AERROR: bad req: filter validation failed: invalid number of filters: ([0-9]{1,5})\\z"));
+    const QRegularExpressionMatch match = refusal.match(reason);
+    return match.hasMatch() ? match.captured(1).toInt() : -1;
+}
+
 // NIP-01: kinds 0, 3, and 10000-19999 keep one event per author and kind,
 // and 30000-39999 one per author, kind, and d tag.
 QString replaceableKey(const NostrEvent &event) {
@@ -318,9 +328,9 @@ public:
             m_connected = true;
             m_reached = true;
             m_connectedFor.start();
-            const QList<Queued> queued = std::exchange(m_queued, {});
-            for (const Queued &waiting : queued)
-                subscribe(waiting.query, waiting.refusedKinds, waiting.timeoutMs);
+            const QList<Ask> queued = std::exchange(m_queued, {});
+            for (const Ask &waiting : queued)
+                subscribe(waiting);
         });
         connect(&m_socket, &QWebSocket::disconnected, this, &Connection::dropped);
         connect(&m_socket, &QWebSocket::errorOccurred, this, [this] {
@@ -374,9 +384,9 @@ public:
             QMetaObject::invokeMethod(
                 this, [this, query] { report(query, m_failure); }, Qt::QueuedConnection);
         } else if (m_connected) {
-            subscribe(query);
+            subscribe(firstAsk(query));
         } else {
-            m_queued << Queued{query, {}, -1};
+            m_queued << firstAsk(query);
         }
     }
 
@@ -384,10 +394,10 @@ public:
     // reports nothing. A relay that has answered nothing in this batch by
     // then is not going to, so it is given up on.
     void cancel(int query) {
-        if (m_queued.removeIf([query](const Queued &waiting) { return waiting.query == query; }))
+        if (m_queued.removeIf([query](const Ask &waiting) { return waiting.query == query; }))
             return;
         for (auto it = m_subscriptions.begin(); it != m_subscriptions.end(); ++it) {
-            if (it->query != query)
+            if (it->ask.query != query)
                 continue;
             send(QJsonArray{"CLOSE", it.key()});
             it->timer->stop();
@@ -406,22 +416,50 @@ public:
     }
 
 private:
-    struct Subscription {
+    // What the relay is still to be asked for a query, one REQ at a time.
+    struct Ask {
         int query = 0;
+        // The query without the kinds the relay refused and the pairs of
+        // dTags it has answered.
+        NostrQuery left;
+        QSet<int> refusedKinds;
+        // How many filters go in one REQ, or 0 for all of them.
+        qsizetype maxFilters = 0;
+        // A REQ for some of the pairs ended in EOSE.
+        bool answered = false;
+        // What was left of the time the first REQ had, which all of them
+        // share, so a relay that refuses again and again does not hold the
+        // query up longer; -1 for the first.
+        int timeoutMs = -1;
+
+        // The part of `left` its next REQ asks for.
+        NostrQuery part() const {
+            NostrQuery part = left;
+            if (maxFilters > 0) {
+                part.dTags = left.dTags.first(qMin(maxFilters, left.dTags.size()));
+                part.kinds.removeIf([&part](int kind) {
+                    return std::none_of(part.dTags.cbegin(), part.dTags.cend(),
+                                        [kind](const auto &pair) { return pair.first == kind; });
+                });
+            }
+            return part;
+        }
+    };
+    struct Subscription {
+        Ask ask;
         QTimer *timer = nullptr;
         // An event or answer came for it.
         bool heard = false;
         // An EVENT came for it.
         bool sentEvent = false;
-        // Kinds of the query the relay refused, which it leaves out.
-        QSet<int> refusedKinds;
     };
-    // A query waiting for the connection, with what subscribe() takes.
-    struct Queued {
-        int query = 0;
-        QSet<int> refusedKinds;
-        int timeoutMs = -1;
-    };
+
+    Ask firstAsk(int query) const {
+        Ask ask;
+        ask.query = query;
+        ask.left = m_batch->queries.at(query).query;
+        return ask;
+    }
 
     void open() {
         m_connected = false;
@@ -429,10 +467,7 @@ private:
         m_dialer.open(QUrl(m_relay), m_checked);
     }
 
-    // Without `refusedKinds`, which the relay refused before; `timeoutMs` is
-    // then what was left of the time it had, so refusing kind after kind does
-    // not hold the query up longer.
-    void subscribe(int query, const QSet<int> &refusedKinds = {}, int timeoutMs = -1) {
+    void subscribe(const Ask &ask) {
         // Random, so the ids say nothing about which app asks or how often.
         const QString id = QString::number(QRandomGenerator::global()->generate64(), 36);
         auto *timer = new QTimer(this);
@@ -445,17 +480,28 @@ private:
             // A relay that sits on a request will sit on the next one too.
             fail(QStringLiteral("timed out"));
         });
-        timer->start(timeoutMs < 0 ? m_limits.subscriptionTimeoutMs : timeoutMs);
+        timer->start(ask.timeoutMs < 0 ? m_limits.subscriptionTimeoutMs : ask.timeoutMs);
         Subscription subscription;
-        subscription.query = query;
+        subscription.ask = ask;
         subscription.timer = timer;
-        subscription.refusedKinds = refusedKinds;
         m_subscriptions.insert(id, subscription);
         QJsonArray request{"REQ", id};
-        const NostrQuery &asked = m_batch->queries.at(query).query;
-        for (const QJsonObject &filter : asked.without(refusedKinds).value_or(asked).filters())
+        for (const QJsonObject &filter : ask.part().filters())
             request << filter;
         send(request);
+    }
+
+    // Asks for what is left in a new subscription, once the relay has ended
+    // this one. Each time there are fewer filters in a REQ, fewer kinds, or
+    // fewer pairs left than before, so a relay cannot keep it going.
+    void askAgain(const QString &id) {
+        Subscription last = m_subscriptions.take(id);
+        if (!last.timer)
+            return;
+        last.ask.timeoutMs = qMax(0, last.timer->remainingTime());
+        last.timer->stop();
+        last.timer->deleteLater();
+        subscribe(last.ask);
     }
 
     void send(const QJsonArray &message) {
@@ -481,14 +527,24 @@ private:
         if (type == QLatin1String("EVENT") && message.size() >= 3) {
             subscription->sentEvent = true;
             const auto event = NostrEvent::fromJson(message.at(2));
-            if (event && m_pool && !m_pool->accept(m_batch, subscription->query, *event)) {
+            if (event && m_pool && !m_pool->accept(m_batch, subscription->ask.query, *event)) {
                 m_hostile = true;
                 fail(QStringLiteral("sent an event with a bad id or signature"));
             }
         } else if (type == QLatin1String("EOSE")) {
             m_answered = true;
+            Ask &ask = subscription->ask;
+            const qsizetype pairs = ask.part().dTags.size();
+            const bool more = pairs < ask.left.dTags.size();
+            if (more) {
+                ask.left.dTags.remove(0, pairs);
+                ask.answered = true;
+            }
             send(QJsonArray{"CLOSE", id});
-            finish(id, {});
+            if (more)
+                askAgain(id);
+            else
+                finish(id, {});
         } else if (type == QLatin1String("CLOSED")) {
             m_answered = true;
             const QString reason =
@@ -496,29 +552,40 @@ private:
             // A relay that wants authentication (NIP-42) or keeps the
             // events to some will not send them to this app, which never
             // authenticates; one that sent an event first or gives another
-            // reason, such as "rate-limited:", may still hold more.
-            bool refused = !subscription->sentEvent
+            // reason, such as "rate-limited:", may still hold more, and so
+            // may one that answered for some of the pairs, or that was asked
+            // for only some of those left and so never refused the rest.
+            Ask &ask = subscription->ask;
+            const NostrQuery part = ask.part();
+            bool refused = !subscription->sentEvent && !ask.answered && part.dTags.size() == ask.left.dTags.size()
                 && (reason.startsWith(QLatin1String("auth-required:"))
                     || reason.startsWith(QLatin1String("restricted:")));
             // A relay that does not serve one kind refuses the whole
             // request, though it may hold a newer event of the others, so it
             // is asked again without that kind, until it answers or no kind
-            // is left. Only a relay not the pool's own: one that is is a
-            // setup to fix (relayDone()).
-            const Batch::Query &state = m_batch->queries.at(subscription->query);
-            const int kind = subscription->sentEvent || !state.untrusted.contains(m_relay) ? -1 : refusedKind(reason);
-            if (const auto asked = state.query.without(subscription->refusedKinds);
-                kind >= 0 && asked && asked->kinds.contains(kind)) {
-                subscription->refusedKinds.insert(kind);
-                if (state.query.without(subscription->refusedKinds)) {
-                    const Subscription last = m_subscriptions.take(id);
-                    const int left = qMax(0, last.timer->remainingTime());
-                    last.timer->stop();
-                    last.timer->deleteLater();
-                    subscribe(last.query, last.refusedKinds, left);
+            // is left; one that takes fewer filters in a REQ is asked for
+            // half as many at a time. Only a relay not the pool's own: one
+            // that is is a setup to fix (relayDone()).
+            if (!subscription->sentEvent && m_batch->queries.at(ask.query).untrusted.contains(m_relay)) {
+                if (part.dTags.size() > 1 && refusedFilterCount(reason) == part.dTags.size()) {
+                    ask.maxFilters = part.dTags.size() / 2;
+                    askAgain(id);
                     return;
                 }
-                refused = true;
+                if (const int kind = refusedKind(reason); kind >= 0 && part.kinds.contains(kind)) {
+                    ask.refusedKinds.insert(kind);
+                    if (const auto rest = ask.left.without({kind})) {
+                        ask.left = *rest;
+                        askAgain(id);
+                        return;
+                    }
+                    // It answered for every kind it did not refuse.
+                    if (ask.answered) {
+                        finish(id, {});
+                        return;
+                    }
+                    refused = true;
+                }
             }
             finish(id, reason.isEmpty() ? QStringLiteral("closed the subscription") : reason, refused);
         }
@@ -530,7 +597,7 @@ private:
             return;
         subscription.timer->stop();
         subscription.timer->deleteLater();
-        report(subscription.query, error, refused, subscription.refusedKinds);
+        report(subscription.ask.query, error, refused, subscription.ask.refusedKinds);
     }
 
     // The relay closed the connection or it broke. Subscriptions it had
@@ -547,16 +614,16 @@ private:
         ++m_reconnects;
         m_connected = false;
         const auto subscriptions = std::exchange(m_subscriptions, {});
-        for (const Subscription &subscription : subscriptions) {
+        for (Subscription subscription : subscriptions) {
             // As when it is asked again on the same connection.
-            const int left =
-                subscription.refusedKinds.isEmpty() ? -1 : qMax(0, subscription.timer->remainingTime());
+            if (subscription.ask.timeoutMs >= 0)
+                subscription.ask.timeoutMs = qMax(0, subscription.timer->remainingTime());
             subscription.timer->stop();
             subscription.timer->deleteLater();
             if (subscription.heard)
-                report(subscription.query, QStringLiteral("connection closed"));
+                report(subscription.ask.query, QStringLiteral("connection closed"));
             else
-                m_queued << Queued{subscription.query, subscription.refusedKinds, left};
+                m_queued << subscription.ask;
         }
         // Not from inside the socket's own signal, and not once the pool
         // (perhaps deleted by a report above) has let go of this connection.
@@ -578,7 +645,7 @@ private:
         m_socket.disconnect(this);
         m_socket.abort();
         m_connected = false;
-        const QList<Queued> queued = std::exchange(m_queued, {});
+        const QList<Ask> queued = std::exchange(m_queued, {});
         const auto subscriptions = std::exchange(m_subscriptions, {});
         for (const Subscription &subscription : subscriptions) {
             subscription.timer->stop();
@@ -586,10 +653,10 @@ private:
         }
         // The pool may end the batch while these run; the connection itself
         // is only ever deleted later, so its members stay valid.
-        for (const Queued &waiting : queued)
+        for (const Ask &waiting : queued)
             report(waiting.query, m_failure);
         for (const Subscription &subscription : subscriptions)
-            report(subscription.query, m_failure);
+            report(subscription.ask.query, m_failure);
     }
 
     void report(int query, const QString &error, bool refused = false, const QSet<int> &refusedKinds = {}) {
@@ -616,7 +683,8 @@ private:
     bool m_hostile = false;
     int m_reconnects = 0;
     QString m_failure;
-    QList<Queued> m_queued;
+    // Waiting for the connection.
+    QList<Ask> m_queued;
     QHash<QString, Subscription> m_subscriptions;
 };
 

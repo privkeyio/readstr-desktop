@@ -21290,6 +21290,52 @@ private slots:
                             [](const Feed &feed) { return feed.url == "https://picky.example.com/rss"; }));
     }
 
+    // A write relay that takes fewer filters in a request than a pull has,
+    // and serves none of the sync kinds, does not hold the views back, whether
+    // or not it serves the relay list.
+    void backendPublishesViewsPastAWriteRelayThatCapsTheFilters()
+    {
+        const QSet<int> syncKinds{Sync::subscriptionsKind, Sync::readStatusKind, Sync::viewsKind};
+        for (const QSet<int> &refused : {syncKinds, syncKinds + QSet<int>{Sync::relayListKind}}) {
+            QTemporaryDir dir;
+            FakeRelay relay, capped;
+            relay.honourFilters = capped.honourFilters = true;
+            relay.keepPublished = true;
+            capped.maxFilters = 3;
+            capped.refuseKinds = refused;
+            const EnvironmentGuard guard({"READSTR_HOME"});
+            qputenv("READSTR_HOME", dir.path().toUtf8());
+            RelayPool::publicRelaysForTests = {capped.url()};
+            const auto unhook = qScopeGuard([] { RelayPool::publicRelaysForTests.clear(); });
+            seedSyncAccount(true);
+            seedLibrary();
+            relay.events = {signedEvent(Sync::relayListKind, "", {{"r", capped.url()}},
+                                        QDateTime::currentSecsSinceEpoch() - 100)};
+            FakeKeyStore keys;
+            keys.keys.insert(syncNpub(), QByteArray(32, '\1'));
+            Backend backend;
+            backend.setRelays({relay.url()});
+            backend.setPublishDelays(30, 30);
+            backend.setKeyStore(&keys);
+            QTRY_VERIFY(backend.signingKeyStored());
+            QVariantMap form = backend.viewForm("");
+            form.insert("name", "Mine");
+            QVERIFY(backend.saveView("", form));
+            backend.publishNow();
+            const auto views = [&relay] {
+                return std::count_if(relay.published.cbegin(), relay.published.cend(), [](const QJsonObject &event) {
+                    return event.value("kind").toInt() == Sync::viewsKind;
+                });
+            };
+            QTRY_VERIFY_WITH_TIMEOUT(views() > 0 || !backend.publishError().isEmpty(), 30000);
+            QTRY_VERIFY_WITH_TIMEOUT(!backend.publishing(), 10000);
+            QVERIFY2(backend.publishError().isEmpty(), qPrintable(backend.publishError()));
+            QVERIFY(views() > 0);
+            QVERIFY(!capped.requests.isEmpty());
+            QVERIFY(capped.published.isEmpty());
+        }
+    }
+
     // A configured relay the pull could not reach may hold newer views from
     // another device, so though it holds nothing up and is up again by the
     // publish, the views do not go to it, only the subscription list does.
@@ -28480,6 +28526,249 @@ private slots:
         QCOMPARE(result.answered, 2);
         QVERIFY(result.settled());
         QCOMPARE(result.refusedKinds, (QHash<int, QSet<QString>>{{Sync::viewsKind, {picky.url()}}}));
+    }
+
+    // A relay named in a query's extraRelays that takes fewer filters in a
+    // REQ than the query has is asked for them in smaller parts. It answered
+    // only once every part it did not refuse by kind ended in EOSE.
+    void relayPoolAsksInPartsARelayThatRefusesTheFilterCount()
+    {
+        const qint64 now = 1700000000;
+        FakeRelay good, capped;
+        good.honourFilters = capped.honourFilters = true;
+        const QJsonObject list = signedEvent(Sync::relayListKind, "", {{"r", "wss://a.example"}}, now);
+        capped.events = {syncEvent(Sync::subscriptionsKind, Sync::subscriptionsTag, {}, now),
+                         syncEvent(Sync::readStatusKind, Sync::readStatusTag, {}, now), viewsEvent({}, now), list};
+        RelayPool::publicRelaysForTests = {capped.url()};
+        const auto unhook = qScopeGuard([] { RelayPool::publicRelaysForTests.clear(); });
+        RelayPool pool;
+        pool.setRelays({good.url()});
+        SyncAccount account;
+        account.pubkey = syncPubkey();
+        account.relays = {capped.url()};
+        const NostrQuery query = Sync::query(account);
+        QCOMPARE(query.filters().size(), 4);
+        // The filters of each REQ the relay got.
+        const auto sizes = [&capped] {
+            QList<int> sizes;
+            for (const QJsonArray &request : std::as_const(capped.requests))
+                sizes << int(request.size());
+            return sizes;
+        };
+        const auto ask = [&] {
+            capped.requests.clear();
+            return pool.query(query);
+        };
+        const QSet<QString> both{good.url(), capped.url()}, goodOnly{good.url()};
+
+        capped.maxFilters = 3;
+        NostrResult result = ask();
+        QCOMPARE(sizes(), (QList<int>{4, 2, 2}));
+        QVERIFY(result.complete());
+        QCOMPARE(result.answered, 2);
+        QCOMPARE(result.answeredRelays, both);
+        QCOMPARE(result.events.size(), 4);
+
+        capped.maxFilters = 1;
+        result = ask();
+        QCOMPARE(sizes(), (QList<int>{4, 2, 1, 1, 1, 1}));
+        QVERIFY(result.complete());
+        QCOMPARE(result.events.size(), 4);
+
+        // As relay.us.whitenoise.chat, if it serves the relay list.
+        const QSet<int> syncKinds{Sync::subscriptionsKind, Sync::readStatusKind, Sync::viewsKind};
+        for (int cap : {3, 1}) {
+            capped.maxFilters = cap;
+            capped.refuseKinds = syncKinds;
+            result = ask();
+            QVERIFY(result.settled());
+            QVERIFY(!result.complete());
+            QCOMPARE(result.answeredRelays, both);
+            QCOMPARE(QSet<int>(result.refusedKinds.keyBegin(), result.refusedKinds.keyEnd()), syncKinds);
+            QCOMPARE(result.events.size(), 1);
+            QCOMPARE(result.events.first().id, list.value("id").toString());
+        }
+
+        // The kind refused last, after the others were answered.
+        capped.refuseKinds = {Sync::relayListKind};
+        result = ask();
+        QCOMPARE(sizes(), (QList<int>{4, 2, 1, 1, 1, 1}));
+        QVERIFY(result.settled());
+        QCOMPARE(result.answeredRelays, both);
+        QCOMPARE(result.refusedKinds, (QHash<int, QSet<QString>>{{Sync::relayListKind, {capped.url()}}}));
+        QCOMPARE(result.events.size(), 3);
+
+        // If it does not, it holds nothing to hand over.
+        capped.maxFilters = 3;
+        capped.refuseKinds = syncKinds + QSet<int>{Sync::relayListKind};
+        result = ask();
+        QCOMPARE(sizes(), (QList<int>{4, 2, 2, 2, 1}));
+        QVERIFY(result.settled());
+        QCOMPARE(result.unreachable, 1);
+        QCOMPARE(result.answeredRelays, goodOnly);
+        capped.refuseKinds.clear();
+
+        // Refusing even one filter ends it.
+        capped.maxFilters = 0;
+        result = ask();
+        QCOMPARE(sizes(), (QList<int>{4, 2, 1}));
+        QVERIFY(!result.settled());
+        QCOMPARE(result.unreachable, 0);
+        QCOMPARE(result.answeredRelays, goodOnly);
+        QCOMPARE(result.unanswered.size(), 1);
+
+        // Wanting authentication for the first part says nothing of the
+        // kinds it was not asked for yet; for all that is left, it does.
+        capped.maxFilters = 3;
+        for (const char *reason : {"auth-required: x", "restricted: x"}) {
+            capped.closeWith = reason;
+            capped.refuseKinds.clear();
+            result = ask();
+            QCOMPARE(sizes(), (QList<int>{4, 2}));
+            QVERIFY2(result.unreachable == 0, reason);
+            QVERIFY2(!result.settled(), reason);
+            QCOMPARE(result.answeredRelays, goodOnly);
+            QCOMPARE(result.unanswered, (QList<std::pair<QString, QString>>{{capped.url(), reason}}));
+
+            capped.refuseKinds = {Sync::subscriptionsKind, Sync::readStatusKind};
+            result = ask();
+            QCOMPARE(sizes(), (QList<int>{4, 2, 2, 2}));
+            QVERIFY2(result.unreachable == 1, reason);
+            QVERIFY2(result.settled(), reason);
+            QCOMPARE(result.answeredRelays, goodOnly);
+        }
+        capped.closeWith.clear();
+        capped.refuseKinds.clear();
+
+        // Not one of the pool's own.
+        pool.setRelays({good.url(), capped.url()});
+        result = ask();
+        QCOMPARE(sizes(), QList<int>{4});
+        QVERIFY(!result.settled());
+        QCOMPARE(result.unanswered.size(), 1);
+        pool.setRelays({good.url()});
+        capped.maxFilters.reset();
+
+        // Another number than was sent, or any other wording.
+        const QString refusal = "ERROR: bad req: filter validation failed: invalid number of filters: ";
+        for (const auto &[reason, asked] :
+             {std::pair(refusal + "4", 2), std::pair(refusal + "5", 1), std::pair(refusal + "0", 1),
+              std::pair(refusal + "4 ", 2), std::pair(refusal + "4, slow down", 1),
+              std::pair("rate-limited: " + refusal + "4", 1), std::pair(QString("invalid number of filters: 4"), 1)}) {
+            capped.closeWith = reason;
+            result = ask();
+            QVERIFY2(!result.settled(), qPrintable(reason));
+            QVERIFY2(capped.requests.size() == asked, qPrintable(reason));
+            QCOMPARE(result.answeredRelays, goodOnly);
+        }
+        // Nor after an event.
+        capped.closeWith = refusal + "4";
+        capped.closeAfterEvents = true;
+        result = ask();
+        QCOMPARE(sizes(), QList<int>{4});
+        QVERIFY(!result.settled());
+    }
+
+    // A part that gets no answer in the time the first request had, or is
+    // closed for another reason, leaves the relay unanswered, though what the
+    // parts before it brought is kept.
+    void relayPoolHoldsAPullOpenPastAPartWithNoAnswer()
+    {
+        FakeRelay capped;
+        capped.honourFilters = true;
+        capped.maxFilters = 3;
+        capped.events = {syncEvent(Sync::subscriptionsKind, Sync::subscriptionsTag, {}, 1700000000)};
+        RelayPool::publicRelaysForTests = {capped.url()};
+        const auto unhook = qScopeGuard([] { RelayPool::publicRelaysForTests.clear(); });
+        SyncAccount account;
+        account.pubkey = syncPubkey();
+        account.relays = {capped.url()};
+        NostrQuery query = Sync::query(account);
+        query.extraRelaysOnly = true;
+        RelayPool pool;
+        RelayPool::Limits limits;
+        limits.subscriptionTimeoutMs = 1500;
+        pool.setLimits(limits);
+
+        // Each answer takes a good part of the time, so the last part would
+        // be answered in time only with a deadline of its own.
+        capped.delayMs = 600;
+        QElapsedTimer elapsed;
+        elapsed.start();
+        NostrResult result = pool.query(query);
+        QVERIFY2(elapsed.elapsed() < 2500, qPrintable(QString::number(elapsed.elapsed())));
+        QCOMPARE(capped.requests.size(), 3);
+        QVERIFY(!result.ok());
+        QVERIFY(!result.settled());
+        QCOMPARE(result.answered, 0);
+        QVERIFY(result.answeredRelays.isEmpty());
+        QCOMPARE(result.unanswered.size(), 1);
+        QCOMPARE(result.events.size(), 1);
+
+        capped.delayMs = 0;
+        capped.silentAfter = 2;
+        capped.requests.clear();
+        result = pool.query(query);
+        QCOMPARE(capped.requests.size(), 3);
+        QVERIFY(!result.settled());
+        QVERIFY(result.answeredRelays.isEmpty());
+
+        capped.silentAfter.reset();
+        capped.refuseKinds = {Sync::viewsKind};
+        for (const char *wording : {"auth-required: ", "rate-limited: "}) {
+            capped.refuseWith = wording;
+            capped.requests.clear();
+            result = pool.query(query);
+            QCOMPARE(capped.requests.size(), 3);
+            QVERIFY2(!result.settled(), wording);
+            QCOMPARE(result.unreachable, 0);
+            QVERIFY(result.answeredRelays.isEmpty());
+            QVERIFY(result.refusedKinds.isEmpty());
+        }
+    }
+
+    // A connection that drops between parts is asked on the next one only for
+    // what is left, in what is left of the time the first request had.
+    void relayPoolKeepsThePartsAnsweredAcrossAReconnect()
+    {
+        FakeRelay capped;
+        capped.honourFilters = true;
+        capped.maxFilters = 3;
+        capped.dropAfter = 1;
+        RelayPool::publicRelaysForTests = {capped.url()};
+        const auto unhook = qScopeGuard([] { RelayPool::publicRelaysForTests.clear(); });
+        SyncAccount account;
+        account.pubkey = syncPubkey();
+        account.relays = {capped.url()};
+        NostrQuery query = Sync::query(account);
+        query.extraRelaysOnly = true;
+        RelayPool pool;
+        const NostrResult result = pool.query(query);
+        QCOMPARE(capped.connections, 2);
+        QVERIFY(result.complete());
+        QCOMPARE(capped.requests.last().size(), 2);
+        QCOMPARE(capped.requests.last().first().toObject().value("kinds").toArray(), QJsonArray{Sync::viewsKind});
+
+        // The two answers take 3 s of the 4 before the connection drops, so
+        // the silence after it ends the query at 4 s, or at 7 s had the last
+        // part got the whole time anew.
+        FakeRelay slow;
+        slow.honourFilters = true;
+        slow.maxFilters = 3;
+        slow.delayMs = 1500;
+        slow.dropAfter = 1;
+        slow.silentAfter = 2;
+        RelayPool::publicRelaysForTests = {slow.url()};
+        query.extraRelays = {slow.url()};
+        RelayPool::Limits limits;
+        limits.subscriptionTimeoutMs = 4000;
+        pool.setLimits(limits);
+        QElapsedTimer elapsed;
+        elapsed.start();
+        const NostrResult late = pool.query(query);
+        QVERIFY2(elapsed.elapsed() < 5500, qPrintable(QString::number(elapsed.elapsed())));
+        QCOMPARE(slow.connections, 2);
+        QCOMPARE(late.unanswered, (QList<std::pair<QString, QString>>{{slow.url(), "timed out"}}));
     }
 
     // The message names three relays at most, and counts the rest.

@@ -52,7 +52,12 @@ public:
     // only some does, with this before the first such kind it names.
     QSet<int> refuseKinds;
     QString refuseWith = QStringLiteral("ERROR: bad req: filter validation failed: kind not allowed: ");
-    // Closes the connection after each of this many such refusals.
+    // Refuses a REQ with more filters than this, before looking at its kinds,
+    // as strfry does, when set.
+    std::optional<int> maxFilters;
+    // Answers nothing to any REQ after this many, when set.
+    std::optional<int> silentAfter;
+    // Closes the connection after each of this many refusals of a kind.
     int dropRefusals = 0;
     // Answers as an honest relay does instead: for each filter, only the
     // events of its kinds (and d tags, when it names them), newest first,
@@ -191,7 +196,7 @@ private:
         // A REQ with an id already open on the socket replaces it (NIP-01).
         m_live.removeIf([socket, id](const Live &live) { return live.socket == socket && live.id == id; });
         m_live << Live{socket, id, requests.last()};
-        if (silent)
+        if (silent || (silentAfter && requests.size() > *silentAfter))
             return;
         if (delayMs > 0) {
             QTimer::singleShot(delayMs, this, [this, socket = QPointer<QWebSocket>(socket), message] {
@@ -209,6 +214,9 @@ private:
             m_live.removeIf([socket, id](const Live &live) { return live.socket == socket && live.id == id; });
             send(socket, {"CLOSED", id, reason});
         };
+        if (maxFilters && message.size() - 2 > *maxFilters)
+            return sendClosed(QStringLiteral("ERROR: bad req: filter validation failed: invalid number of filters: %1")
+                                  .arg(message.size() - 2));
         for (qsizetype i = 2; i < message.size(); ++i)
             for (const QJsonValue &kind : message.at(i).toObject().value(QStringLiteral("kinds")).toArray())
                 if (refuseKinds.contains(kind.toInt())) {
