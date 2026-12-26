@@ -316,5 +316,18 @@
     "other": "%1 será excluída, e os seus %Ln feeds ficarão sem categoria."
   },
   "Delete the tag?": "Excluir a tag?",
-  "Default": "Padrão"
+  "Default": "Padrão",
+  "Show or hide the sources": "Mostrar ou ocultar as fontes",
+  "Refresh all feeds (Ctrl+R)": "Atualizar todos os feeds (Ctrl+R)",
+  "Mark read (M)": "Marcar como lido (M)",
+  "Mark unread (M)": "Marcar como não lido (M)",
+  "Star (S)": "Marcar com estrela (S)",
+  "Unstar (S)": "Remover a estrela (S)",
+  "Copy the article's link": "Copiar o link do artigo",
+  "Link copied": "Link copiado",
+  "Menu": "Menu",
+  "Menu (F10)": "Menu (F10)",
+  "Show or hide the sources (F9)": "Mostrar ou ocultar as fontes (F9)",
+  "Copy the article's link (C)": "Copiar o link do artigo (C)",
+  "Mark everything in the view read (Ctrl+Shift+A)": "Marcar tudo na visualização como lido (Ctrl+Shift+A)"
 }

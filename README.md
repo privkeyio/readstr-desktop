@@ -72,8 +72,16 @@ a feed to refresh it, move it to a category, edit its tags, set whether its
 articles load remote images, or unsubscribe (and, for a Nostr author, to
 open their profile on njump.me or copy their npub), a category's heading or
 a tag to rename or delete it, or a saved view to edit, move, or delete it;
-the `⋮` menu has refresh, mark the view read, OPML import and export, Sync
+the `☰` menu has refresh, mark the view read, OPML import and export, Sync
 with Nostr, Filters, and new saved views.
+
+The buttons in the pane headers do what their tips say, keys included. Above
+the sources: refresh all feeds, which turns while they refresh, add a feed,
+and the `☰` menu. Above the articles: show or hide the sources, and mark
+everything in the view read. Above the article, where they stay as it
+scrolls: mark it read or unread, star it, copy its link, and open the
+original. `F9` hides the sources too, and Readstr remembers it; the buttons
+above them then move to the articles' header.
 
 `Ctrl+F` searches the articles of the selected source: their titles, authors,
 summaries, and text (as the reader shows it, so markup and link addresses
@@ -105,7 +113,7 @@ images, fetches that article's images and shows them inline, this once: the
 next article, or this one opened again, shows links again. A Nostr video's
 thumbnail counts as one of its images, and does not show until they are
 loaded. **Load remote images** (in
-**Settings…** on the ⋮ menu) does the same for every article you open, and
+**Settings…** on the ☰ menu) does the same for every article you open, and
 shows the feeds' icons in the sources pane.
 **Remote images** on a feed's right-click menu overrides that for the
 feed's articles and its icon: **Always** or **Never** load them, or **Default** to
@@ -146,7 +154,7 @@ once.
 
 ### Filters
 
-**Filters…** on the `⋮` menu keeps keyword rules, as the web app's filters
+**Filters…** on the `☰` menu keeps keyword rules, as the web app's filters
 do. A rule looks in an article's title, its text (the summary and the body),
 its author, or anywhere in them, for text it contains, a whole word, or a
 regular expression, with or without minding case, and then hides the
@@ -225,7 +233,7 @@ pull (or `readstr sync`, once the window next reads the library), the list
 follows: All articles is selected again, or the view lists what its rules
 now pick.
 
-Make a view with "New view…" in the `⋮` menu or `Ctrl+Shift+N`, or save the
+Make a view with "New view…" in the `☰` menu or `Ctrl+Shift+N`, or save the
 source selected as one with "Save this source as a view…" (All articles,
 Unread, Starred, or a tag, as the web app's `+` saves its current filter).
 The dialog takes a name (up to 60 characters), an optional icon (up to 8),
@@ -599,14 +607,14 @@ version replaces the older one in place, keeping its read and starred marks.
 ## Sync with the web app
 
 Give Readstr your npub (or an nprofile, whose relay hints are asked too)
-with "Sync with Nostr…" in the `⋮` menu or `readstr sync login npub1…`, and
+with "Sync with Nostr…" in the `☰` menu or `readstr sync login npub1…`, and
 it pulls what the Readstr web app publishes for it: the subscription list
 (kind 30404), the read articles (kind 30405, which the web app publishes only
 when its read-sync setting is on, and then only its most recent reads), and
 the saved views (kind 30406). Pulling needs only the public key: the web
 app publishes these events in cleartext, so anyone can read them. The window pulls right after you log in
 and after every refresh of all feeds, so read marks find the articles it
-brought; `Ctrl+Shift+S` or "Sync now" in the `⋮` menu pulls now, as does
+brought; `Ctrl+Shift+S` or "Sync now" in the `☰` menu pulls now, as does
 `readstr sync` (with no npub set, `Ctrl+Shift+S` opens "Sync with Nostr…"
 instead). A pull that fails says so in the status bar (and on stderr), or
 on stderr with exit code 1 from the command line.
@@ -898,7 +906,7 @@ those that take `--json` print one line of JSON whose shape is stable (below).
 | `readstr sync [--json]` | Pull and merge the web app's sync events now; exits 1 if anything failed or was refused |
 | `readstr filters [--json]` | List the keyword filter rules in the order they apply (add and edit them in the window) |
 | `readstr settings [--json]` | List the settings and their values |
-| `readstr settings set KEY VALUE` | Change a setting, such as `readstr settings set loadRemoteImages true`; a running window picks it up at once. `feedRemoteImages` takes a JSON object of feed URLs to `true` (always load images) or `false` (never), replacing every feed's choice |
+| `readstr settings set KEY VALUE` | Change a setting, such as `readstr settings set loadRemoteImages true`; a running window picks it up at once. `feedRemoteImages` takes a JSON object of feed URLs to `true` (always load images) or `false` (never), replacing every feed's choice, and `showSources` is whether the window shows its sources pane |
 | `readstr play [--] URL` | Play an http(s) video in mpv behind the proxy described under Nostr, until mpv exits, refusing without Landlock; what the window's Play runs |
 | `readstr version [--json]`, `readstr --version` | Print the version |
 
@@ -997,7 +1005,7 @@ ISO 8601 (`2026-11-19T20:57:14Z`), and anything unknown is `null`.
 {"unread": 20}
 
 // readstr settings --json (every setting, with its default when not set)
-{"feedRemoteImages": {}, "loadRemoteImages": false}
+{"feedRemoteImages": {}, "loadRemoteImages": false, "showSources": true}
 
 // readstr version --json
 {"name": "readstr", "version": "0.4.1", "qt": "6.12.0"}
@@ -1127,7 +1135,9 @@ object in `$XDG_CONFIG_HOME/readstr/settings.json` (a 0700 directory, the file
 written whole beside it and renamed over it; a running window watches it,
 so `readstr settings set` takes effect there at once. A missing file means
 the defaults, and one that cannot be read means the defaults too, with the
-reason in the status bar, and is kept as it is until a setting changes.
+reason in the status bar, and is kept as it is until a setting changes
+(showing or hiding the sources in the window leaves it alone, and holds for
+that session).
 `READSTR_HOME` moves the data, config, and cache
 directories under one directory (`data/`, `config/`, `cache/`), which is how
 tests avoid touching your real files.
@@ -1148,6 +1158,7 @@ field.
 | `M` | Mark read or unread |
 | `S` | Star or unstar |
 | `O` | Open the original in the browser |
+| `C` | Copy the article's link |
 | `P` | Play the video in mpv |
 | `I` | Load images for this article |
 | `Ctrl+R` | Refresh all feeds |
@@ -1164,6 +1175,7 @@ field.
 | `Ctrl+Shift+E` | Export OPML |
 | `Ctrl+C` | Copy the selected text |
 | `Delete` | Unsubscribe from the selected feed, or delete the selected view, category, or tag (asks first) |
+| `F9` | Show or hide the sources (remembered; while they are hidden, the keys that move in or change them do nothing) |
 | `F10`, `Menu` | Open the menu (Up, Down, and Enter pick an item; Esc closes it) |
 | `?` | Show or hide the shortcuts |
 | `Ctrl+F` | Search the articles |

@@ -12,7 +12,12 @@ Rectangle {
     // Whether Esc has a search to clear: one typed, or the field ready for one.
     readonly property bool searchOpen: searchField.activeFocus || searchField.text !== ""
 
+    property bool sourcesShown: true
+    // The sources header's buttons sit here while the sources are hidden.
+    readonly property Item actionsSlot: actionsPlace
+
     signal activated()
+    signal toggleSourcesRequested()
 
     color: theme.background
 
@@ -50,32 +55,67 @@ Rectangle {
         anchors.fill: parent
         spacing: 0
 
-        ColumnLayout {
+        RowLayout {
             Layout.fillWidth: true
             Layout.preferredHeight: 48
-            Layout.topMargin: 6
-            Layout.leftMargin: 16
-            Layout.rightMargin: 16
+            Layout.leftMargin: 4
+            Layout.rightMargin: 4
             spacing: 0
 
-            Label {
-                Layout.fillWidth: true
-                Layout.alignment: Qt.AlignVCenter
-                text: pane.viewName()
-                textFormat: Text.PlainText
-                elide: Text.ElideRight
-                maximumLineCount: 1
-                font.pixelSize: 16
-                font.weight: Font.DemiBold
+            IconButton {
+                objectName: "sourcesButton"
+                icon.source: "qrc:/icons/sidebar.svg"
+                // The sources are on the right in a right-to-left window,
+                // and the icon is the same upside down.
+                contentItem.rotation: mirrored ? 180 : 0
+                name: qsTr("Show or hide the sources")
+                tip: qsTr("Show or hide the sources (F9)")
+                checkable: true
+                on: pane.sourcesShown
+                onClicked: pane.toggleSourcesRequested()
             }
 
-            Label {
+            ColumnLayout {
                 Layout.fillWidth: true
-                text: qsTr("%Ln articles", "", backend.articles.count)
-                textFormat: Text.PlainText
-                elide: Text.ElideRight
-                font.pixelSize: 11
-                opacity: 0.55
+                Layout.leftMargin: 6
+                Layout.rightMargin: 6
+                spacing: 0
+
+                Label {
+                    objectName: "viewTitle"
+                    Layout.fillWidth: true
+                    text: pane.viewName()
+                    textFormat: Text.PlainText
+                    elide: Text.ElideRight
+                    maximumLineCount: 1
+                    font.pixelSize: 16
+                    font.weight: Font.DemiBold
+                }
+
+                Label {
+                    Layout.fillWidth: true
+                    text: qsTr("%Ln articles", "", backend.articles.count)
+                    textFormat: Text.PlainText
+                    elide: Text.ElideRight
+                    font.pixelSize: 11
+                    opacity: 0.55
+                }
+            }
+
+            IconButton {
+                objectName: "markViewReadButton"
+                icon.source: "qrc:/icons/check-all.svg"
+                name: qsTr("Mark everything in the view read")
+                tip: qsTr("Mark everything in the view read (Ctrl+Shift+A)")
+                enabled: backend.articles.count > 0
+                onClicked: backend.markViewRead()
+            }
+
+            Item {
+                id: actionsPlace
+                visible: children.length > 0
+                implicitWidth: visible ? children[0].implicitWidth : 0
+                implicitHeight: visible ? children[0].implicitHeight : 0
             }
         }
 
@@ -83,6 +123,7 @@ Rectangle {
             id: searchField
             objectName: "searchField"
             Layout.fillWidth: true
+            Layout.topMargin: 6
             Layout.leftMargin: 12
             Layout.rightMargin: 12
             Layout.bottomMargin: 6

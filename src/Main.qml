@@ -29,6 +29,9 @@ ApplicationWindow {
     property bool helpVisible: false
     // The list Up and Down move in: "sources" or "articles".
     property string activePane: "articles"
+    // Hidden, the sources take no keys: they would change what cannot be seen.
+    readonly property bool sourcesShown: backend.settings.showSources
+    onSourcesShownChanged: if (!sourcesShown) activePane = "articles"
     readonly property color errorColor: Material.color(Material.Red, Material.theme === Material.Light ? Material.Shade700 : Material.Shade300)
     // Single keys must not fire while a dialog or menu has the keyboard, or
     // typing an address would star articles.
@@ -52,6 +55,7 @@ ApplicationWindow {
         { keys: "M", action: qsTr("Mark read or unread") },
         { keys: "S", action: qsTr("Star or unstar") },
         { keys: "O", action: qsTr("Open the original in the browser") },
+        { keys: "C", action: qsTr("Copy the article's link") },
         { keys: "P", action: qsTr("Play the video in mpv") },
         { keys: "I", action: qsTr("Load images for this article") },
         { keys: "Ctrl+R", action: qsTr("Refresh all feeds") },
@@ -68,6 +72,7 @@ ApplicationWindow {
         { keys: "Ctrl+Shift+E", action: qsTr("Export OPML") },
         { keys: "Ctrl+C", action: qsTr("Copy the selected text") },
         { keys: "Delete", action: qsTr("Unsubscribe from the selected feed, or delete the selected view, category, or tag") },
+        { keys: "F9", action: qsTr("Show or hide the sources") },
         { keys: "F10, Menu", action: qsTr("Open the menu") },
         { keys: "?", action: qsTr("Show or hide the shortcuts") },
         { keys: "Ctrl+F", action: qsTr("Search the articles") },
@@ -103,6 +108,10 @@ ApplicationWindow {
             tagsDialog.rename(backend.selectedTag)
     }
 
+    function toggleSources() {
+        backend.settings.showSources = !sourcesShown
+    }
+
     function move(step) {
         if (activePane === "sources")
             backend.moveSource(step)
@@ -123,12 +132,13 @@ ApplicationWindow {
     Shortcut { sequence: "N"; context: Qt.ApplicationShortcut; enabled: win.keysFree; onActivated: { win.activePane = "articles"; backend.nextUnread() } }
     Shortcut { sequence: "Down"; context: Qt.ApplicationShortcut; enabled: win.keysFree; onActivated: win.move(1) }
     Shortcut { sequence: "Up"; context: Qt.ApplicationShortcut; enabled: win.keysFree; onActivated: win.move(-1) }
-    Shortcut { sequence: "Tab"; context: Qt.ApplicationShortcut; enabled: win.keysFree; onActivated: win.activePane = win.activePane === "sources" ? "articles" : "sources" }
+    Shortcut { sequence: "Tab"; context: Qt.ApplicationShortcut; enabled: win.keysFree; onActivated: win.activePane = win.sourcesShown && win.activePane === "articles" ? "sources" : "articles" }
     Shortcut { sequence: "Space"; context: Qt.ApplicationShortcut; enabled: win.keysFree; onActivated: reader.scrollPage(1) }
     Shortcut { sequence: "Shift+Space"; context: Qt.ApplicationShortcut; enabled: win.keysFree; onActivated: reader.scrollPage(-1) }
     Shortcut { sequence: "M"; context: Qt.ApplicationShortcut; enabled: win.keysFree; onActivated: backend.toggleRead() }
     Shortcut { sequence: "S"; context: Qt.ApplicationShortcut; enabled: win.keysFree; onActivated: backend.toggleStar() }
     Shortcut { sequence: "O"; context: Qt.ApplicationShortcut; enabled: win.keysFree; onActivated: backend.openOriginal() }
+    Shortcut { objectName: "copyLinkShortcut"; sequence: "C"; context: Qt.ApplicationShortcut; autoRepeat: false; enabled: win.keysFree; onActivated: reader.copyLink() }
     Shortcut { sequence: "P"; context: Qt.ApplicationShortcut; enabled: win.keysFree; onActivated: backend.playVideo() }
     // The button above the article takes no focus, so this is how the keyboard loads its images.
     Shortcut { objectName: "loadImagesShortcut"; sequence: "I"; context: Qt.ApplicationShortcut; autoRepeat: false; enabled: win.keysFree && backend.articleHasImages && !backend.articleImagesShown; onActivated: backend.loadArticleImages() }
@@ -144,16 +154,17 @@ ApplicationWindow {
     // The article never takes the keyboard, so its selection is copied
     // from here, without the zero-width spaces that break long words.
     Shortcut { sequences: [StandardKey.Copy]; context: Qt.ApplicationShortcut; enabled: win.keysFree && reader.selectedText !== ""; onActivated: backend.copyText(reader.selectedText) }
-    Shortcut { sequence: "Delete"; context: Qt.ApplicationShortcut; enabled: win.keysFree; onActivated: win.askDelete() }
-    Shortcut { sequence: "V"; context: Qt.ApplicationShortcut; enabled: win.keysFree; onActivated: { win.activePane = "sources"; backend.stepView(1) } }
-    Shortcut { sequence: "Shift+V"; context: Qt.ApplicationShortcut; enabled: win.keysFree; onActivated: { win.activePane = "sources"; backend.stepView(-1) } }
+    Shortcut { sequence: "Delete"; context: Qt.ApplicationShortcut; enabled: win.keysFree && win.sourcesShown; onActivated: win.askDelete() }
+    Shortcut { sequence: "V"; context: Qt.ApplicationShortcut; enabled: win.keysFree && win.sourcesShown; onActivated: { win.activePane = "sources"; backend.stepView(1) } }
+    Shortcut { sequence: "Shift+V"; context: Qt.ApplicationShortcut; enabled: win.keysFree && win.sourcesShown; onActivated: { win.activePane = "sources"; backend.stepView(-1) } }
     Shortcut { sequence: "Ctrl+Shift+N"; context: Qt.ApplicationShortcut; enabled: win.keysFree; onActivated: viewDialog.create() }
-    // The ⋮ button takes no focus, so this is how the keyboard reaches its menu.
+    Shortcut { sequence: "F9"; context: Qt.ApplicationShortcut; autoRepeat: false; enabled: win.keysFree; onActivated: win.toggleSources() }
+    // The ☰ button takes no focus, so this is how the keyboard reaches its menu.
     Shortcut { sequences: ["F10", "Menu"]; context: Qt.ApplicationShortcut; enabled: win.keysFree && !win.editingText; onActivated: sourcePane.openAppMenu() }
-    Shortcut { sequence: "F2"; context: Qt.ApplicationShortcut; enabled: win.keysFree && (backend.selectedViewId !== "" || backend.selectedCategory !== "" || backend.selectedTag !== ""); onActivated: win.renameSelected() }
+    Shortcut { sequence: "F2"; context: Qt.ApplicationShortcut; enabled: win.keysFree && win.sourcesShown && (backend.selectedViewId !== "" || backend.selectedCategory !== "" || backend.selectedTag !== ""); onActivated: win.renameSelected() }
     // Off in a text field, as for undo, which may take them itself.
-    Shortcut { sequence: "Alt+Up"; context: Qt.ApplicationShortcut; enabled: win.keysFree && !win.editingText && backend.selectedViewId !== ""; onActivated: backend.moveView(backend.selectedViewId, -1) }
-    Shortcut { sequence: "Alt+Down"; context: Qt.ApplicationShortcut; enabled: win.keysFree && !win.editingText && backend.selectedViewId !== ""; onActivated: backend.moveView(backend.selectedViewId, 1) }
+    Shortcut { sequence: "Alt+Up"; context: Qt.ApplicationShortcut; enabled: win.keysFree && win.sourcesShown && !win.editingText && backend.selectedViewId !== ""; onActivated: backend.moveView(backend.selectedViewId, -1) }
+    Shortcut { sequence: "Alt+Down"; context: Qt.ApplicationShortcut; enabled: win.keysFree && win.sourcesShown && !win.editingText && backend.selectedViewId !== ""; onActivated: backend.moveView(backend.selectedViewId, 1) }
 
     Item {
         anchors.fill: parent
@@ -179,11 +190,15 @@ ApplicationWindow {
                     objectName: "sourcePane"
                     Layout.preferredWidth: Math.max(200, Math.min(280, win.width * 0.2))
                     Layout.fillHeight: true
+                    visible: win.sourcesShown
+                    actionsHost: win.sourcesShown ? null : articleList.actionsSlot
                     active: win.activePane === "sources"
                     onActivated: win.activePane = "sources"
                     onAddRequested: addDialog.open()
                     onUnsubscribeRequested: (feedId, feedTitle) => win.askUnsubscribe(feedId, feedTitle)
                     onHelpRequested: win.helpVisible = true
+                    onCopyLinkRequested: reader.copyLink()
+                    onToggleRequested: win.toggleSources()
                     onSyncRequested: syncDialog.open()
                     onSettingsRequested: settingsDialog.open()
                     onFiltersRequested: filtersDialog.open()
@@ -199,13 +214,15 @@ ApplicationWindow {
                     onDeleteTagRequested: (tag) => deleteTagDialog.ask(tag)
                 }
 
-                Rectangle { Layout.fillHeight: true; Layout.preferredWidth: 1; color: Qt.alpha(theme.foreground, 0.1) }
+                Rectangle { visible: win.sourcesShown; Layout.fillHeight: true; Layout.preferredWidth: 1; color: Qt.alpha(theme.foreground, 0.1) }
 
                 ArticleList {
                     id: articleList
                     objectName: "articleList"
-                    Layout.preferredWidth: Math.max(260, Math.min(420, win.width * 0.3))
+                    Layout.preferredWidth: Math.max(win.sourcesShown ? 260 : 340, Math.min(420, win.width * 0.3))
                     Layout.fillHeight: true
+                    sourcesShown: win.sourcesShown
+                    onToggleSourcesRequested: win.toggleSources()
                     active: win.activePane === "articles"
                     onActivated: win.activePane = "articles"
                 }

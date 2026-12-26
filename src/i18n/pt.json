@@ -45,7 +45,6 @@
   "Export OPML": "Exportar OPML",
   "Refreshing %1 of %2": "A atualizar %1 de %2",
   "Add a feed (Ctrl+N)": "Adicionar um feed (Ctrl+N)",
-  "More": "Mais",
   "Import OPML…": "Importar OPML…",
   "Export OPML…": "Exportar OPML…",
   "Feeds": "Feeds",
@@ -510,5 +509,18 @@
   "Remote images": "Imagens remotas",
   "Default": "Predefinido",
   "Always": "Sempre",
-  "Never": "Nunca"
+  "Never": "Nunca",
+  "Show or hide the sources": "Mostrar ou ocultar as fontes",
+  "Refresh all feeds (Ctrl+R)": "Atualizar todos os feeds (Ctrl+R)",
+  "Mark read (M)": "Marcar como lido (M)",
+  "Mark unread (M)": "Marcar como por ler (M)",
+  "Star (S)": "Marcar com estrela (S)",
+  "Unstar (S)": "Desmarcar a estrela (S)",
+  "Copy the article's link": "Copiar a ligação do artigo",
+  "Link copied": "Ligação copiada",
+  "Menu": "Menu",
+  "Menu (F10)": "Menu (F10)",
+  "Show or hide the sources (F9)": "Mostrar ou ocultar as fontes (F9)",
+  "Copy the article's link (C)": "Copiar a ligação do artigo (C)",
+  "Mark everything in the view read (Ctrl+Shift+A)": "Marcar tudo na vista como lido (Ctrl+Shift+A)"
 }

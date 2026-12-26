@@ -1688,13 +1688,19 @@ Backend::Launch Backend::launchPlayer(const QString &program, const QStringList 
     return process.startDetached() ? Launch::Started : Launch::Failed;
 }
 
-bool Backend::openLink(const QString &link) {
+QUrl Backend::webLink(const QString &link) {
     // Credentials in a link only serve to disguise where it goes.
     const QUrl url = QUrl(link.trimmed()).adjusted(QUrl::RemoveUserInfo);
-    if (!Library::isWebUrl(url)) {
-        setStatus(tr("Only web links (http and https) can be opened"), true);
+    if (Library::isWebUrl(url))
+        return url;
+    setStatus(tr("Only web links (http and https) can be opened"), true);
+    return {};
+}
+
+bool Backend::openLink(const QString &link) {
+    const QUrl url = webLink(link);
+    if (url.isEmpty())
         return false;
-    }
     if (!m_openUrl(url)) {
         setStatus(tr("Cannot open %1").arg(url.toDisplayString()), true);
         return false;
@@ -3565,6 +3571,17 @@ void Backend::copyText(const QString &text) {
     clipboard->setText(plain, QClipboard::Clipboard);
     if (clipboard->supportsSelection())
         clipboard->setText(plain, QClipboard::Selection);
+}
+
+bool Backend::copyArticleLink() {
+    if (!m_article.id || m_article.url.isEmpty())
+        return false;
+    const QUrl url = webLink(m_article.url);
+    if (url.isEmpty())
+        return false;
+    m_writeClipboard(url.toString(QUrl::FullyEncoded));
+    setStatus(tr("Link copied"));
+    return true;
 }
 
 QString Backend::npubOf(qint64 feedId) const {

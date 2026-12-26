@@ -44,7 +44,6 @@
   "Export OPML": "Eksportér OPML",
   "Refreshing %1 of %2": "Opdaterer %1 af %2",
   "Add a feed (Ctrl+N)": "Tilføj et feed (Ctrl+N)",
-  "More": "Mere",
   "Import OPML…": "Importér OPML…",
   "Export OPML…": "Eksportér OPML…",
   "Feeds": "Feeds",
@@ -493,5 +492,18 @@
   "Remote images": "Eksterne billeder",
   "Default": "Standard",
   "Always": "Altid",
-  "Never": "Aldrig"
+  "Never": "Aldrig",
+  "Show or hide the sources": "Vis eller skjul kilderne",
+  "Refresh all feeds (Ctrl+R)": "Opdater alle feeds (Ctrl+R)",
+  "Mark read (M)": "Markér som læst (M)",
+  "Mark unread (M)": "Markér som ulæst (M)",
+  "Star (S)": "Tilføj stjerne (S)",
+  "Unstar (S)": "Fjern stjerne (S)",
+  "Copy the article's link": "Kopiér artiklens link",
+  "Link copied": "Linket er kopieret",
+  "Menu": "Menu",
+  "Menu (F10)": "Menu (F10)",
+  "Show or hide the sources (F9)": "Vis eller skjul kilderne (F9)",
+  "Copy the article's link (C)": "Kopiér artiklens link (C)",
+  "Mark everything in the view read (Ctrl+Shift+A)": "Markér alt i visningen som læst (Ctrl+Shift+A)"
 }

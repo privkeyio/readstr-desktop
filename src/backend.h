@@ -394,6 +394,9 @@ public:
     // selection), as plain text without the zero-width spaces the
     // sanitizer adds to break long words.
     Q_INVOKABLE void copyText(const QString &text);
+    // The open article's link on the clipboard, without credentials, as
+    // openOriginal() opens it; false when it has none that would open.
+    Q_INVOKABLE bool copyArticleLink();
     // A Nostr author's profile on njump.me, and their npub on the
     // clipboard; both do nothing for a web feed.
     Q_INVOKABLE void openProfile(qint64 feedId);
@@ -511,7 +514,7 @@ public:
 
     // How links leave the app; tests replace it.
     void setUrlOpener(std::function<bool(const QUrl &)> opener) { m_openUrl = std::move(opener); }
-    // How copyNpub() reaches the clipboard; tests replace it.
+    // How copyNpub() and copyArticleLink() reach the clipboard; tests replace it.
     void setClipboardWriter(std::function<void(const QString &)> writer) { m_writeClipboard = std::move(writer); }
     enum class Launch { Started, Missing, Failed };
     // `statusFd` is the write end of the pipe `readstr play` reports on (see
@@ -767,6 +770,9 @@ private:
                              const std::shared_ptr<UndoState> &state, const Finished &finished);
 
     void setStatus(const QString &message, bool error = false);
+    // `link` without credentials when it is a web link; else empty, and
+    // the status says why.
+    QUrl webLink(const QString &link);
     // Reads what `readstr play` reports, and shows it.
     void readPlayReport();
     // Shows one line of it, and returns false where the report ends there.
