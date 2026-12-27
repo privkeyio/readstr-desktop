@@ -6069,7 +6069,7 @@ private slots:
 
         QHash<QString, QQuickItem *> buttons;
         for (const char *name : {"refreshButton", "addButton", "moreButton", "sourcesButton", "markViewReadButton",
-                                 "readButton", "starButton", "copyLinkButton", "openOriginalButton"}) {
+                                 "listOptionsButton", "readButton", "starButton", "copyLinkButton", "openOriginalButton"}) {
             auto *button = loaded.window->findChild<QQuickItem *>(name);
             QVERIFY2(button && button->isVisible(), name);
             QVERIFY2(button->width() >= 36 && button->height() >= 36, name);
@@ -6418,7 +6418,7 @@ private slots:
                                 QFile::encodeName(dir.path() + "/current/theme").constData()) == 0);
             QTRY_COMPARE(theme.background(), Theme::readColor(colors, "background", {}));
             for (const char *object : {"refreshButton", "addButton", "moreButton", "sourcesButton", "markViewReadButton",
-                                       "readButton", "starButton", "copyLinkButton", "openOriginalButton"}) {
+                                       "listOptionsButton", "readButton", "starButton", "copyLinkButton", "openOriginalButton"}) {
                 auto *button = loaded.window->findChild<QQuickItem *>(object);
                 QVERIFY2(button, object);
                 const QColor wanted(QByteArrayView(object) == "starButton" ? theme.accent() : theme.foreground());
@@ -6479,7 +6479,7 @@ private slots:
             // Each waits half a second, which the rest of the test does not,
             // and stays while the mouse does.
             for (const char *name : {"refreshButton", "addButton", "moreButton", "sourcesButton", "markViewReadButton",
-                                     "readButton", "starButton", "copyLinkButton", "openOriginalButton"}) {
+                                     "listOptionsButton", "readButton", "starButton", "copyLinkButton", "openOriginalButton"}) {
                 QQmlProperty delay(find(name), "ToolTip.delay", qmlContext(find(name)));
                 QCOMPARE(delay.read().toInt(), 500);
                 QCOMPARE(QQmlProperty(find(name), "ToolTip.timeout", qmlContext(find(name))).read().toInt(), -1);
@@ -6529,6 +6529,7 @@ private slots:
                                    {"moreButton", "Menu (F10)"},
                                    {"sourcesButton", "Show or hide the sources (F9)"},
                                    {"markViewReadButton", "Mark everything in the view read (Ctrl+Shift+A)"},
+                                   {"listOptionsButton", "View options (Shift+F10)"},
                                    {"readButton", "Mark unread (M)"},
                                    {"starButton", "Star (S)"},
                                    {"copyLinkButton", "Copy the article's link (C)"},
@@ -6579,7 +6580,7 @@ private slots:
             QTRY_COMPARE(scene(find("readerPane")).right(), qreal(loaded.window->width()));
             const QList<std::pair<QQuickItem *, QStringList>> panes{
                 {find(shown ? "sourcePane" : "articleList"), {"refreshButton", "addButton", "moreButton"}},
-                {find("articleList"), {"sourcesButton", "viewTitle", "markViewReadButton"}},
+                {find("articleList"), {"sourcesButton", "viewTitle", "markViewReadButton", "listOptionsButton"}},
                 {find("readerPane"), {"readButton", "starButton", "copyLinkButton", "openOriginalButton"}},
             };
             QList<QRectF> placed;
@@ -6757,6 +6758,1075 @@ private slots:
         QCOMPARE(changed.count(), 2);
         QVERIFY(!settings->loadRemoteImages());
         QVERIFY(dialog->property("opened").toBool());
+    }
+
+    // The ⋮ menu of the article list
+
+    // Show and Sort hold in every kind of source, and in a search of it; a
+    // saved view and Unread aside, they are one choice for all of them, kept
+    // for the next start.
+    void backendShowsAndSortsTheArticlesOfEverySource()
+    {
+        QTemporaryDir dir;
+        const EnvironmentGuard guard({"READSTR_HOME"});
+        qputenv("READSTR_HOME", dir.path().toUtf8());
+        const auto [first, second] = seedLibrary();
+        {
+            Store store;
+            QVERIFY(store.open());
+            for (const qint64 feed : {first, second})
+                QVERIFY(store.setFeedTags(feed, {"news"}) && store.setFeedCategory(feed, "World"));
+            for (const char *guid : {"newest", "oldest", "second-b"})
+                QVERIFY(store.setStarred(articleIdOf(store, guid), true));
+        }
+        const QStringList all{"Newest", "Second A", "Older", "Second B", "Oldest"};
+        const QStringList unread{"Newest", "Second A", "Older", "Oldest"}, read{"Second B"};
+        struct Case {
+            SourceModel::Kind kind;
+            QStringList all, unread, read;
+        };
+        const QList<Case> cases{
+            {SourceModel::Kind::All, all, unread, read},
+            {SourceModel::Kind::Unread, unread, unread, unread},
+            {SourceModel::Kind::Starred, {"Newest", "Second B", "Oldest"}, {"Newest", "Oldest"}, read},
+            {SourceModel::Kind::Category, all, unread, read},
+            {SourceModel::Kind::Feed, {"Second A", "Second B"}, {"Second A"}, read},
+            {SourceModel::Kind::Tag, all, unread, read},
+        };
+        const auto reversed = [](QStringList titles) {
+            std::reverse(titles.begin(), titles.end());
+            return titles;
+        };
+        {
+            Backend backend;
+            QCOMPARE(backend.articleShow(), QString("all"));
+            QCOMPARE(backend.articleSort(), QString("newest"));
+            SourceModel &sources = *backend.sources();
+            const auto rowOf = [&, second = second](SourceModel::Kind kind) {
+                for (int i = 0; i < sources.count(); ++i)
+                    if (sources.row(i).kind == kind && sources.isSelectable(i)
+                        && (kind != SourceModel::Kind::Feed || sources.row(i).feedId == second))
+                        return i;
+                return -1;
+            };
+            for (const Case &expected : cases) {
+                const int row = rowOf(expected.kind);
+                QVERIFY(row >= 0);
+                backend.selectSource(row);
+                const bool fixed = expected.kind == SourceModel::Kind::Unread;
+                for (const auto &[show, titles] : {std::pair{QString("unread"), expected.unread},
+                                                   std::pair{QString("read"), expected.read},
+                                                   std::pair{QString("all"), expected.all}}) {
+                    const QByteArray what = (backend.sourceKind() + " " + show).toUtf8();
+                    backend.setArticleShow(show);
+                    QVERIFY2(backend.articleShow() == (fixed ? "unread" : show), what);
+                    QCOMPARE(backend.settings()->showArticles(), fixed ? QString("all") : show);
+                    backend.setArticleSort("oldest");
+                    QVERIFY2(titlesOf(backend.articles()) == reversed(titles), what);
+                    backend.setArticleSort("newest");
+                    QVERIFY2(titlesOf(backend.articles()) == titles, what);
+                    // The search keeps to it, and finds these equally well.
+                    backend.setSearchQuery("second");
+                    QStringList found = titles.filter("Second");
+                    QVERIFY2(titlesOf(backend.articles()) == found, what);
+                    backend.setArticleSort("oldest");
+                    QVERIFY2(titlesOf(backend.articles()) == reversed(found), what);
+                    backend.setArticleSort("newest");
+                    backend.setSearchQuery({});
+                }
+            }
+            // A name that is no choice changes nothing.
+            backend.setArticleShow("everything");
+            backend.setArticleSort("");
+            QCOMPARE(backend.articleShow(), QString("all"));
+            QCOMPARE(backend.articleSort(), QString("newest"));
+            backend.selectSource(rowOf(SourceModel::Kind::All));
+            backend.setArticleShow("unread");
+            backend.setArticleSort("oldest");
+            // Unread shows them all the same, and the choice is there after.
+            backend.selectSource(rowOf(SourceModel::Kind::Unread));
+            backend.selectSource(rowOf(SourceModel::Kind::Tag));
+            QCOMPARE(titlesOf(backend.articles()), reversed(unread));
+            // The view a source is saved as lists what the source does.
+            const QVariantMap form = backend.sourceViewForm();
+            QCOMPARE(form.value("readState").toString(), QString("unread"));
+            QCOMPARE(form.value("sort").toString(), QString("oldest"));
+        }
+        Backend again;
+        QCOMPARE(titlesOf(again.articles()), reversed(unread));
+        // Set elsewhere, it is followed.
+        QString out, err;
+        QCOMPARE(run({"settings", "set", "showArticles", "read"}, out, err), 0);
+        QTRY_COMPARE(titlesOf(again.articles()), read);
+    }
+
+    // The most articles a list holds are those that come first as sorted.
+    void backendListsTheOldestOfManyWhenSortedSo()
+    {
+        QTemporaryDir dir;
+        const EnvironmentGuard guard({"READSTR_HOME"});
+        qputenv("READSTR_HOME", dir.path().toUtf8());
+        {
+            Store store;
+            QVERIFY(store.open());
+            QList<ParsedItem> items;
+            for (int i = 0; i < Backend::viewLimit + 5; ++i) {
+                ParsedItem item;
+                item.guid = item.title = QString::number(i);
+                item.published = QDateTime(QDate(2020, 1, 1), QTime(0, 0), QTimeZone::UTC).addSecs(i * 60);
+                items << item;
+            }
+            QCOMPARE(store.saveItems(store.addFeed("https://a.invalid/feed", "A"), items), int(items.size()));
+        }
+        Backend backend;
+        QCOMPARE(backend.articles()->count(), Backend::viewLimit);
+        QCOMPARE(backend.articles()->at(0).title, QString::number(Backend::viewLimit + 4));
+        backend.setArticleSort("oldest");
+        QCOMPARE(backend.articles()->count(), Backend::viewLimit);
+        QCOMPARE(backend.articles()->at(0).title, QString("0"));
+        QCOMPARE(backend.articles()->at(Backend::viewLimit - 1).title, QString::number(Backend::viewLimit - 1));
+
+        // Marking the view read takes those past the limit that Show lists,
+        // and only those.
+        Store store;
+        QVERIFY(store.open());
+        QVERIFY(store.setRead(articleIdOf(store, "3"), true));
+        const auto before = readStates(store);
+        backend.setArticleShow("read");
+        QCOMPARE(titlesOf(backend.articles()), QStringList{"3"});
+        backend.markViewRead();
+        QTRY_COMPARE(backend.status(), QString("Marked 0 articles read"));
+        QVERIFY(unreadIs(store, Backend::viewLimit + 4));
+        backend.setArticleShow("unread");
+        QCOMPARE(backend.articles()->count(), Backend::viewLimit);
+        backend.markViewRead();
+        QTRY_COMPARE(backend.status(), QString("Marked 2,004 articles read"));
+        QVERIFY(unreadIs(store, 0));
+        QCOMPARE(backend.articles()->count(), 0);
+        backend.undo();
+        QTRY_COMPARE(backend.status(), QString("Undid: marked 2,004 articles read"));
+        QVERIFY(readStates(store) == before);
+        QCOMPARE(backend.articles()->count(), Backend::viewLimit);
+    }
+
+    // A list read through to its limit goes on with the unread articles
+    // past it, rather than say that there are none.
+    void backendListsTheUnreadPastTheLimitOnceTheRestAreRead()
+    {
+        QTemporaryDir dir;
+        const EnvironmentGuard guard({"READSTR_HOME"});
+        qputenv("READSTR_HOME", dir.path().toUtf8());
+        {
+            Store store;
+            QVERIFY(store.open());
+            QList<ParsedItem> items;
+            for (int i = 0; i < Backend::viewLimit + 2; ++i) {
+                ParsedItem item;
+                item.guid = item.title = QString::number(i);
+                item.published = QDateTime(QDate(2020, 1, 1), QTime(0, 0), QTimeZone::UTC).addSecs(i * 60);
+                items << item;
+            }
+            QCOMPARE(store.saveItems(store.addFeed("https://a.invalid/feed", "A"), items), int(items.size()));
+        }
+        Backend backend;
+        backend.selectSource(backend.sources()->rowOf(SourceModel::Kind::Unread));
+        for (int i = 0; i < Backend::viewLimit - 1; ++i)
+            backend.nextUnread();
+        QCOMPARE(backend.articles()->count(), Backend::viewLimit);
+        QTRY_COMPARE(unreadShown(backend), 3);
+        backend.nextUnread();
+        QCOMPARE(titlesOf(backend.articles()), (QStringList{"2", "1", "0"}));
+        QCOMPARE(backend.articleTitle(), QString("2"));
+        QCOMPARE(backend.articleIndex(), 0);
+        backend.nextUnread();
+        backend.nextUnread();
+        QCOMPARE(backend.articles()->count(), 0);
+        QCOMPARE(backend.articleTitle(), QString("0"));
+    }
+
+    // Marking the view read marks what Show lists, and undoing it puts that
+    // back; the open article stays in the reader when Show leaves it out.
+    void backendMarksReadOnlyWhatTheListShows()
+    {
+        QTemporaryDir dir;
+        const EnvironmentGuard guard({"READSTR_HOME"});
+        qputenv("READSTR_HOME", dir.path().toUtf8());
+        seedLibrary();
+        Store store;
+        QVERIFY(store.open());
+        const auto before = readStates(store);
+        Backend backend;
+        backend.setArticleShow("read");
+        backend.markViewRead();
+        QTRY_COMPARE(backend.status(), QString("Marked 0 articles read"));
+        QVERIFY(readStates(store) == before);
+        QVERIFY(!backend.canUndo());
+
+        // Second B, read, is open: not in a list of unread ones, though it
+        // was open before the choice.
+        backend.selectArticle(0);
+        QCOMPARE(backend.articleTitle(), QString("Second B"));
+        backend.setArticleShow("unread");
+        QCOMPARE(titlesOf(backend.articles()), (QStringList{"Newest", "Second A", "Older", "Oldest"}));
+        QCOMPARE(backend.articleIndex(), -1);
+        QCOMPARE(backend.articleTitle(), QString("Second B"));
+        // Marked unread, it belongs there, and keeps its place from then on.
+        backend.toggleRead();
+        QCOMPARE(titlesOf(backend.articles()), (QStringList{"Newest", "Second A", "Older", "Second B", "Oldest"}));
+        QCOMPARE(backend.articleIndex(), 3);
+        backend.toggleRead();
+        QCOMPARE(backend.articleIndex(), 3);
+        QTRY_VERIFY(readStates(store).value("second-b").first);
+
+        // N goes to the next unread one, J and K to the ones beside it.
+        backend.nextUnread();
+        QCOMPARE(backend.articleTitle(), QString("Oldest"));
+        backend.moveArticle(-1);
+        QCOMPARE(backend.articleTitle(), QString("Second B"));
+        QTRY_VERIFY(unreadIs(store, 3));
+
+        // With a search, only what it finds of them.
+        backend.setSearchQuery("second");
+        QCOMPARE(titlesOf(backend.articles()), (QStringList{"Second A", "Second B"}));
+        const auto searched = readStates(store);
+        backend.markViewRead();
+        QTRY_COMPARE(backend.status(), QString("Marked 1 articles read"));
+        QVERIFY(readStates(store).value("second-a").first);
+        QVERIFY(!readStates(store).value("newest").first);
+        backend.undo();
+        QTRY_COMPARE(backend.status(), QString("Undid: marked 1 articles read"));
+        QVERIFY(readStates(store) == searched);
+        backend.setSearchQuery({});
+        backend.markViewRead();
+        QTRY_COMPARE(backend.status(), QString("Marked 3 articles read"));
+        QCOMPARE(backend.articles()->count(), 0);
+        backend.undo();
+        QTRY_COMPARE(backend.status(), QString("Undid: marked 3 articles read"));
+        QVERIFY(readStates(store) == searched);
+        QCOMPARE(titlesOf(backend.articles()), (QStringList{"Newest", "Second A", "Older"}));
+    }
+
+    // A saved view shows and sorts by its own, until something else is
+    // chosen, which holds until the view is left, changes neither the view
+    // nor the settings, and gives way when the view's own changes.
+    void backendChoosesOverASavedViewUntilItIsLeft()
+    {
+        QTemporaryDir dir;
+        const EnvironmentGuard guard({"READSTR_HOME"});
+        qputenv("READSTR_HOME", dir.path().toUtf8());
+        seedLibrary();
+        seedViews({savedView("late", {{"readState", "unread"}, {"sort", "oldest"}}), savedView("plain", {})});
+        seedSyncAccount();
+        Store store;
+        QVERIFY(store.open());
+        const QJsonObject kept = store.savedViews().at(0).view;
+        const int pending = store.syncAccount().publishPending;
+        Backend backend;
+        SourceModel &sources = *backend.sources();
+        const QString file = dir.path() + "/config/settings.json";
+        backend.setArticleShow("read");
+        const QJsonObject settings = readObject(file);
+        backend.selectSource(sources.rowOfView("late"));
+        QCOMPARE(backend.articleShow(), QString("unread"));
+        QCOMPARE(backend.articleSort(), QString("oldest"));
+        QCOMPARE(backend.ownArticleShow(), QString("unread"));
+        QCOMPARE(backend.ownArticleSort(), QString("oldest"));
+        QCOMPARE(titlesOf(backend.articles()), (QStringList{"Oldest", "Older", "Second A", "Newest"}));
+
+        backend.setArticleShow("all");
+        QCOMPARE(titlesOf(backend.articles()), (QStringList{"Oldest", "Second B", "Older", "Second A", "Newest"}));
+        backend.setArticleSort("newest");
+        QCOMPARE(titlesOf(backend.articles()), (QStringList{"Newest", "Second A", "Older", "Second B", "Oldest"}));
+        QCOMPARE(backend.ownArticleSort(), QString("oldest"));
+        // Neither a click on the same view nor a search leaves it.
+        backend.selectSource(backend.sourceIndex());
+        QCOMPARE(backend.articleShow(), QString("all"));
+        QCOMPARE(store.savedViews().at(0).view, kept);
+        QCOMPARE(store.syncAccount().publishPending, pending);
+        QCOMPARE(readObject(file), settings);
+        QVERIFY(!backend.canUndo());
+
+        backend.selectSource(sources.rowOfView("plain"));
+        QCOMPARE(backend.articleShow(), QString("all"));
+        QCOMPARE(backend.articleSort(), QString("newest"));
+        backend.selectSource(sources.rowOfView("late"));
+        QCOMPARE(backend.articleShow(), QString("unread"));
+        QCOMPARE(backend.articleSort(), QString("oldest"));
+        backend.selectSource(sources.rowOf(SourceModel::Kind::All));
+        QCOMPARE(titlesOf(backend.articles()), QStringList{"Second B"});
+
+        // The view edited: what was chosen over the part that changed goes.
+        backend.selectSource(sources.rowOfView("late"));
+        backend.setArticleShow("all");
+        backend.setArticleSort("newest");
+        QVariantMap form = backend.viewForm("late");
+        form.insert("readState", "read");
+        QVERIFY(backend.saveView("late", form));
+        QTRY_COMPARE(backend.status(), QString("Saved the view late"));
+        QCOMPARE(backend.articleShow(), QString("read"));
+        QCOMPARE(backend.articleSort(), QString("newest"));
+        QCOMPARE(titlesOf(backend.articles()), QStringList{"Second B"});
+    }
+
+    // Once the open article is read and is all that is left of a list of
+    // unread ones, it leaves the list and stays in the reader; it comes back
+    // when it is unread again.
+    void backendTakesTheLastReadArticleOutOfTheUnread()
+    {
+        QTemporaryDir dir;
+        const EnvironmentGuard guard({"READSTR_HOME"});
+        qputenv("READSTR_HOME", dir.path().toUtf8());
+        const qint64 first = seedLibrary().first;
+        Store store;
+        QVERIFY(store.open());
+        for (const char *guid : {"second-a", "older", "oldest"})
+            QVERIFY(store.setRead(articleIdOf(store, guid), true));
+        const auto readInLibrary = [&store] { return readStates(store).value("newest").first; };
+        Backend backend;
+        ArticleModel &articles = *backend.articles();
+        backend.selectSource(backend.sources()->rowOf(SourceModel::Kind::Unread));
+        QCOMPARE(titlesOf(&articles), QStringList{"Newest"});
+        backend.selectArticle(0);
+        QCOMPARE(articles.count(), 0);
+        QCOMPARE(backend.articleIndex(), -1);
+        QCOMPARE(backend.articleTitle(), QString("Newest"));
+        QVERIFY(backend.articleHtml().contains("text"));
+        QVERIFY(backend.articleRead());
+        backend.moveArticle(1);
+        backend.nextUnread();
+        QCOMPARE(backend.articleTitle(), QString("Newest"));
+        QTRY_VERIFY(readInLibrary());
+        backend.toggleStar();
+        QVERIFY(backend.articleStarred());
+        QCOMPARE(articles.count(), 0);
+
+        backend.toggleRead();
+        QCOMPARE(titlesOf(&articles), QStringList{"Newest"});
+        QCOMPARE(backend.articleIndex(), 0);
+        QVERIFY(!articles.at(0).read);
+        QTRY_VERIFY(!readInLibrary());
+        QCOMPARE(titlesOf(&articles), QStringList{"Newest"});
+        backend.toggleRead();
+        QCOMPARE(articles.count(), 0);
+        backend.undo();
+        QCOMPARE(titlesOf(&articles), QStringList{"Newest"});
+        QTRY_VERIFY(!readInLibrary());
+        backend.redo();
+        QTRY_COMPARE(backend.status(), QString("Redid: marked an article read"));
+        QVERIFY(readInLibrary());
+        QCOMPARE(articles.count(), 0);
+
+        // Another arrives: listed alone, as the open one has left.
+        ParsedItem fresh;
+        fresh.guid = "fresh";
+        fresh.title = "Fresh";
+        fresh.published = QDateTime(QDate(2026, 2, 1), QTime(12, 0), QTimeZone::UTC);
+        QCOMPARE(store.saveItems(first, {fresh}), 1);
+        emit backend.settings()->sortArticlesChanged();
+        QCOMPARE(titlesOf(&articles), QStringList{"Fresh"});
+        QCOMPARE(backend.articleIndex(), -1);
+        // With another unread one beside it, a read one keeps its place.
+        backend.toggleRead();
+        QCOMPARE(titlesOf(&articles), (QStringList{"Fresh", "Newest"}));
+        backend.toggleRead();
+        QCOMPARE(titlesOf(&articles), (QStringList{"Fresh", "Newest"}));
+        QCOMPARE(backend.articleIndex(), 1);
+        QTRY_VERIFY(readInLibrary());
+
+        // Marking read that fails puts the row back.
+        backend.selectSource(backend.sourceIndex());
+        QCOMPARE(titlesOf(&articles), QStringList{"Fresh"});
+        QCOMPARE(rawExec(Paths::databaseFile(), "CREATE TRIGGER refuse BEFORE UPDATE OF is_read ON items"
+                                                " BEGIN SELECT RAISE(ABORT, 'refused'); END"),
+                 QString());
+        backend.selectArticle(0);
+        QCOMPARE(articles.count(), 0);
+        QTRY_VERIFY(backend.statusError());
+        QCOMPARE(titlesOf(&articles), QStringList{"Fresh"});
+        QCOMPARE(rawExec(Paths::databaseFile(), "DROP TRIGGER refuse"), QString());
+
+        // In a search it stays: the search did find it.
+        backend.setSearchQuery("fresh");
+        backend.selectArticle(0);
+        QVERIFY(backend.articleRead());
+        QCOMPARE(titlesOf(&articles), QStringList{"Fresh"});
+        backend.setSearchQuery({});
+        QCOMPARE(articles.count(), 0);
+        QCOMPARE(backend.articleTitle(), QString("Fresh"));
+    }
+
+    // Several unread ones read through keep their places until the last of
+    // them is read, however fast, and then the list says that all is read,
+    // as it would listed again.
+    void backendEmptiesTheUnreadOnceAllAreRead()
+    {
+        QTemporaryDir dir;
+        const EnvironmentGuard guard({"READSTR_HOME"});
+        qputenv("READSTR_HOME", dir.path().toUtf8());
+        seedLibrary();
+        Store store;
+        QVERIFY(store.open());
+        const QStringList all{"Newest", "Second A", "Older", "Oldest"};
+        Backend backend;
+        ArticleModel &articles = *backend.articles();
+        const auto relist = [&backend] { emit backend.settings()->sortArticlesChanged(); };
+        const auto unreadAgain = [&store] {
+            for (const char *guid : {"newest", "second-a", "older", "oldest"})
+                if (!store.setRead(articleIdOf(store, guid), false))
+                    return false;
+            return true;
+        };
+        const int row = backend.sources()->rowOf(SourceModel::Kind::Unread);
+        backend.selectSource(row);
+        QCOMPARE(titlesOf(&articles), all);
+        QSignalSpy reset(&articles, &QAbstractItemModel::modelReset);
+        for (int i = 0; i < 3; ++i)
+            backend.moveArticle(1);
+        QCOMPARE(titlesOf(&articles), all);
+        QCOMPARE(reset.size(), 0);
+        backend.moveArticle(1);
+        QCOMPARE(articles.count(), 0);
+        QCOMPARE(backend.articleTitle(), QString("Oldest"));
+        QVERIFY(backend.articleRead());
+        backend.moveArticle(1);
+        backend.nextUnread();
+        QCOMPARE(backend.articleTitle(), QString("Oldest"));
+        relist();
+        QCOMPARE(articles.count(), 0);
+        // Marked unread while the others may not have been saved yet.
+        backend.toggleRead();
+        QCOMPARE(titlesOf(&articles), QStringList{"Oldest"});
+        QCOMPARE(backend.articleIndex(), 0);
+        QTRY_VERIFY(unreadIs(store, 1));
+        QTRY_COMPARE(unreadShown(backend), 1);
+        QCOMPARE(titlesOf(&articles), QStringList{"Oldest"});
+        backend.toggleRead();
+        QCOMPARE(articles.count(), 0);
+        QTRY_VERIFY(unreadIs(store, 0));
+        QTRY_COMPARE(unreadShown(backend), 0);
+        QCOMPARE(articles.count(), 0);
+
+        // Waiting for each to be saved, and out of order, is the same.
+        QVERIFY(unreadAgain());
+        backend.selectSource(row);
+        QCOMPARE(titlesOf(&articles), all);
+        for (int left = 3; left >= 0; --left) {
+            backend.selectArticle(left);
+            QTRY_COMPARE(unreadShown(backend), left);
+            QCOMPARE(titlesOf(&articles), left ? all : QStringList());
+        }
+        QCOMPARE(backend.articleTitle(), QString("Newest"));
+
+        // Unread ones that fail to be marked are all back.
+        QVERIFY(unreadAgain());
+        backend.selectSource(row);
+        QCOMPARE(rawExec(Paths::databaseFile(), "CREATE TRIGGER refuse BEFORE UPDATE OF is_read ON items"
+                                                " BEGIN SELECT RAISE(ABORT, 'refused'); END"),
+                 QString());
+        for (int i = 0; i < 4; ++i)
+            backend.moveArticle(1);
+        QCOMPARE(articles.count(), 0);
+        QTRY_COMPARE(titlesOf(&articles), all);
+        QCOMPARE(backend.articleIndex(), 3);
+        QCOMPARE(rawExec(Paths::databaseFile(), "DROP TRIGGER refuse"), QString());
+
+        // The last one read by a redo, with another article open.
+        QTRY_COMPARE(unreadShown(backend), 4);
+        backend.settings()->setMarkAsRead("never");
+        backend.selectArticle(0);
+        backend.toggleRead();
+        QTRY_COMPARE(unreadShown(backend), 3);
+        backend.undo();
+        QTRY_COMPARE(backend.status(), QString("Undid: marked an article read"));
+        for (const char *guid : {"second-a", "older", "oldest"})
+            QVERIFY(store.setRead(articleIdOf(store, guid), true));
+        relist();
+        QCOMPARE(titlesOf(&articles), QStringList{"Newest"});
+        backend.selectSource(row);
+        backend.redo();
+        QTRY_COMPARE(backend.status(), QString("Redid: marked an article read"));
+        QCOMPARE(articles.count(), 0);
+    }
+
+    // Articles saved since the list was read, as by a refresh, are listed
+    // once those it had are read.
+    void backendListsWhatCameBeforeSayingAllIsRead()
+    {
+        QTemporaryDir dir;
+        const EnvironmentGuard guard({"READSTR_HOME"});
+        qputenv("READSTR_HOME", dir.path().toUtf8());
+        const qint64 first = seedLibrary().first;
+        Store store;
+        QVERIFY(store.open());
+        for (const char *guid : {"second-a", "older", "oldest"})
+            QVERIFY(store.setRead(articleIdOf(store, guid), true));
+        Backend backend;
+        backend.selectSource(backend.sources()->rowOf(SourceModel::Kind::Unread));
+        QCOMPARE(titlesOf(backend.articles()), QStringList{"Newest"});
+        QList<ParsedItem> items;
+        for (int i = 1; i <= 2; ++i) {
+            ParsedItem item;
+            item.guid = item.title = QString("Fresh %1").arg(i);
+            item.published = QDateTime(QDate(2026, 2, i), QTime(12, 0), QTimeZone::UTC);
+            items << item;
+        }
+        QCOMPARE(store.saveItems(first, items), 2);
+        backend.selectArticle(0);
+        QCOMPARE(titlesOf(backend.articles()), (QStringList{"Fresh 2", "Fresh 1", "Newest"}));
+        QCOMPARE(backend.articleTitle(), QString("Newest"));
+        QCOMPARE(backend.articleIndex(), 2);
+        QVERIFY(backend.articleRead());
+    }
+
+    // An undo or a redo of M for an article the list has let go of lists it
+    // again, once it is saved.
+    void backendListsAnArticleAnUndoBringsBack()
+    {
+        QTemporaryDir dir;
+        const EnvironmentGuard guard({"READSTR_HOME"});
+        qputenv("READSTR_HOME", dir.path().toUtf8());
+        seedLibrary();
+        Store store;
+        QVERIFY(store.open());
+        for (const char *guid : {"second-a", "older", "oldest"})
+            QVERIFY(store.setRead(articleIdOf(store, guid), true));
+        Backend backend;
+        backend.settings()->setMarkAsRead("never");
+        const int unread = backend.sources()->rowOf(SourceModel::Kind::Unread);
+        backend.selectSource(unread);
+        backend.selectArticle(0);
+        backend.toggleRead();
+        QCOMPARE(backend.articles()->count(), 0);
+        QTRY_COMPARE(unreadShown(backend), 0);
+        backend.selectSource(backend.sources()->rowOf(SourceModel::Kind::All));
+        backend.selectSource(unread);
+        QCOMPARE(backend.articles()->count(), 0);
+        backend.undo();
+        QTRY_COMPARE(unreadShown(backend), 1);
+        QTRY_COMPARE(titlesOf(backend.articles()), QStringList{"Newest"});
+        backend.redo();
+        QTRY_COMPARE(unreadShown(backend), 0);
+        QCOMPARE(backend.articles()->count(), 0);
+
+        backend.selectSource(backend.sources()->rowOf(SourceModel::Kind::All));
+        backend.undo();
+        QTRY_COMPARE(unreadShown(backend), 1);
+        backend.setArticleShow("read");
+        QCOMPARE(titlesOf(backend.articles()), (QStringList{"Second A", "Older", "Second B", "Oldest"}));
+        backend.redo();
+        QTRY_COMPARE(titlesOf(backend.articles()), (QStringList{"Newest", "Second A", "Older", "Second B", "Oldest"}));
+    }
+
+    // Opening an article marks it read at once, after a while if it is still
+    // the one open, or never, as set; whatever was marked by hand stands.
+    void backendMarksReadWhenSetTo()
+    {
+        QTemporaryDir dir;
+        const EnvironmentGuard guard({"READSTR_HOME"});
+        qputenv("READSTR_HOME", dir.path().toUtf8());
+        seedLibrary();
+        seedSyncAccount(true);
+        Store store;
+        QVERIFY(store.open());
+        QVERIFY(store.setPublishReads(syncPubkey(), true));
+        const int readBit = publishBit(Sync::readStatusKind);
+        const auto isRead = [&store](const char *guid) { return readStates(store).value(guid).first; };
+        const int delay = 150;
+        const auto wait = [delay] { QTest::qWait(3 * delay); };
+        QCOMPARE(Backend::markReadDelayMs, 10000);
+        {
+            FakeKeyStore keys;
+            Backend backend;
+            backend.setKeyStore(&keys);
+            backend.setPublishDelays(60000, 60000);
+            backend.setMarkReadDelay(delay);
+            backend.settings()->setMarkAsRead("never");
+            backend.selectArticle(0);
+            wait();
+            QVERIFY(!backend.articleRead());
+            // By hand it is marked all the same.
+            backend.toggleRead();
+            QTRY_VERIFY(isRead("newest"));
+            QVERIFY(store.markPublishPending(syncPubkey(), readBit, false));
+
+            backend.settings()->setMarkAsRead("after-10s");
+            backend.selectArticle(1);
+            QVERIFY(!backend.articleRead());
+            QTRY_VERIFY(backend.articleRead());
+            QTRY_VERIFY(isRead("second-a"));
+            // Through the same write as any, so it is published.
+            QVERIFY(store.syncAccount().publishPending & readBit);
+            QVERIFY(backend.articles()->at(1).read);
+
+            // Another article, even one already read, or source meanwhile.
+            backend.selectArticle(2);
+            QCOMPARE(backend.articleTitle(), QString("Older"));
+            backend.selectArticle(3);
+            QCOMPARE(backend.articleTitle(), QString("Second B"));
+            wait();
+            QVERIFY(!isRead("older"));
+            backend.selectArticle(2);
+            backend.selectSource(backend.sourceIndex());
+            wait();
+            QVERIFY(!isRead("older"));
+
+            // Opened again, it is counted from then.
+            backend.setMarkReadDelay(1500);
+            backend.selectArticle(2);
+            QTest::qWait(900);
+            backend.selectArticle(2);
+            QTest::qWait(900);
+            QVERIFY(!backend.articleRead());
+            QTRY_VERIFY(isRead("older"));
+            backend.setMarkReadDelay(delay);
+
+            // Marked and unmarked by hand, it stays unread.
+            backend.selectArticle(4);
+            QCOMPARE(backend.articleTitle(), QString("Oldest"));
+            backend.toggleRead();
+            backend.toggleRead();
+            wait();
+            QVERIFY(!backend.articleRead());
+            backend.selectArticle(3);
+            backend.selectArticle(4);
+            backend.markViewRead();
+            backend.undo();
+            QTRY_COMPARE(backend.status(), QString("Undid: marked 1 articles read"));
+            wait();
+            QVERIFY(!backend.articleRead());
+            QVERIFY(!isRead("oldest"));
+
+            // A reload meanwhile does not put it off, nor stop it.
+            backend.selectArticle(4);
+            backend.setArticleSort("oldest");
+            QCOMPARE(backend.articleIndex(), 0);
+            QTRY_VERIFY(isRead("oldest"));
+            backend.toggleRead();
+            QTRY_VERIFY(!isRead("oldest"));
+
+            // Set to never while it waits.
+            backend.selectArticle(0);
+            backend.settings()->setMarkAsRead("never");
+            wait();
+            QVERIFY(!backend.articleRead());
+
+            // Closing the window does not mark it either.
+            backend.settings()->setMarkAsRead("after-10s");
+            backend.selectArticle(0);
+            QCOMPARE(backend.articleTitle(), QString("Oldest"));
+        }
+        QTest::qWait(delay);
+        QVERIFY(!isRead("oldest"));
+        Backend backend;
+        backend.settings()->setMarkAsRead("on-open");
+        backend.selectArticle(0);
+        QVERIFY(backend.articleRead());
+        QTRY_VERIFY(isRead("oldest"));
+    }
+
+    // The three are kept in the settings, where a value they do not take
+    // reads as the default, or as never for when to mark as read, and which
+    // `readstr settings set` refuses.
+    void settingsKeepTheListOptions()
+    {
+        QTemporaryDir dir;
+        const EnvironmentGuard guard({"READSTR_HOME"});
+        qputenv("READSTR_HOME", dir.path().toUtf8());
+        const QString path = dir.path() + "/config/settings.json";
+        {
+            Settings settings;
+            QSignalSpy show(&settings, &Settings::showArticlesChanged), sort(&settings, &Settings::sortArticlesChanged),
+                mark(&settings, &Settings::markAsReadChanged);
+            settings.setShowArticles("read");
+            settings.setSortArticles("oldest");
+            settings.setMarkAsRead("after-10s");
+            settings.setShowArticles("some");
+            settings.setSortArticles("Newest");
+            settings.setMarkAsRead("manual");
+            QCOMPARE(QList<qsizetype>({show.size(), sort.size(), mark.size()}), QList<qsizetype>({1, 1, 1}));
+        }
+        QCOMPARE(readObject(path),
+                 (QJsonObject{{"showArticles", "read"}, {"sortArticles", "oldest"}, {"markAsRead", "after-10s"}}));
+        QCOMPARE(Settings().showArticles(), QString("read"));
+        QCOMPARE(Settings().sortArticles(), QString("oldest"));
+        QCOMPARE(Settings().markAsRead(), QString("after-10s"));
+
+        for (const char *bad : {R"({"showArticles": "some", "sortArticles": "", "markAsRead": "manual"})",
+                                R"({"showArticles": 1, "sortArticles": ["oldest"], "markAsRead": true})",
+                                R"({"showArticles": null, "sortArticles": {}, "markAsRead": 10})"}) {
+            write(path, bad);
+            const Settings settings;
+            QVERIFY(settings.error().isEmpty());
+            QCOMPARE(settings.showArticles(), QString("all"));
+            QCOMPARE(settings.sortArticles(), QString("newest"));
+            QCOMPARE(settings.markAsRead(), QString("never"));
+        }
+        write(path, "{}");
+        QCOMPARE(Settings().markAsRead(), QString("on-open"));
+
+        QString out, err;
+        QCOMPARE(run({"settings", "set", "markAsRead", "never"}, out, err), 0);
+        QCOMPARE(Settings().markAsRead(), QString("never"));
+        for (const auto &[key, value, takes] :
+             {std::tuple{"showArticles", "starred", "all or unread or read"},
+              std::tuple{"sortArticles", "true", "newest or oldest"},
+              std::tuple{"markAsRead", "10", "on-open or after-10s or never"}}) {
+            err.clear();
+            QCOMPARE(run({"settings", "set", key, value}, out, err), 1);
+            QCOMPARE(err, QString("readstr settings: %1 takes %2\n").arg(key, takes));
+        }
+
+        // Show and Sort are no reason to replace a file that cannot be read,
+        // as when to mark as read is, and are written with the next change.
+        write(path, "{\"loadRemoteImages\": true,}");
+        Settings settings;
+        QVERIFY(settings.unreadable());
+        settings.setShowArticles("unread");
+        settings.setSortArticles("oldest");
+        QCOMPARE(settings.showArticles(), QString("unread"));
+        QCOMPARE(settings.sortArticles(), QString("oldest"));
+        QVERIFY(Settings().unreadable());
+        write(path, "{\"loadRemoteImages\": true, \"showArticles\": \"read\"}");
+        QTRY_VERIFY(!settings.unreadable());
+        QCOMPARE(settings.showArticles(), QString("unread"));
+        settings.setMarkAsRead("never");
+        QCOMPARE(readObject(path), (QJsonObject{{"loadRemoteImages", true}, {"showArticles", "unread"},
+                                                {"sortArticles", "oldest"}, {"markAsRead", "never"}}));
+    }
+
+    // Damaged settings never have articles marked read that were not to be:
+    // a value of no use, or a file that cannot be read at the start, is
+    // never, and one that no longer can leaves the choice as it was.
+    void settingsMarkNothingReadWhenDamaged()
+    {
+        QTemporaryDir dir;
+        const EnvironmentGuard guard({"READSTR_HOME"});
+        qputenv("READSTR_HOME", dir.path().toUtf8());
+        const QString path = dir.path() + "/config/settings.json";
+        QVERIFY(QDir().mkpath(dir.path() + "/config"));
+        const auto contents = [&path] {
+            QFile file(path);
+            return file.open(QIODevice::ReadOnly) ? file.readAll() : QByteArray();
+        };
+        QCOMPARE(Settings().markAsRead(), QString("on-open"));
+
+        // A value of no use is kept by the other settings, and replaced by a
+        // choice, even of what it reads as.
+        write(path, "{\"markAsRead\":\"after-1m\"}");
+        {
+            Settings settings;
+            QCOMPARE(settings.markAsRead(), QString("never"));
+            settings.setSortArticles("oldest");
+            settings.setLoadRemoteImages(true);
+            QCOMPARE(readObject(path), (QJsonObject{{"markAsRead", "after-1m"}, {"sortArticles", "oldest"},
+                                                    {"loadRemoteImages", true}}));
+            QString out, err;
+            QCOMPARE(run({"settings", "--json"}, out, err), 0);
+            QCOMPARE(QJsonDocument::fromJson(out.toUtf8()).object().value("markAsRead"), QJsonValue("never"));
+            settings.setMarkAsRead("never");
+            QCOMPARE(readObject(path).value("markAsRead"), QJsonValue("never"));
+        }
+
+        // At the start.
+        for (const QByteArray &broken : {QByteArray("{"), QByteArray(), QByteArray("[]")}) {
+            write(path, broken);
+            Settings settings;
+            QVERIFY(settings.unreadable());
+            QCOMPARE(settings.markAsRead(), QString("never"));
+            settings.setSortArticles("oldest");
+            QCOMPARE(settings.markAsRead(), QString("never"));
+            QCOMPARE(contents(), broken);
+            // Written with the change that replaces the file, so that it
+            // does not go back to on open with it.
+            settings.setLoadRemoteImages(true);
+            QVERIFY(settings.error().isEmpty());
+            QCOMPARE(settings.markAsRead(), QString("never"));
+            QCOMPARE(Settings().markAsRead(), QString("never"));
+        }
+        for (const char *choice : {"never", "on-open"}) {
+            write(path, "{");
+            Settings settings;
+            settings.setMarkAsRead(choice);
+            QVERIFY(settings.error().isEmpty());
+            QCOMPARE(readObject(path), (QJsonObject{{"markAsRead", choice}}));
+            QCOMPARE(settings.markAsRead(), QString(choice));
+        }
+
+        // Later on.
+        for (const char *known : {"never", "after-10s", "on-open", ""}) {
+            write(path, *known ? "{\"markAsRead\":\"" + QByteArray(known) + "\"}" : QByteArray("{}"));
+            Settings settings;
+            QSignalSpy changed(&settings, &Settings::markAsReadChanged);
+            const QString before = settings.markAsRead();
+            write(path, "{");
+            QTRY_VERIFY(settings.unreadable());
+            QCOMPARE(settings.markAsRead(), before);
+            settings.setShowSources(!settings.showSources());
+            QCOMPARE(settings.markAsRead(), before);
+            QCOMPARE(contents(), QByteArray("{"));
+            QCOMPARE(changed.size(), 0);
+            write(path, "{\"markAsRead\":10}");
+            QTRY_VERIFY(!settings.unreadable());
+            QCOMPARE(settings.markAsRead(), QString("never"));
+            QVERIFY(QFile::remove(path));
+            QTRY_COMPARE(settings.markAsRead(), QString("on-open"));
+        }
+
+        // Nothing is marked by opening it, and the menu says so.
+        seedLibrary();
+        write(path, "{");
+        write(dir.path() + "/language", "en");
+        LoadedWindow loaded(dir.path() + "/language");
+        QVERIFY(loaded.window);
+        QQuickItem *never = loaded.window->findChild<QQuickItem *>("markNever");
+        QQuickItem *box = loaded.window->findChild<QQuickItem *>("markAsRead");
+        QVERIFY(never && box);
+        QVERIFY(never->property("checked").toBool());
+        QCOMPARE(box->property("displayText").toString(), QString("Never automatically"));
+        loaded.backend->selectArticle(0);
+        QCOMPARE(loaded.backend->articleTitle(), QString("Newest"));
+        QVERIFY(!loaded.backend->articleRead());
+    }
+
+    // The ⋮ button, or Shift+F10, opens the menu under it from every kind of
+    // source, with the choices in force checked; the arrows pass over the
+    // headings, Return picks one, and the window's single keys wait.
+    void windowListOptionsMenuShowsAndSorts()
+    {
+        QTemporaryDir dir;
+        const EnvironmentGuard guard({"READSTR_HOME"});
+        qputenv("READSTR_HOME", dir.path().toUtf8());
+        const qint64 first = seedLibrary().first;
+        seedViews({savedView("late", {{"readState", "unread"}, {"sort", "oldest"}})});
+        {
+            Store store;
+            QVERIFY(store.open());
+            QVERIFY(store.setFeedTags(first, {"news"}) && store.setFeedCategory(first, "World"));
+        }
+        write(dir.path() + "/language", "en");
+        QTest::failOnWarning(QRegularExpression("Binding loop|qrc:/"));
+        LoadedWindow loaded(dir.path() + "/language");
+        QVERIFY(loaded.window);
+        QVERIFY(QTest::qWaitForWindowExposed(loaded.window));
+        Backend &backend = *loaded.backend;
+        const auto find = [&](const char *name) { return loaded.window->findChild<QQuickItem *>(name); };
+        QObject *menu = loaded.window->findChild<QObject *>("listOptionsMenu");
+        QQuickItem *button = find("listOptionsButton"), *count = find("articleCount"), *empty = find("emptyList");
+        QVERIFY(menu && button && count && empty);
+        const auto open = [&] { return menu->property("opened").toBool(); };
+        const auto closed = [&] { return !menu->property("visible").toBool(); };
+        const auto click = [&](QQuickItem *item) {
+            QTest::mouseClick(loaded.window, Qt::LeftButton, {},
+                              item->mapToScene(QPointF(item->width() / 2, item->height() / 2)).toPoint());
+        };
+        const auto checked = [&] {
+            QStringList names;
+            for (const char *name : {"showAll", "showUnread", "showRead", "sortNewest", "sortOldest", "markOnOpen",
+                                     "markAfterDelay", "markNever"}) {
+                if (find(name)->property("checked").toBool())
+                    names << name;
+                if (bool(QAccessible::queryAccessibleInterface(find(name))->state().checked)
+                    != find(name)->property("checked").toBool())
+                    names << "not told";
+            }
+            return names;
+        };
+
+        const auto kinds = {SourceModel::Kind::All, SourceModel::Kind::Unread, SourceModel::Kind::Starred,
+                            SourceModel::Kind::Category, SourceModel::Kind::Feed, SourceModel::Kind::Tag,
+                            SourceModel::Kind::View};
+        for (const SourceModel::Kind kind : kinds) {
+            for (int i = 0; i < backend.sources()->count(); ++i)
+                if (backend.sources()->row(i).kind == kind && backend.sources()->isSelectable(i))
+                    backend.selectSource(i);
+            const QString name = backend.sourceKind();
+            QVERIFY(backend.sources()->row(backend.sourceIndex()).kind == kind);
+            if (kind == SourceModel::Kind::Starred)
+                click(button);
+            else
+                QTest::keyClick(loaded.window, Qt::Key_F10, Qt::ShiftModifier);
+            QTRY_VERIFY2(open(), qPrintable(name));
+            QVERIFY(!loaded.window->findChild<QObject *>("appMenu")->property("visible").toBool());
+            const bool unread = name == "unread" || name == "view";
+            QCOMPARE(checked(), (QStringList{unread ? "showUnread" : "showAll", name == "view" ? "sortOldest" : "sortNewest",
+                                             "markOnOpen"}));
+            QCOMPARE(find("showAll")->isEnabled(), name != "unread");
+            QVERIFY(find("sortOldest")->isEnabled());
+            // Whole in the window, its right edge under the button's.
+            auto *background = menu->property("background").value<QQuickItem *>();
+            const QRectF area = background->mapRectToScene(QRectF(0, 0, background->width(), background->height()));
+            const QRectF under = button->mapRectToScene(QRectF(0, 0, button->width(), button->height()));
+            QVERIFY(qAbs(area.right() - under.right()) <= 2 && qAbs(area.top() - under.bottom()) <= 2);
+            QVERIFY(area.bottom() <= loaded.window->height());
+            QCOMPARE(menu->property("currentIndex").toInt(), -1);
+            QVERIFY(!loaded.window->property("keysFree").toBool());
+            QTest::keyClick(loaded.window, Qt::Key_J);
+            QVERIFY(!backend.hasArticle());
+            QTest::keyClick(loaded.window, Qt::Key_Escape);
+            QTRY_VERIFY(closed());
+            QVERIFY(loaded.window->property("keysFree").toBool());
+        }
+
+        // From the keyboard: the second Down is on Unread only.
+        backend.selectSource(0);
+        QCOMPARE(count->property("text").toString(), QString("5 articles"));
+        QVERIFY(!button->property("accented").toBool());
+        const auto pick = [&](int downs) {
+            QTest::keyClick(loaded.window, Qt::Key_F10, Qt::ShiftModifier);
+            QTRY_VERIFY(open());
+            for (int i = 0; i < downs; ++i)
+                QTest::keyClick(loaded.window, Qt::Key_Down);
+            QTest::keyClick(loaded.window, Qt::Key_Return);
+            QTRY_VERIFY(closed());
+        };
+        pick(2);
+        QCOMPARE(backend.articleShow(), QString("unread"));
+        QCOMPARE(count->property("text").toString(), QString("4 articles · Unread only"));
+        QVERIFY(button->property("accented").toBool());
+        pick(5);
+        QCOMPARE(backend.articleSort(), QString("oldest"));
+        QCOMPARE(titlesOf(backend.articles()), (QStringList{"Oldest", "Older", "Second A", "Newest"}));
+        QCOMPARE(count->property("text").toString(), QString("4 articles · Unread only · Oldest first"));
+        pick(8);
+        QCOMPARE(backend.settings()->markAsRead(), QString("never"));
+        QCOMPARE(checked(), (QStringList{"showUnread", "sortOldest", "markNever"}));
+        // The single keys are the window's again, and nothing is marked.
+        QTest::keyClick(loaded.window, Qt::Key_J);
+        QCOMPARE(backend.articleTitle(), QString("Oldest"));
+        QVERIFY(!backend.articleRead());
+
+        // Ctrl+Shift+A marks what is listed, and Ctrl+Z puts it back.
+        QTest::keyClick(loaded.window, Qt::Key_A, Qt::ControlModifier | Qt::ShiftModifier);
+        QTRY_COMPARE(backend.status(), QString("Marked 4 articles read"));
+        QTRY_VERIFY(empty->isVisible());
+        QCOMPARE(empty->property("text").toString(), QString("All caught up"));
+        QTest::keyClick(loaded.window, Qt::Key_Z, Qt::ControlModifier);
+        QTRY_COMPARE(backend.articles()->count(), 4);
+        QTRY_VERIFY(!empty->isVisible());
+
+        // By mouse, on the view, whose own order the choice is then told
+        // apart from; picking the choice in force keeps it checked.
+        backend.selectSource(backend.sources()->rowOfView("late"));
+        QCOMPARE(count->property("text").toString(), QString("4 articles"));
+        QVERIFY(!button->property("accented").toBool());
+        for (int i = 0; i < 2; ++i) {
+            click(button);
+            QTRY_VERIFY(open());
+            QTest::qWait(300);
+            click(find("showRead"));
+            QTRY_VERIFY(closed());
+            QCOMPARE(checked(), (QStringList{"showRead", "sortOldest", "markNever"}));
+            QCOMPARE(count->property("text").toString(), QString("1 article · Read only"));
+        }
+        backend.selectSource(0);
+        QCOMPARE(checked(), (QStringList{"showUnread", "sortOldest", "markNever"}));
+
+        // Not over a dialog, nor while typing.
+        QTest::keyClick(loaded.window, Qt::Key_F, Qt::ControlModifier);
+        QTRY_VERIFY(find("searchField")->hasActiveFocus());
+        QTest::keyClick(loaded.window, Qt::Key_F10, Qt::ShiftModifier);
+        QTest::qWait(50);
+        QVERIFY(closed());
+        QTest::keyClick(loaded.window, Qt::Key_Escape);
+
+        // An empty list says why it is.
+        backend.setArticleShow("read");
+        backend.selectSource(backend.sources()->rowOf(SourceModel::Kind::Feed, first));
+        QTRY_VERIFY(empty->isVisible());
+        QCOMPARE(empty->property("text").toString(), QString("No read articles"));
+        backend.setSearchQuery("nothing");
+        QCOMPARE(empty->property("text").toString(), QString("No articles match the search"));
+    }
+
+    // A click on the last unread article leaves the list all caught up with
+    // the article in the reader, whose keys still act on it.
+    void windowSaysAllCaughtUpWithTheArticleOpen()
+    {
+        QTemporaryDir dir;
+        const EnvironmentGuard guard({"READSTR_HOME"});
+        qputenv("READSTR_HOME", dir.path().toUtf8());
+        seedLibrary();
+        {
+            Store store;
+            QVERIFY(store.open());
+            for (const char *guid : {"second-a", "older", "oldest"})
+                QVERIFY(store.setRead(articleIdOf(store, guid), true));
+        }
+        write(dir.path() + "/language", "en");
+        QTest::failOnWarning(QRegularExpression("Binding loop|qrc:/"));
+        LoadedWindow loaded(dir.path() + "/language");
+        QVERIFY(loaded.window);
+        QVERIFY(QTest::qWaitForWindowExposed(loaded.window));
+        Backend &backend = *loaded.backend;
+        backend.selectSource(backend.sources()->rowOf(SourceModel::Kind::Unread));
+        loaded.window->setProperty("activePane", "sources");
+        QQuickItem *list = loaded.window->findChild<QQuickItem *>("articleList");
+        QQuickItem *empty = loaded.window->findChild<QQuickItem *>("emptyList");
+        QQuickItem *body = loaded.window->findChild<QQuickItem *>("articleBody");
+        QVERIFY(list && empty && body);
+        QTRY_COMPARE(backend.articles()->count(), 1);
+        QTest::qWait(50);
+        QTest::mouseClick(loaded.window, Qt::LeftButton, {}, list->mapToScene(QPointF(100, 140)).toPoint());
+        QTRY_COMPARE(backend.articleTitle(), QString("Newest"));
+        QCOMPARE(loaded.window->property("activePane").toString(), QString("articles"));
+        QTRY_VERIFY(empty->isVisible());
+        QCOMPARE(empty->property("text").toString(), QString("All caught up"));
+        QVERIFY(body->isVisible());
+        QTest::keyClick(loaded.window, Qt::Key_S);
+        QVERIFY(backend.articleStarred());
+        QTest::keyClick(loaded.window, Qt::Key_M);
+        QVERIFY(!backend.articleRead());
+        QTRY_VERIFY(!empty->isVisible());
+        QCOMPARE(titlesOf(backend.articles()), QStringList{"Newest"});
+        QTest::keyClick(loaded.window, Qt::Key_M);
+        QTRY_VERIFY(empty->isVisible());
+        QCOMPARE(backend.articleTitle(), QString("Newest"));
+    }
+
+    // The Settings dialog has when to mark as read too, following a change
+    // made elsewhere and a switch of language, and this Readstr's version.
+    void settingsDialogSetsWhenToMarkAsRead()
+    {
+        QTemporaryDir dir;
+        const EnvironmentGuard guard({"READSTR_HOME"});
+        qputenv("READSTR_HOME", dir.path().toUtf8());
+        const LanguageGuard restore;
+        seedLibrary();
+        write(dir.path() + "/language", "en");
+        QTest::failOnWarning(QRegularExpression("Binding loop|qrc:/"));
+        LoadedWindow loaded(dir.path() + "/language");
+        QVERIFY(loaded.window);
+        QVERIFY(QTest::qWaitForWindowExposed(loaded.window));
+        Settings *settings = loaded.backend->settings();
+        QObject *dialog = loaded.window->findChild<QObject *>("settingsDialog");
+        QQuickItem *box = loaded.window->findChild<QQuickItem *>("markAsRead");
+        QQuickItem *version = loaded.window->findChild<QQuickItem *>("version");
+        QVERIFY(dialog && box && version);
+        const auto shown = [box] { return box->property("displayText").toString(); };
+        loaded.window->resize(loaded.window->minimumSize());
+        QTRY_COMPARE(loaded.window->height(), loaded.window->minimumHeight());
+        QVERIFY(QMetaObject::invokeMethod(dialog, "open"));
+        QTRY_VERIFY(dialog->property("opened").toBool());
+        QCOMPARE(shown(), QString("On open"));
+        QTest::keyClick(loaded.window, Qt::Key_Tab);
+        QTRY_VERIFY(box->hasActiveFocus());
+        // Scrolled to, in a window too short for all of the settings.
+        const QRectF area = box->mapRectToScene(QRectF(0, 0, box->width(), box->height()));
+        QQuickItem *content = dialog->property("contentItem").value<QQuickItem *>();
+        QVERIFY(content->mapRectToScene(QRectF(0, 0, content->width(), content->height())).contains(area));
+        QTest::keyClick(loaded.window, Qt::Key_Down);
+        QCOMPARE(settings->markAsRead(), QString("after-10s"));
+        QCOMPARE(shown(), QString("After 10 seconds"));
+        settings->setMarkAsRead("never");
+        QCOMPARE(shown(), QString("Never automatically"));
+        QCOMPARE(version->property("text").toString(), QString("Version ") + Cli::version);
+        QVERIFY(version->isVisible());
+
+        write(dir.path() + "/language", "da");
+        QTRY_COMPARE(shown(), QString("Aldrig automatisk"));
+        QCOMPARE(settings->markAsRead(), QString("never"));
+        QCOMPARE(loaded.window->findChild<QQuickItem *>("markNever")->property("text").toString(),
+                 QString("Aldrig automatisk"));
     }
 
     void storeRestrictsItsFiles()
@@ -9209,10 +10279,12 @@ private slots:
         QCOMPARE(run({"settings"}, out, err), 0);
         // Every setting, a feed's own choice of images as an object, {}
         // while no feed has one.
-        QCOMPARE(out, QString("feedRemoteImages {}\nloadRemoteImages false\nshowSources true\n"));
+        QCOMPARE(out, QString("feedRemoteImages {}\nloadRemoteImages false\nmarkAsRead \"on-open\"\n"
+                              "showArticles \"all\"\nshowSources true\nsortArticles \"newest\"\n"));
         out.clear();
         QCOMPARE(run({"settings", "--json"}, out, err), 0);
-        QCOMPARE(out, QString("{\"feedRemoteImages\":{},\"loadRemoteImages\":false,\"showSources\":true}\n"));
+        QCOMPARE(out, QString("{\"feedRemoteImages\":{},\"loadRemoteImages\":false,\"markAsRead\":\"on-open\","
+                              "\"showArticles\":\"all\",\"showSources\":true,\"sortArticles\":\"newest\"}\n"));
         QVERIFY(!QFileInfo::exists(dir.path() + "/config/settings.json"));
 
         out.clear();
@@ -9221,7 +10293,8 @@ private slots:
         QVERIFY(Settings().loadRemoteImages());
         QCOMPARE(mode(dir.path() + "/config/settings.json"), 0600);
         QCOMPARE(run({"settings", "--json"}, out, err), 0);
-        QCOMPARE(out, QString("{\"feedRemoteImages\":{},\"loadRemoteImages\":true,\"showSources\":true}\n"));
+        QCOMPARE(out, QString("{\"feedRemoteImages\":{},\"loadRemoteImages\":true,\"markAsRead\":\"on-open\","
+                              "\"showArticles\":\"all\",\"showSources\":true,\"sortArticles\":\"newest\"}\n"));
 
         for (const QStringList &bad : {QStringList{"settings", "set", "loadRemoteImages", "yes"},
                                        QStringList{"settings", "set", "nope", "true"},
@@ -9235,13 +10308,15 @@ private slots:
         }
         QVERIFY(Settings().loadRemoteImages());
 
-        // A corrupt file lists the defaults, and says so.
+        // A corrupt file lists the defaults, but never to mark as read, and
+        // says so; the next change is saved with that.
         write(dir.path() + "/config/settings.json", "{");
         out.clear();
         err.clear();
         QCOMPARE(run({"settings"}, out, err), 1);
-        QCOMPARE(out, QString("feedRemoteImages {}\nloadRemoteImages false\nshowSources true\n"));
-        QVERIFY2(err.contains("these are the defaults"), qPrintable(err));
+        QCOMPARE(out, QString("feedRemoteImages {}\nloadRemoteImages false\nmarkAsRead \"never\"\n"
+                              "showArticles \"all\"\nshowSources true\nsortArticles \"newest\"\n"));
+        QVERIFY2(err.contains("these are the defaults, but markAsRead is never"), qPrintable(err));
         QCOMPARE(run({"settings", "set", "loadRemoteImages", "true"}, out, err), 0);
         QVERIFY(Settings().loadRemoteImages());
 
@@ -9254,7 +10329,8 @@ private slots:
         QCOMPARE(Settings().feedRemoteImages(), (QJsonObject{{"https://b.invalid/feed", true}}));
         out.clear();
         QCOMPARE(run({"settings"}, out, err), 0);
-        QCOMPARE(out, QString("feedRemoteImages {\"https://b.invalid/feed\":true}\nloadRemoteImages true\nshowSources true\n"));
+        QCOMPARE(out, QString("feedRemoteImages {\"https://b.invalid/feed\":true}\nloadRemoteImages true\nmarkAsRead \"never\"\n"
+                              "showArticles \"all\"\nshowSources true\nsortArticles \"newest\"\n"));
         err.clear();
         QCOMPARE(run({"settings", "set", "feedRemoteImages", "{\"https://b.invalid/feed\": \"yes\"}"}, out, err), 1);
         QCOMPARE(err, QString("readstr settings: feedRemoteImages takes a JSON object of feed URLs to true or false, "
@@ -9271,7 +10347,8 @@ private slots:
         QCOMPARE(Settings().feedRemoteImages(), (QJsonObject{{odd, true}}));
         out.clear();
         QCOMPARE(run({"settings"}, out, err), 0);
-        QCOMPARE(out, QString("feedRemoteImages {\"https://x.invalid/  feed\":true}\nloadRemoteImages true\nshowSources true\n"));
+        QCOMPARE(out, QString("feedRemoteImages {\"https://x.invalid/  feed\":true}\nloadRemoteImages true\nmarkAsRead \"never\"\n"
+                              "showArticles \"all\"\nshowSources true\nsortArticles \"newest\"\n"));
         out.clear();
         QCOMPARE(run({"settings", "--json"}, out, err), 0);
         QCOMPARE(QJsonDocument::fromJson(out.toUtf8()).object().value("feedRemoteImages").toObject(),
@@ -11353,7 +12430,7 @@ private slots:
             QTRY_COMPARE(loaded.translator->language(), QString(language));
             const QString markAll = QCoreApplication::translate("Main", "Mark everything in the view read");
             bool sawMarkAll = false;
-            for (const char *name : {"appMenu", "feedMenu"}) {
+            for (const char *name : {"appMenu", "feedMenu", "listOptionsMenu"}) {
                 QObject *menu = loaded.window->findChild<QObject *>(name);
                 QVERIFY2(menu, name);
                 QVERIFY(QMetaObject::invokeMethod(menu, "open"));
@@ -11633,6 +12710,7 @@ private slots:
             {"deleteTagDialog", "ask", {QString("news")}},
             {"deleteViewDialog", "ask", {QString("view"), QString("View")}},
             {"appMenu", "open", {}},
+            {"listOptionsMenu", "open", {}},
         };
         for (const Open &open : dialogs) {
             QObject *popup = loaded.window->findChild<QObject *>(open.name);
@@ -23480,9 +24558,9 @@ private slots:
         QVERIFY(!backend.hasArticle());
         backend.nextUnread();
         QVERIFY(backend.hasArticle());
-        QCOMPARE(backend.articleIndex(), 0);
-        // A read article stays in the Unread list until the view reloads.
-        QCOMPARE(backend.articles()->count(), 1);
+        // The last one leaves the Unread list once read, not the reader.
+        QCOMPARE(backend.articleIndex(), -1);
+        QCOMPARE(backend.articles()->count(), 0);
         backend.nextUnread();
         QVERIFY(backend.status().contains("No more unread"));
 
@@ -38543,7 +39621,8 @@ fi
         // As after a restart.
         QVERIFY(Settings().loadRemoteImages());
         QCOMPARE(Settings().all(), QJsonObject({{"loadRemoteImages", true}, {"feedRemoteImages", QJsonObject()},
-                                                {"showSources", true}}));
+                                                {"showSources", true}, {"showArticles", "all"},
+                                                {"sortArticles", "newest"}, {"markAsRead", "on-open"}}));
 
         // A newer version's keys survive a change.
         write(path, "{\"loadRemoteImages\": true, \"future\": [1, 2]}");
@@ -38693,7 +39772,8 @@ fi
         QCOMPARE(mode(path), 0600);
         QCOMPARE(readObject(path), (QJsonObject{{"loadRemoteImages", true},
                                                 {"feedRemoteImages", QJsonObject{{a, false}, {b, false}}}}));
-        QCOMPARE(Settings().all(), (QJsonObject{{"loadRemoteImages", true}, {"showSources", true},
+        QCOMPARE(Settings().all(), (QJsonObject{{"loadRemoteImages", true}, {"showSources", true}, {"showArticles", "all"},
+                                                 {"sortArticles", "newest"}, {"markAsRead", "on-open"},
                                                 {"feedRemoteImages", QJsonObject{{a, false}, {b, false}}}}));
         Settings().clearFeedRemoteImages(a);
         QCOMPARE(Settings().feedRemoteImages(), (QJsonObject{{b, false}}));
@@ -39999,7 +41079,7 @@ fi
         // The CLI sets it as it does every key, replacing the file.
         QString out, err;
         QCOMPARE(run({"settings", "set", "showSources", "false"}, out, err), 0);
-        QCOMPARE(readObject(path), (QJsonObject{{"showSources", false}}));
+        QCOMPARE(readObject(path), (QJsonObject{{"showSources", false}, {"markAsRead", "never"}}));
     }
 
     // Showing or hiding the sources writes that alone: a choice about images
@@ -40398,6 +41478,61 @@ fi
         QTRY_VERIFY(window.loadRemoteImagesFor(a));
         QVERIFY(window.loadRemoteImages());
         QCOMPARE(window.error(), QString());
+    }
+
+    // So does never marking as read, which only another choice replaces, and
+    // which a choice of never made elsewhere replaces when what the file
+    // held is not known.
+    void settingsKeepAnUnsavedNeverMarkAsRead()
+    {
+        QTemporaryDir dir;
+        const QString config = dir.path() + "/config", path = config + "/settings.json";
+        QVERIFY(QDir().mkpath(config));
+        write(path, "{\"markAsRead\":\"on-open\"}");
+        Settings window(path);
+        const auto unsaved = [&](const char *choice) {
+            QFile holder(config + "/.settings.json.lock");
+            if (!holder.open(QIODevice::ReadWrite) || ::flock(holder.handle(), LOCK_EX | LOCK_NB) != 0)
+                return false;
+            window.setMarkAsRead(choice);
+            return !window.error().isEmpty() && window.markAsRead() == QLatin1String(choice);
+        };
+        QVERIFY(unsaved("never"));
+        const QString error = window.error();
+        // Waited for by the pane, so that the file is known to be read.
+        for (const char *gone : {"{\"showSources\":false}", "{\"markAsRead\":\"after-1m\"}",
+                                 "{\"showSources\":false,\"markAsRead\":true}"}) {
+            const bool shown = window.showSources();
+            write(path, gone);
+            QTRY_VERIFY(window.showSources() != shown);
+            QCOMPARE(window.markAsRead(), QString("never"));
+            QCOMPARE(window.error(), error);
+        }
+        window.setLoadRemoteImages(true);
+        QVERIFY2(window.error().isEmpty(), qPrintable(window.error()));
+        QCOMPARE(readObject(path).value("markAsRead"), QJsonValue("never"));
+
+        write(path, "{\"markAsRead\":\"on-open\"}");
+        QTRY_COMPARE(window.markAsRead(), QString("on-open"));
+        QVERIFY(unsaved("never"));
+        write(path, "{\"markAsRead\":\"after-10s\"}");
+        QTRY_COMPARE(window.markAsRead(), QString("after-10s"));
+        QCOMPARE(window.error(), QString());
+        // Any other choice gives way to a removal too.
+        QVERIFY(unsaved("on-open"));
+        write(path, "{\"showSources\":false}");
+        QTRY_COMPARE(window.error(), QString());
+        QCOMPARE(window.markAsRead(), QString("on-open"));
+
+        // What the file held is not known.
+        for (const auto &[mine, theirs] : {std::pair{"on-open", "never"}, std::pair{"never", "on-open"}}) {
+            write(path, "{");
+            QTRY_VERIFY(window.unreadable());
+            QVERIFY(unsaved(mine));
+            write(path, "{\"markAsRead\":\"" + QByteArray(theirs) + "\",\"future\":1}");
+            QTest::qWait(200);
+            QCOMPARE(window.markAsRead(), QString("never"));
+        }
     }
 
     // While the file still holds what it did when the write failed, the
@@ -48765,6 +49900,13 @@ private:
     {
         const std::optional<LibraryCounts> counts = store.counts();
         return counts && counts->unread == expected;
+    }
+
+    // As the sources show it.
+    static int unreadShown(Backend &backend)
+    {
+        const SourceModel &sources = *backend.sources();
+        return sources.row(sources.rowOf(SourceModel::Kind::Unread)).count;
     }
 
     static bool articleIs(Store &store, qint64 id, const std::function<bool(const Article &)> &check)

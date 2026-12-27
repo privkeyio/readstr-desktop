@@ -22,6 +22,7 @@
 #include <fcntl.h>
 #include <unistd.h>
 
+#include "cli.h"
 #include "filepicker.h"
 #include "markdown.h"
 #include "qrcode.h"
@@ -139,6 +140,28 @@ Backend::Backend(FilePicker *picker, QObject *parent)
     connect(&m_autoRefresh, &QTimer::timeout, this, &Backend::refreshAll);
     m_publishTimer.setSingleShot(true);
     connect(&m_publishTimer, &QTimer::timeout, this, [this] { startPublish(); });
+
+    m_markRead.setSingleShot(true);
+    m_markRead.setInterval(markReadDelayMs);
+    connect(&m_markRead, &QTimer::timeout, this, [this] {
+        // A copy, as saving can list again, which reads m_article anew.
+        if (const Article article = m_article; article.id == m_markReadId && !article.read)
+            saveFlags(article, true, article.starred, tr("Cannot mark the article read: %1"));
+    });
+    // It applies from the next article opened, so one marked unread by hand
+    // stays so.
+    connect(&m_settings, &Settings::markAsReadChanged, &m_markRead, &QTimer::stop);
+    connect(&m_settings, &Settings::showArticlesChanged, this, [this] {
+        const SourceModel::Kind kind = m_sources.row(m_sourceIndex).kind;
+        if (kind != SourceModel::Kind::Unread && kind != SourceModel::Kind::View)
+            showChosen();
+    });
+    connect(&m_settings, &Settings::sortArticlesChanged, this, [this] {
+        if (m_sources.row(m_sourceIndex).kind != SourceModel::Kind::View)
+            sortChosen();
+    });
+    connect(this, &Backend::sourceChanged, this, &Backend::listOptionsChanged);
+    connect(this, &Backend::viewsChanged, this, &Backend::listOptionsChanged);
 
     // A new article is new text too.
     connect(this, &Backend::articleChanged, this, &Backend::articleHtmlChanged);
@@ -263,6 +286,7 @@ Backend::~Backend() {
     endPlayReport();
     m_autoRefresh.stop();
     m_publishTimer.stop();
+    m_markRead.stop();
     m_fetcher.reset();
     m_relays.reset();
     m_syncRelays.reset();
@@ -482,7 +506,14 @@ bool Backend::loadViews() {
                                  });
     if (same)
         return false;
+    const QString show = ownArticleShow(), sort = ownArticleSort();
     m_views = views;
+    // A selected view given another order, say, lists by it, whatever was
+    // chosen over the one it had.
+    if (ownArticleShow() != show)
+        m_viewShow.clear();
+    if (ownArticleSort() != sort)
+        m_viewSort.clear();
     emit viewsChanged();
     return true;
 }
@@ -507,6 +538,94 @@ QString Backend::articleUrl() const {
     return FeedParser::limited(url, shownEnd) + QChar(0x2026) + tail;
 }
 
+QString Backend::version() { return QString::fromLatin1(Cli::version); }
+
+QString Backend::ownArticleShow() const {
+    const SourceModel::Row row = m_sources.row(m_sourceIndex);
+    if (row.kind == SourceModel::Kind::Unread)
+        return QStringLiteral("unread");
+    if (row.kind == SourceModel::Kind::View)
+        if (const SavedView *view = savedView(row.viewId)) {
+            const ArticleFilter rules = SavedViews::evaluate(*view).filter;
+            if (rules.unreadOnly || rules.readOnly)
+                return rules.unreadOnly ? QStringLiteral("unread") : QStringLiteral("read");
+        }
+    return QStringLiteral("all");
+}
+
+QString Backend::ownArticleSort() const {
+    const SavedView *view = savedView(selectedViewId());
+    return view && SavedViews::evaluate(*view).filter.oldestFirst ? QStringLiteral("oldest") : QStringLiteral("newest");
+}
+
+QString Backend::articleShow() const {
+    const SourceModel::Kind kind = m_sources.row(m_sourceIndex).kind;
+    if (kind == SourceModel::Kind::View)
+        return m_viewShow.isEmpty() ? ownArticleShow() : m_viewShow;
+    return kind == SourceModel::Kind::Unread ? ownArticleShow() : m_settings.showArticles();
+}
+
+QString Backend::articleSort() const {
+    if (m_sources.row(m_sourceIndex).kind == SourceModel::Kind::View)
+        return m_viewSort.isEmpty() ? ownArticleSort() : m_viewSort;
+    return m_settings.sortArticles();
+}
+
+void Backend::setArticleShow(const QString &show) {
+    const SourceModel::Kind kind = m_sources.row(m_sourceIndex).kind;
+    if (kind == SourceModel::Kind::Unread || !Settings::choices(Settings::showArticlesKey).contains(show))
+        return;
+    if (kind != SourceModel::Kind::View) {
+        m_settings.setShowArticles(show);
+    } else if (show != articleShow()) {
+        m_viewShow = show;
+        showChosen();
+    }
+}
+
+void Backend::setArticleSort(const QString &sort) {
+    if (!Settings::choices(Settings::sortArticlesKey).contains(sort))
+        return;
+    if (m_sources.row(m_sourceIndex).kind != SourceModel::Kind::View) {
+        m_settings.setSortArticles(sort);
+    } else if (sort != articleSort()) {
+        m_viewSort = sort;
+        sortChosen();
+    }
+}
+
+void Backend::showChosen() {
+    m_keepListed = showsRead(m_article.read);
+    sortChosen();
+}
+
+void Backend::sortChosen() {
+    emit listOptionsChanged();
+    loadArticles();
+}
+
+bool Backend::showsRead(bool read) const {
+    const QString show = articleShow();
+    return show == QLatin1String("all") || read == (show == QLatin1String("read"));
+}
+
+bool Backend::emptiesOnceRead() const {
+    // Not in a search, nor past the scan of a view's words, either of which
+    // may leave out unread ones.
+    return articleShow() == QLatin1String("unread") && !searching() && !m_viewScanCapped;
+}
+
+void Backend::followReadFlags() {
+    if (m_article.id && !m_keepListed && showsRead(m_article.read)) {
+        m_keepListed = true;
+        loadArticles();
+    } else if (emptiesOnceRead() && m_articles.count() > 0 && m_articles.nextUnread(-1) < 0) {
+        // Read again rather than emptied: there may be unread ones past
+        // viewLimit, or saved since.
+        loadArticles();
+    }
+}
+
 ArticleFilter Backend::currentFilter() const {
     ArticleFilter filter;
     filter.limit = viewLimit;
@@ -514,11 +633,10 @@ ArticleFilter Backend::currentFilter() const {
     // The open article stays in Unread or Starred after it no longer
     // belongs there, until the view changes, so a reload in the background
     // neither drops it from under the reader nor loses its place for J and K.
-    filter.alsoId = m_article.id;
+    if (m_keepListed)
+        filter.alsoId = m_article.id;
     const SourceModel::Row row = m_sources.row(m_sourceIndex);
-    if (row.kind == SourceModel::Kind::Unread)
-        filter.unreadOnly = true;
-    else if (row.kind == SourceModel::Kind::Starred)
+    if (row.kind == SourceModel::Kind::Starred)
         filter.starredOnly = true;
     else if (row.kind == SourceModel::Kind::Feed)
         filter.feedId = row.feedId;
@@ -531,14 +649,15 @@ ArticleFilter Backend::currentFilter() const {
         if (const SavedView *view = savedView(row.viewId)) {
             const ArticleFilter rules = SavedViews::evaluate(*view).filter;
             filter.tags = rules.tags;
-            filter.unreadOnly = rules.unreadOnly;
             filter.starredOnly = rules.starredOnly;
-            filter.readOnly = rules.readOnly;
-            filter.oldestFirst = rules.oldestFirst;
             filter.includeWords = rules.includeWords;
             filter.excludeWords = rules.excludeWords;
             filter.maxScanned = m_maxViewScanned;
         }
+    const QString show = articleShow();
+    filter.unreadOnly = show == QLatin1String("unread");
+    filter.readOnly = show == QLatin1String("read");
+    filter.oldestFirst = articleSort() == QLatin1String("oldest");
     filter.query = m_searchQuery;
     return filter;
 }
@@ -690,6 +809,14 @@ void Backend::loadArticles() {
             renderArticle();
         }
     }
+    // The library may not have the flags as shown yet.
+    list.removeIf([this](const Article &article) {
+        return !showsRead(article.read) && !(m_keepListed && article.id == m_article.id);
+    });
+    if (list.size() == 1 && list.first().id == m_article.id && list.first().read && emptiesOnceRead()) {
+        m_keepListed = false;
+        list.clear();
+    }
     m_articles.setArticles(list);
     // The reader keeps its article across a reload, as the library has it
     // now: a refresh may have updated its text as well as its flags.
@@ -707,6 +834,10 @@ void Backend::loadArticles() {
         }
     }
     m_articleIndex = m_article.id ? m_articles.rowOf(m_article.id) : -1;
+    if (m_articleIndex >= 0)
+        m_keepListed = true;
+    if (m_article.read)
+        m_markRead.stop();
     // The cached images go into the text before it is announced, so the
     // reader never shows their links first.
     updateImages(false);
@@ -717,8 +848,13 @@ void Backend::loadArticles() {
 void Backend::selectSource(int row) {
     if (!m_sources.isSelectable(row))
         return;
+    if (!m_sources.row(row).sameSource(m_sources.row(m_sourceIndex))) {
+        m_viewShow.clear();
+        m_viewSort.clear();
+    }
     m_sourceIndex = row;
     ++m_sourceSelections;
+    m_markRead.stop();
     m_article = Article{};
     renderArticle();
     emit sourceChanged();
@@ -1142,10 +1278,17 @@ void Backend::selectArticle(int row) {
         return;
     }
     applyPending(*article);
+    m_markRead.stop();
     m_articleIndex = row;
+    m_keepListed = true;
     showArticle(*article);
-    if (!article->read)
+    const QString when = m_settings.markAsRead();
+    if (!article->read && when == QLatin1String("on-open")) {
         saveFlags(*article, true, article->starred, tr("Cannot mark the article read: %1"));
+    } else if (!article->read && when == QLatin1String("after-10s")) {
+        m_markReadId = article->id;
+        m_markRead.start();
+    }
 }
 
 void Backend::moveArticle(int step) {
@@ -1176,12 +1319,19 @@ void Backend::applyPending(Article &article) const {
 }
 
 void Backend::showFlags(qint64 id, bool read, bool starred) {
-    m_articles.setFlags(m_articles.rowOf(id), read, starred);
-    if (m_article.id == id && (m_article.read != read || m_article.starred != starred)) {
+    const int row = m_articles.rowOf(id);
+    const bool open = m_article.id == id && (m_article.read != read || m_article.starred != starred);
+    const bool listed = row >= 0 && m_articles.at(row).read != read;
+    m_articles.setFlags(row, read, starred);
+    if (open) {
         m_article.read = read;
         m_article.starred = starred;
+        if (read)
+            m_markRead.stop();
         emit articleChanged();
     }
+    if (open || listed)
+        followReadFlags();
 }
 
 void Backend::saveFlags(const Article &before, bool read, bool starred, const QString &failure,
@@ -1200,6 +1350,7 @@ void Backend::saveFlags(const Article &before, bool read, bool starred, const QS
     PendingFlags &pending = m_pendingFlags[id];
     pending.read = read;
     pending.starred = starred;
+    pending.readChanged = pending.readChanged || readChanged;
     ++pending.writes;
     showFlags(id, read, starred);
     // The worker takes writes in order, so each only needs what it changes.
@@ -1221,24 +1372,29 @@ void Backend::saveFlags(const Article &before, bool read, bool starred, const QS
             if (finished)
                 finished(result.error.isEmpty() && !result.skipped);
             const auto pending = m_pendingFlags.find(id);
-            bool toggle = false;
+            bool toggle = false, reread = readChanged;
             if (pending != m_pendingFlags.end()) {
                 if (--pending->writes > 0)
                     return;
                 toggle = pending->toggleRead;
+                reread = pending->readChanged;
                 m_pendingFlags.erase(pending);
             }
             // The library has the flags asked for now, or the old ones back
             // where a write failed. An article that is gone (its feed
             // unsubscribed meanwhile) leaves the list and the reader instead.
-            if (const auto saved = m_store.article(id)) {
+            const auto saved = m_store.article(id);
+            if (saved)
                 showFlags(id, saved->read, saved->starred);
-            } else {
-                reloadCounts();
+            reloadCounts();
+            if (!saved) {
                 loadArticles();
                 return;
             }
-            reloadCounts();
+            // An undo, or a write that failed, can have an article belong
+            // in a list it had left.
+            if (reread && articleShow() != QLatin1String("all") && showsRead(saved->read) && m_articles.rowOf(id) < 0)
+                loadArticles();
             // M pressed while an undo's guess was shown toggles the flag the
             // library has.
             if (toggle && m_article.id == id)
@@ -1250,6 +1406,7 @@ void Backend::saveFlags(const Article &before, bool read, bool starred, const QS
 void Backend::toggleRead() {
     if (!m_storeOpen || !m_article.id)
         return;
+    m_markRead.stop();
     const qint64 id = m_article.id;
     const auto pending = m_pendingFlags.find(id);
     if (pending != m_pendingFlags.end() && pending->readGuessed) {
@@ -1711,6 +1868,9 @@ bool Backend::openLink(const QString &link) {
 void Backend::markViewRead() {
     if (!m_storeOpen)
         return;
+    // So undoing this before it has reached the window leaves the open
+    // article unread.
+    m_markRead.stop();
     ArticleFilter filter = currentFilter();
     filter.scannedIds = m_viewScanned;
     const qint64 upToId = m_viewLastId;
@@ -4023,13 +4183,14 @@ QVariantMap Backend::viewForm(const QString &id) const {
 QVariantMap Backend::sourceViewForm() const {
     SavedViews::Draft draft = newViewDraft();
     const SourceModel::Row row = m_sources.row(m_sourceIndex);
+    draft.readState = articleShow();
+    draft.sort = articleSort();
     switch (row.kind) {
     case SourceModel::Kind::All:
         draft.name = tr("All articles");
         break;
     case SourceModel::Kind::Unread:
         draft.name = tr("Unread");
-        draft.readState = QStringLiteral("unread");
         break;
     case SourceModel::Kind::Starred:
         draft.name = tr("Starred");

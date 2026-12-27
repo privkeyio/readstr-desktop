@@ -549,5 +549,21 @@
   "Menu (F10)": "Меню (F10)",
   "Show or hide the sources (F9)": "Показать или скрыть источники (F9)",
   "Copy the article's link (C)": "Копировать ссылку на статью (C)",
-  "Mark everything in the view read (Ctrl+Shift+A)": "Отметить всё в списке как прочитанное (Ctrl+Shift+A)"
+  "Mark everything in the view read (Ctrl+Shift+A)": "Отметить всё в списке как прочитанное (Ctrl+Shift+A)",
+  "View options": "Параметры списка",
+  "View options (Shift+F10)": "Параметры списка (Shift+F10)",
+  "Open the article list's view options": "Открыть параметры списка статей",
+  "Show": "Показывать",
+  "Sort": "Сортировка",
+  "Mark as read": "Отмечать прочитанным",
+  "Unread only": "Только непрочитанные",
+  "Read only": "Только прочитанные",
+  "On open": "При открытии",
+  "As soon as I open the article": "Сразу, как только я открываю статью",
+  "After 10 seconds": "Через 10 секунд",
+  "Gives me a moment before marking it read": "Даёт мне немного времени перед отметкой",
+  "Never automatically": "Никогда автоматически",
+  "Only when I mark it read myself": "Только когда я отмечаю сам",
+  "No read articles": "Нет прочитанных статей",
+  "Version %1": "Версия %1"
 }

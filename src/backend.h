@@ -69,6 +69,16 @@ class Backend : public QObject {
     Q_PROPERTY(QString selectedTag READ selectedTag NOTIFY sourceChanged)
     // The longest name a category made here can have.
     Q_PROPERTY(int maxCategoryNameLength READ maxCategoryNameLength CONSTANT)
+    // Which articles the list shows ("all", "unread", or "read") and which
+    // come first ("newest" or "oldest"): the settings' choice, but always
+    // "unread" for the Unread source, and for a saved view the view's own
+    // until one is chosen, which then holds until the view is left. A
+    // choice never changes the view itself, which syncs. The source's own
+    // are what it lists by with nothing chosen.
+    Q_PROPERTY(QString articleShow READ articleShow WRITE setArticleShow NOTIFY listOptionsChanged)
+    Q_PROPERTY(QString articleSort READ articleSort WRITE setArticleSort NOTIFY listOptionsChanged)
+    Q_PROPERTY(QString ownArticleShow READ ownArticleShow NOTIFY listOptionsChanged)
+    Q_PROPERTY(QString ownArticleSort READ ownArticleSort NOTIFY listOptionsChanged)
     // Whether the selected view's keywords were looked for in no more than
     // its first maxViewScanned articles, which left some unread for them.
     Q_PROPERTY(bool viewScanCapped READ viewScanCapped NOTIFY viewScanCappedChanged)
@@ -108,6 +118,8 @@ class Backend : public QObject {
     Q_PROPERTY(double articleDuration READ articleDuration NOTIFY articleChanged)
     Q_PROPERTY(QUrl articleThumbnail READ articleThumbnail NOTIFY thumbnailChanged)
     Q_PROPERTY(Settings *settings READ settings CONSTANT)
+    // This Readstr's version, as `readstr version` says it.
+    Q_PROPERTY(QString version READ version CONSTANT)
 
     Q_PROPERTY(bool refreshing READ refreshing NOTIFY refreshChanged)
     Q_PROPERTY(int refreshDone READ refreshDone NOTIFY refreshChanged)
@@ -188,8 +200,12 @@ class Backend : public QObject {
     Q_PROPERTY(bool canRedo READ canRedo NOTIFY undoChanged)
 
 public:
-    // The window shows at most this many articles per view, newest first.
+    // The window shows at most this many articles per view, the newest, or
+    // the oldest when those come first.
     static constexpr int viewLimit = 2000;
+    // How long an article stays open before the setting "after-10s" marks
+    // it read.
+    static constexpr int markReadDelayMs = 10 * 1000;
     // A saved view with keywords reads at most this many articles for them
     // each time it lists (ArticleFilter::maxScanned), on this thread, so a
     // view of rare words over a large library never holds the window up
@@ -234,6 +250,12 @@ public:
     int viewScanLimit() const { return m_maxViewScanned; }
     // For the tests, which cannot list maxViewScanned articles quickly.
     void setViewScanLimitForTests(int limit) { m_maxViewScanned = limit; }
+    QString articleShow() const;
+    QString articleSort() const;
+    QString ownArticleShow() const;
+    QString ownArticleSort() const;
+    void setArticleShow(const QString &show);
+    void setArticleSort(const QString &sort);
     // The saved views as the sources show them, in order.
     const QList<SavedView> &savedViews() const { return m_views; }
 
@@ -260,6 +282,7 @@ public:
     bool articleHasImages() const;
     bool articleImagesShown() const;
     Settings *settings() { return &m_settings; }
+    static QString version();
     double articleDuration() const { return articleIsVideo() ? m_article.duration : -1; }
     QUrl articleThumbnail() const { return m_thumbnail; }
 
@@ -546,6 +569,8 @@ public:
     static QUrl iconUrl(const Feed &feed);
     void setFetchLimits(const Fetcher::Limits &limits) { m_fetcher->setLimits(limits); }
     void setRelayLimits(const RelayPool::Limits &limits) { m_relays->setLimits(limits); }
+    // So tests need not wait markReadDelayMs.
+    void setMarkReadDelay(int ms) { m_markRead.setInterval(ms); }
     // Lowers undoBytes, snapshotBytes, and snapshotItems, so tests reach them.
     void setUndoBudget(qsizetype history, qsizetype snapshot, int items) {
         m_undoBytes = history;
@@ -569,6 +594,8 @@ public:
 signals:
     void libraryChanged();
     void sourceChanged();
+    // Follows sourceChanged() and viewsChanged() too.
+    void listOptionsChanged();
     void viewScanCappedChanged();
     void articleChanged();
     void articleHtmlChanged();
@@ -671,6 +698,8 @@ private:
         bool readGuessed = false;
         // M was pressed while `read` was a guess.
         bool toggleRead = false;
+        // Any of the writes changes `read`, not only `starred`.
+        bool readChanged = false;
     };
     // Tells an action, or its undo or redo, whether its write was saved.
     using Finished = std::function<void(bool ok)>;
@@ -843,6 +872,18 @@ private:
                              const std::shared_ptr<UndoState> &state, const Finished &finished);
     void loadArticles();
     ArticleFilter currentFilter() const;
+    // Lists again after articleShow() or articleSort() changed.
+    void showChosen();
+    void sortChosen();
+    // Whether articleShow() lists an article that is `read`.
+    bool showsRead(bool read) const;
+    // Whether the list is of unread articles and holds every one there is,
+    // up to viewLimit: once all in it are read, it empties and says so, and
+    // the open article stays in the reader.
+    bool emptiesOnceRead() const;
+    // Lists again when a read flag just shown has the open article belong
+    // in the list it had left, or leaves nothing unread in it.
+    void followReadFlags();
     void showArticle(const Article &article);
     // Shows the open video's thumbnail, from the cache or once it is
     // fetched, when images are shown and it is not the one already shown.
@@ -1009,7 +1050,17 @@ private:
     // after the user picked another follows its source only if not.
     quint64 m_sourceSelections = 0;
     QString m_searchQuery;
+    // What was chosen over the selected view's own, empty for nothing.
+    QString m_viewShow;
+    QString m_viewSort;
     int m_articleIndex = -1;
+    // Whether the open article keeps its place in the list though it no
+    // longer belongs there. Not once articleShow() changed to leave it out,
+    // or emptiesOnceRead(); then it comes back only when it belongs again.
+    bool m_keepListed = true;
+    // Marks the article m_markReadId read when it ends, if it is still open.
+    QTimer m_markRead;
+    qint64 m_markReadId = 0;
     Article m_article;
     QString m_articleHtml;
     // The remote thumbnail asked for, what shows, and a count that tells a

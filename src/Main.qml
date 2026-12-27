@@ -39,7 +39,7 @@ ApplicationWindow {
                                           && !settingsDialog.visible && !filtersDialog.visible && !viewDialog.visible
                                           && !deleteViewDialog.visible && !categoryDialog.visible && !tagsDialog.visible
                                           && !deleteCategoryDialog.visible && !deleteTagDialog.visible
-                                          && !sourcePane.menuOpen
+                                          && !sourcePane.menuOpen && !articleList.menuOpen
     // Nor behind the shortcuts overlay, which only ? and Esc close.
     readonly property bool keysFree: dialogsClosed && !helpVisible
     // A text field keeps Ctrl+Z and Ctrl+Shift+Z for undoing its own typing.
@@ -74,6 +74,7 @@ ApplicationWindow {
         { keys: "Delete", action: qsTr("Unsubscribe from the selected feed, or delete the selected view, category, or tag") },
         { keys: "F9", action: qsTr("Show or hide the sources") },
         { keys: "F10, Menu", action: qsTr("Open the menu") },
+        { keys: "Shift+F10", action: qsTr("Open the article list's view options") },
         { keys: "?", action: qsTr("Show or hide the shortcuts") },
         { keys: "Ctrl+F", action: qsTr("Search the articles") },
         { keys: "Esc", action: qsTr("Close the shortcuts, or clear the search") },
@@ -161,6 +162,8 @@ ApplicationWindow {
     Shortcut { sequence: "F9"; context: Qt.ApplicationShortcut; autoRepeat: false; enabled: win.keysFree; onActivated: win.toggleSources() }
     // The ☰ button takes no focus, so this is how the keyboard reaches its menu.
     Shortcut { sequences: ["F10", "Menu"]; context: Qt.ApplicationShortcut; enabled: win.keysFree && !win.editingText; onActivated: sourcePane.openAppMenu() }
+    // Nor does the ⋮ button of the articles.
+    Shortcut { sequence: "Shift+F10"; context: Qt.ApplicationShortcut; enabled: win.keysFree && !win.editingText; onActivated: articleList.openMenu() }
     Shortcut { sequence: "F2"; context: Qt.ApplicationShortcut; enabled: win.keysFree && win.sourcesShown && (backend.selectedViewId !== "" || backend.selectedCategory !== "" || backend.selectedTag !== ""); onActivated: win.renameSelected() }
     // Off in a text field, as for undo, which may take them itself.
     Shortcut { sequence: "Alt+Up"; context: Qt.ApplicationShortcut; enabled: win.keysFree && win.sourcesShown && !win.editingText && backend.selectedViewId !== ""; onActivated: backend.moveView(backend.selectedViewId, -1) }
@@ -219,7 +222,7 @@ ApplicationWindow {
                 ArticleList {
                     id: articleList
                     objectName: "articleList"
-                    Layout.preferredWidth: Math.max(win.sourcesShown ? 260 : 340, Math.min(420, win.width * 0.3))
+                    Layout.preferredWidth: Math.max(win.sourcesShown ? 296 : 376, Math.min(420, win.width * 0.3))
                     Layout.fillHeight: true
                     sourcesShown: win.sourcesShown
                     onToggleSourcesRequested: win.toggleSources()
