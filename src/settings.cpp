@@ -51,6 +51,14 @@ bool isChoice(const QString &key, const QJsonValue &value) {
     return names.isEmpty() ? value.isBool() : value.isString() && names.contains(value.toString());
 }
 
+// Whether `file` holds the private choice of `key`, or for when to mark as
+// read a value of no use, which value() reads as it.
+bool holdsPrivateChoice(const QJsonObject &file, const QString &key) {
+    const QJsonValue value = file.value(key);
+    return value == privateChoice(key)
+           || (key == QLatin1String(Settings::markAsReadKey) && !value.isUndefined() && !isChoice(key, value));
+}
+
 // Drops from `unsaved` each choice that `file` holds another value for than
 // `from`, what it held when the choice could not be saved. Where that is not
 // known, as the file could not be read, only the private choice is taken for
@@ -63,7 +71,7 @@ bool dropOutdated(QJsonObject *unsaved, QJsonObject *from, const QJsonObject &fi
         if (isLayout(key))
             continue;
         const QJsonValue now = held(file, key);
-        const bool differs = from->contains(key) ? now != from->value(key) : now == privateChoice(key);
+        const bool differs = from->contains(key) ? now != from->value(key) : holdsPrivateChoice(file, key);
         if (differs && (isChoice(key, now) || unsaved->value(key) != privateChoice(key))) {
             unsaved->remove(key);
             from->remove(key);
@@ -159,7 +167,12 @@ bool Settings::loadRemoteImagesFor(const QString &feedUrl) const {
 }
 
 bool Settings::read(QJsonObject *values, QString *error, bool *missing) const {
-    if (m_path.isEmpty() || !QFileInfo::exists(m_path)) {
+    // Missing only where nothing has its name: a link to a file that is gone,
+    // or a directory that may not be searched, cannot be read instead, as the
+    // file may hold never.
+    struct stat status;
+    if (m_path.isEmpty()
+        || (::lstat(QFile::encodeName(m_path).constData(), &status) != 0 && (errno == ENOENT || errno == ENOTDIR))) {
         *values = {};
         if (missing)
             *missing = true;

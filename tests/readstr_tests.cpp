@@ -7334,8 +7334,10 @@ private slots:
         const int delay = 150;
         const auto wait = [delay] { QTest::qWait(3 * delay); };
         QCOMPARE(Backend::markReadDelayMs, 10000);
+        FakeKeyStore keys;
+        // A window of its own: closing it finishes every write it has queued,
+        // so none marks the read status to publish once that is cleared.
         {
-            FakeKeyStore keys;
             Backend backend;
             backend.setKeyStore(&keys);
             backend.setPublishDelays(60000, 60000);
@@ -7347,15 +7349,21 @@ private slots:
             // By hand it is marked all the same.
             backend.toggleRead();
             QTRY_VERIFY(isRead("newest"));
-            QVERIFY(store.markPublishPending(syncPubkey(), readBit, false));
-
+        }
+        QVERIFY(store.syncAccount().publishPending & readBit);
+        QVERIFY(store.markPublishPending(syncPubkey(), readBit, false));
+        {
+            Backend backend;
+            backend.setKeyStore(&keys);
+            backend.setPublishDelays(60000, 60000);
+            backend.setMarkReadDelay(delay);
             backend.settings()->setMarkAsRead("after-10s");
             backend.selectArticle(1);
             QVERIFY(!backend.articleRead());
             QTRY_VERIFY(backend.articleRead());
             QTRY_VERIFY(isRead("second-a"));
             // Through the same write as any, so it is published.
-            QVERIFY(store.syncAccount().publishPending & readBit);
+            QTRY_VERIFY(store.syncAccount().publishPending & readBit);
             QVERIFY(backend.articles()->at(1).read);
 
             // Another article, even one already read, or source meanwhile.
@@ -7492,6 +7500,68 @@ private slots:
         settings.setMarkAsRead("never");
         QCOMPARE(readObject(path), (QJsonObject{{"loadRemoteImages", true}, {"showArticles", "unread"},
                                                 {"sortArticles", "oldest"}, {"markAsRead", "never"}}));
+    }
+
+    // Nor does a settings file that cannot be reached count as missing, which
+    // is the defaults: only one that is not there does.
+    void settingsTellAnUnreachableFileFromAMissingOne()
+    {
+        QTemporaryDir dir;
+        const QString config = dir.path() + "/config", path = config + "/settings.json";
+        // Neither its directory there, nor a directory where that goes.
+        for (const bool blocked : {false, true}) {
+            if (blocked)
+                write(config, "x");
+            const Settings settings(path);
+            QVERIFY2(settings.error().isEmpty(), qPrintable(settings.error()));
+            QCOMPARE(settings.markAsRead(), QString("on-open"));
+        }
+        QVERIFY(QFile::remove(config));
+        QVERIFY(QDir().mkpath(config));
+        QVERIFY(Settings(path).error().isEmpty());
+
+        // A link to a file that is gone, as on a disk not mounted.
+        const QString target = dir.path() + "/target.json";
+        QVERIFY(QFile::link(target, path));
+        {
+            Settings settings(path);
+            QVERIFY(settings.unreadable());
+            QVERIFY2(settings.error().startsWith("cannot read " + path), qPrintable(settings.error()));
+            QCOMPARE(settings.markAsRead(), QString("never"));
+            settings.setSortArticles("oldest");
+            QVERIFY(!QFileInfo::exists(target));
+            settings.setLoadRemoteImages(true);
+            QVERIFY2(settings.error().isEmpty(), qPrintable(settings.error()));
+            QCOMPARE(Settings(path).markAsRead(), QString("never"));
+        }
+        QVERIFY(QFile::remove(path));
+
+        if (::geteuid() == 0)
+            QSKIP("root searches any directory");
+        write(path, "{\"markAsRead\":\"after-10s\"}");
+        Settings window(path);
+        const auto searchable = [&config](bool on) {
+            return QFile::setPermissions(config, on ? QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner
+                                                    : QFile::ReadOwner | QFile::WriteOwner);
+        };
+        const auto restore = qScopeGuard([&searchable] { searchable(true); });
+        QVERIFY(searchable(false));
+        QTRY_VERIFY(window.unreadable());
+        QCOMPARE(window.markAsRead(), QString("after-10s"));
+        QCOMPARE(Settings(path).markAsRead(), QString("never"));
+        QVERIFY(searchable(true));
+        QTRY_VERIFY(!window.unreadable());
+        write(path, "{\"markAsRead\":\"never\",\"future\":1}");
+        QTRY_COMPARE(window.markAsRead(), QString("never"));
+
+        // A change makes the directory searchable again, and keeps what the
+        // file turns out to hold.
+        QVERIFY(searchable(false));
+        Settings settings(path);
+        QVERIFY(settings.unreadable());
+        settings.setLoadRemoteImages(true);
+        QVERIFY2(settings.error().isEmpty(), qPrintable(settings.error()));
+        QCOMPARE(readObject(path), (QJsonObject{{"markAsRead", "never"}, {"future", 1}, {"loadRemoteImages", true}}));
     }
 
     // Damaged settings never have articles marked read that were not to be:
@@ -41532,6 +41602,25 @@ fi
             write(path, "{\"markAsRead\":\"" + QByteArray(theirs) + "\",\"future\":1}");
             QTest::qWait(200);
             QCOMPARE(window.markAsRead(), QString("never"));
+        }
+        // A value of no use there reads as never, so it wins as never does; no
+        // value at all does not.
+        for (const char *mine : {"on-open", "after-10s"}) {
+            for (const QByteArray &theirs : {QByteArray("\"someday\""), QByteArray("10"), QByteArray("null")}) {
+                write(path, "{");
+                QTRY_VERIFY(window.unreadable());
+                QVERIFY(unsaved(mine));
+                write(path, "{\"markAsRead\":" + theirs + "}");
+                QTRY_COMPARE(window.markAsRead(), QString("never"));
+                QCOMPARE(window.error(), QString());
+            }
+            write(path, "{");
+            QTRY_VERIFY(window.unreadable());
+            QVERIFY(unsaved(mine));
+            write(path, "{\"future\":1}");
+            QTRY_VERIFY(!window.unreadable());
+            QCOMPARE(window.markAsRead(), QString(mine));
+            QVERIFY(!window.error().isEmpty());
         }
     }
 

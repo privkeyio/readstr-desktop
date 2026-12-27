@@ -13,12 +13,13 @@
 // The user's preferences, one JSON object in Paths::settingsFile()
 // (settings.json), shown to QML as properties. A missing file is the
 // defaults. So is one that cannot be read or is not a JSON object, with the
-// reason in error(); it is left as it is until a setting changes. A value of
-// the wrong type reads as its default. Not so for markAsRead, as marking an
-// article read may publish it: a value it does not take reads as never, and
-// so does a file that cannot be read at the start, while one that no longer
-// can leaves it as it was last known. Keys this version does not know are
-// kept, so an older Readstr never drops a newer one's.
+// reason in error(), such as one in a directory that may not be searched or a
+// link to a file that is gone; it is left as it is until a setting changes. A
+// value of the wrong type reads as its default. Not so for markAsRead, as
+// marking an article read may publish it: a value it does not take reads as
+// never, and so does a file that cannot be read at the start, while one that
+// no longer can leaves it as it was last known. Keys this version does not
+// know are kept, so an older Readstr never drops a newer one's.
 //
 // Every change is written at once: beside the file and renamed over it, so a
 // crash never leaves half of it, mode 0600 in a 0700 directory. The file is
@@ -36,10 +37,10 @@
 // made elsewhere, and the unsaved one is dropped. Never, for either, is
 // dropped only for another choice, not for an entry removed. If the file
 // could not be read when the write failed, there is no earlier value to
-// compare with, so never in it wins, even if it is older. The same value
-// saved again elsewhere leaves the file as it was and cannot be told apart,
-// so the older unsaved choice can still be written over it; restarting
-// Readstr after a save error avoids that.
+// compare with, so never in it, or what reads as never, wins, even if it is
+// older. The same value saved again elsewhere leaves the file as it was and
+// cannot be told apart, so the older unsaved choice can still be written over
+// it; restarting Readstr after a save error avoids that.
 //
 // The file, and the directory it is renamed into, are watched, so a change
 // made elsewhere is read as it lands and each setting it changes is
