@@ -6974,6 +6974,8 @@ private slots:
         backend.toggleRead();
         QCOMPARE(titlesOf(backend.articles()), (QStringList{"Newest", "Second A", "Older", "Second B", "Oldest"}));
         QCOMPARE(backend.articleIndex(), 3);
+        // Saved before the next, whose wait would else be over at once.
+        QTRY_VERIFY(!readStates(store).value("second-b").first);
         backend.toggleRead();
         QCOMPARE(backend.articleIndex(), 3);
         QTRY_VERIFY(readStates(store).value("second-b").first);
@@ -7110,7 +7112,8 @@ private slots:
         QCOMPARE(articles.count(), 0);
         backend.undo();
         QCOMPARE(titlesOf(&articles), QStringList{"Newest"});
-        QTRY_VERIFY(!readInLibrary());
+        QTRY_COMPARE(backend.status(), QString("Undid: marked an article read"));
+        QVERIFY(!readInLibrary());
         backend.redo();
         QTRY_COMPARE(backend.status(), QString("Redid: marked an article read"));
         QVERIFY(readInLibrary());
@@ -7128,6 +7131,7 @@ private slots:
         // With another unread one beside it, a read one keeps its place.
         backend.toggleRead();
         QCOMPARE(titlesOf(&articles), (QStringList{"Fresh", "Newest"}));
+        QTRY_VERIFY(!readInLibrary());
         backend.toggleRead();
         QCOMPARE(titlesOf(&articles), (QStringList{"Fresh", "Newest"}));
         QCOMPARE(backend.articleIndex(), 1);
@@ -7197,8 +7201,13 @@ private slots:
         backend.toggleRead();
         QCOMPARE(titlesOf(&articles), QStringList{"Oldest"});
         QCOMPARE(backend.articleIndex(), 0);
-        QTRY_VERIFY(unreadIs(store, 1));
-        QTRY_COMPARE(unreadShown(backend), 1);
+        // One is unread for a moment before all are saved too, so an undo,
+        // which says when it is done, comes after them.
+        backend.toggleStar();
+        backend.undo();
+        QTRY_COMPARE(backend.status(), QString("Undid: starred an article"));
+        QVERIFY(unreadIs(store, 1));
+        QCOMPARE(unreadShown(backend), 1);
         QCOMPARE(titlesOf(&articles), QStringList{"Oldest"});
         backend.toggleRead();
         QCOMPARE(articles.count(), 0);
