@@ -146,7 +146,20 @@ Backend::Backend(FilePicker *picker, QObject *parent)
     connect(&m_markRead, &QTimer::timeout, this, [this] {
         // A copy, as saving can list again, which reads m_article anew.
         if (const Article article = m_article; article.id == m_markReadId && !article.read)
-            saveFlags(article, true, article.starred, tr("Cannot mark the article read: %1"));
+            saveFlags(article, true, article.starred, tr("Cannot mark the article read: %1"),
+                      [id = article.id, opened = m_markReadChanges, own = m_markReadOwn](Store &store,
+                                                                                         qint64 *changes) {
+                          // Each of its own writes moved the count by one,
+                          // unless the count taken has it already.
+                          const qint64 expected =
+                              opened + std::count_if(own.cbegin(), own.cend(), [opened](const auto &written) {
+                                  return *written > opened;
+                              });
+                          const int marked = store.markReadUnlessChanged(id, expected);
+                          if (marked > 0)
+                              *changes = expected + 1;
+                          return marked;
+                      });
     });
     // It applies from the next article opened, so one marked unread by hand
     // stays so.
@@ -1304,6 +1317,8 @@ void Backend::selectArticle(int row) {
         saveFlags(*article, true, article->starred, tr("Cannot mark the article read: %1"));
     } else if (!article->read && when == QLatin1String("after-10s")) {
         m_markReadId = article->id;
+        m_markReadChanges = article->readChanges;
+        m_markReadOwn = m_pendingFlags.value(article->id).readChanges;
         m_markRead.start();
     }
 }
@@ -1352,7 +1367,7 @@ void Backend::showFlags(qint64 id, bool read, bool starred) {
 }
 
 void Backend::saveFlags(const Article &before, bool read, bool starred, const QString &failure,
-                        const std::function<bool(Store &)> &writeRead, const Finished &finished,
+                        const std::function<int(Store &, qint64 *)> &writeRead, const Finished &finished,
                         const std::shared_ptr<UndoState> &undo, const std::function<bool(Store &)> &writeStar) {
     const qint64 id = before.id;
     // An undo puts back the read time too, which a write nobody can undo
@@ -1370,15 +1385,28 @@ void Backend::saveFlags(const Article &before, bool read, bool starred, const QS
     pending.readChanged = pending.readChanged || readChanged;
     pending.starredChanged = pending.starredChanged || starredChanged;
     ++pending.writes;
+    const auto changes = std::make_shared<qint64>(0);
+    if (readChanged)
+        pending.readChanges << changes;
     if (readChanged && id == m_article.id)
         m_keepUnsettled = false;
     showFlags(id, read, starred);
     // The worker takes writes in order, so each only needs what it changes.
     writeOnWorker(
-        [id, read, starred, readChanged, starredChanged, writeRead, writeStar,
+        [id, read, starred, readChanged, starredChanged, writeRead, writeStar, changes,
          readsPending = readChanged ? readsPublishedFor() : QString()](Store &store) {
-            if ((readChanged && !(writeRead ? writeRead(store) : store.setRead(id, read)))
-                || (starredChanged && !(writeStar ? writeStar(store) : store.setStarred(id, starred))))
+            if (readChanged) {
+                int changed = 0;
+                if (writeRead) {
+                    changed = writeRead(store, changes.get());
+                } else {
+                    ReadChange change;
+                    changed = store.setRead(id, read, &change, changes.get()) ? 1 : -1;
+                }
+                if (changed <= 0)
+                    return changed;
+            }
+            if (starredChanged && !(writeStar ? writeStar(store) : store.setStarred(id, starred)))
                 return -1;
             markPending(store, readsPending, Sync::readStatusKind);
             return 1;
@@ -1387,7 +1415,7 @@ void Backend::saveFlags(const Article &before, bool read, bool starred, const QS
         [this, id, failure, readChanged, starredChanged, finished](const WriteResult &result) {
             if (!result.error.isEmpty())
                 setStatus(failure.arg(result.error), true);
-            else if (readChanged && !result.skipped)
+            else if (readChanged && result.changed > 0)
                 schedulePublish(Sync::readStatusKind);
             if (finished)
                 finished(result.error.isEmpty() && !result.skipped);
@@ -1451,7 +1479,9 @@ void Backend::toggleRead() {
     pushUndo(command);
     saveFlags(
         m_article, read, m_article.starred, tr("Cannot change the article: %1"),
-        [change](Store &store) { return store.setRead(change->id, change->after.read, change.get()); },
+        [change](Store &store, qint64 *changes) {
+            return store.setRead(change->id, change->after.read, change.get(), changes) ? 1 : -1;
+        },
         [this, command, captured](bool ok) {
             if (ok)
                 *captured = true;
@@ -1512,7 +1542,9 @@ void Backend::restoreRead(qint64 id, bool read, const std::shared_ptr<const Read
     const Article before = flagsOf(id, read, false);
     saveFlags(
         before, read, before.starred, undoFailure(undo),
-        [change, undo](Store &store) { return store.setReadState(change->id, undo ? change->before : change->after); },
+        [change, undo](Store &store, qint64 *changes) {
+            return store.setReadState(change->id, undo ? change->before : change->after, changes) ? 1 : -1;
+        },
         finished, state);
     const auto pending = m_pendingFlags.find(id);
     if (!captured && undo && pending != m_pendingFlags.end())

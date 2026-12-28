@@ -701,6 +701,9 @@ private:
         // Whether any of the writes changes `read`, or `starred`.
         bool readChanged = false;
         bool starredChanged = false;
+        // What each write of `read` left Article::readChanges at, which only
+        // the worker knows: 0 until it is written, or if it failed.
+        QList<std::shared_ptr<const qint64>> readChanges;
     };
     // Tells an action, or its undo or redo, whether its write was saved.
     using Finished = std::function<void(bool ok)>;
@@ -759,13 +762,16 @@ private:
     void reloadIcons(bool enabled = false);
     void showIcons();
     // `writeRead`, when set, writes the read flag in place of setRead(), as
-    // an undo does to put back the read time too. `finished` is called once
+    // an undo does to put back the read time too, and returns how many rows
+    // it changed, or -1; with 0, nothing else is written, nor published, and
+    // the flags show as the library has them. It sets its qint64 to the
+    // Article::readChanges it left. `finished` is called once
     // the write is done, or at once when there is nothing to write.
     // A write that is the read time's own, as an undo's is, is made even
     // when the flag is as asked already. `writeStar`, when set, writes the
     // starred flag in place of setStarred().
     void saveFlags(const Article &before, bool read, bool starred, const QString &failure,
-                   const std::function<bool(Store &)> &writeRead = {}, const Finished &finished = {},
+                   const std::function<int(Store &, qint64 *)> &writeRead = {}, const Finished &finished = {},
                    const std::shared_ptr<UndoState> &undo = {}, const std::function<bool(Store &)> &writeStar = {});
     void showFlags(qint64 id, bool read, bool starred);
     // Article `id` with the flags the window shows for it, or, once it is
@@ -1068,9 +1074,16 @@ private:
     // since is not told apart from one made before, and may drop it.
     int m_bulkMarks = 0;
     bool m_keepUnsettled = false;
-    // Marks the article m_markReadId read when it ends, if it is still open.
+    // Marks the article m_markReadId read when it ends, if it is still open
+    // and its read state was not written, by any process, since it was
+    // opened, when m_markReadChanges (Article::readChanges) was taken. The
+    // writes of m_markReadOwn, this window's own to the article still queued
+    // then (PendingFlags::readChanges), are no change since. A bulk mark or
+    // its undo queued then is taken for one, which leaves it unread.
     QTimer m_markRead;
     qint64 m_markReadId = 0;
+    qint64 m_markReadChanges = 0;
+    QList<std::shared_ptr<const qint64>> m_markReadOwn;
     Article m_article;
     QString m_articleHtml;
     // The remote thumbnail asked for, what shows, and a count that tells a

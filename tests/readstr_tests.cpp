@@ -1323,6 +1323,69 @@ private slots:
         QVERIFY(newer.lastError().contains("restart it"));
     }
 
+    // A library an older readstr left counts each article's read changes once
+    // opened, whoever writes them, at the schema that readstr still opens.
+    void storeCountsReadChangesInAnOlderLibrary()
+    {
+        QTemporaryDir dir;
+        const QString path = dir.path() + "/data/readstr.db";
+        qint64 feed = 0;
+        {
+            Store store;
+            QVERIFY2(store.open(path), qPrintable(store.lastError()));
+            feed = store.addFeed("https://a.example.com/feed", "A");
+            ParsedItem one, two;
+            one.guid = "one";
+            two.guid = "two";
+            one.title = "One";
+            two.title = "Two";
+            QCOMPARE(store.saveItems(feed, {one, two}), 2);
+            QVERIFY(store.setRead(articleIdOf(store, "two"), true));
+        }
+        const QString trigger = "SELECT COUNT(*) FROM sqlite_master WHERE name = 'items_read_changes'";
+        for (const char *statement : {"DROP TRIGGER items_read_changes", "ALTER TABLE items DROP COLUMN read_changes"})
+            QCOMPARE(rawExec(path, statement), QString());
+        QCOMPARE(rawCount(path, "PRAGMA user_version"), 26);
+        QCOMPARE(rawCount(path, trigger), 0);
+
+        const auto changesOf = [&path](const char *guid) {
+            return rawCount(path, QString("SELECT read_changes FROM items WHERE guid = '%1'").arg(guid));
+        };
+        Store store;
+        QVERIFY2(store.open(path), qPrintable(store.lastError()));
+        QCOMPARE(store.schemaVersion(), 26);
+        QCOMPARE(rawCount(path, trigger), 1);
+        QCOMPARE(changesOf("one"), 0);
+        QVERIFY(!readStates(store).value("one").first);
+        QVERIFY(readStates(store).value("two").first);
+
+        // As an older readstr writes it, which knows nothing of the count.
+        QCOMPARE(rawExec(path, "UPDATE items SET is_read = 1, read_at = 5 WHERE guid = 'one'"), QString());
+        QCOMPARE(changesOf("one"), 1);
+        QCOMPARE(rawExec(path, "UPDATE items SET is_read = 0, read_at = NULL WHERE guid = 'one'"), QString());
+        QCOMPARE(changesOf("one"), 2);
+        QVERIFY(store.setStarred(articleIdOf(store, "one"), true));
+        QCOMPARE(changesOf("one"), 2);
+        QCOMPARE(changesOf("two"), 0);
+
+        // Kept by a feed removed and put back, and by opening it again.
+        FeedSnapshot snapshot;
+        QVERIFY(store.removeFeed(feed, &snapshot));
+        QVERIFY2(store.restoreFeed(snapshot), qPrintable(store.lastError()));
+        Store again;
+        QVERIFY2(again.open(path), qPrintable(again.lastError()));
+        QCOMPARE(changesOf("one"), 2);
+
+        // With the column alone, only the trigger is made again.
+        QCOMPARE(rawExec(path, "DROP TRIGGER items_read_changes"), QString());
+        Store mended;
+        QVERIFY2(mended.open(path), qPrintable(mended.lastError()));
+        QCOMPARE(rawCount(path, trigger), 1);
+        QCOMPARE(changesOf("one"), 2);
+        QVERIFY(mended.setRead(articleIdOf(mended, "one"), true));
+        QCOMPARE(changesOf("one"), 3);
+    }
+
     // A newer readstr migrated the library this one has open: nothing here
     // writes to it any more, in a transaction or not, and reads go on.
     void storeWritesNothingOnceTheLibraryIsNewer()
@@ -7462,6 +7525,257 @@ private slots:
         QTRY_COMPARE(backend.status(), QString("Marked 1 articles read"));
         QTRY_VERIFY(backend.articleRead());
         QTRY_VERIFY(readStates(store).value("newest").first);
+    }
+
+    // The wait marks nothing once anything else wrote the article's read
+    // state since it was opened, though it is as unread as it was then.
+    void backendLeavesUnreadWhatChangedElsewhereMeanwhile()
+    {
+        QTemporaryDir dir;
+        const EnvironmentGuard guard({"READSTR_HOME"});
+        qputenv("READSTR_HOME", dir.path().toUtf8());
+        const qint64 feed = seedLibrary().first;
+        seedSyncAccount(true);
+        Store store;
+        QVERIFY(store.open());
+        QVERIFY(store.setPublishReads(syncPubkey(), true));
+        const qint64 id = articleIdOf(store, "newest");
+        const int readBit = publishBit(Sync::readStatusKind);
+        const auto isRead = [&] { return store.readState(id).value_or(ReadState{}).read; };
+        const auto published = [&] { return bool(store.syncAccount().publishPending & readBit); };
+        const int delay = 400;
+        const auto wait = [delay] { QTest::qWait(2 * delay); };
+        KeywordFilter::Rule rule = filterRule("newest", KeywordFilter::Target::Title);
+        rule.action = KeywordFilter::Action::MarkRead;
+        QVERIFY(store.setFilterRules({rule}));
+        FakeKeyStore keys;
+        const auto prepare = [&](Backend &backend) {
+            backend.setKeyStore(&keys);
+            backend.setPublishDelays(60000, 60000);
+            backend.setMarkReadDelay(delay);
+            backend.settings()->setMarkAsRead("after-10s");
+        };
+        Backend window;
+        prepare(window);
+
+        const std::pair<const char *, std::function<bool()>> writers[] = {
+            {"toggled", [&] { return store.setRead(id, true) && store.setRead(id, false); }},
+            {"marked unread again", [&] { return store.setRead(id, false); }},
+            {"marked with a view, undone",
+             [&] {
+                 QList<ReadChange> changes;
+                 return store.markRead({}, id, &changes) > 0 && store.restoreReadStates(changes, true) > 0;
+             }},
+            {"marked by a rule, undone",
+             [&] {
+                 QList<ReadChange> changes;
+                 return store.markReadByFilter(rule.id, {}, nullptr, &changes) == 1
+                        && store.restoreReadStates(changes, true) == 1;
+             }},
+            {"toggled, its feed removed and put back",
+             [&] {
+                 FeedSnapshot snapshot;
+                 return store.setRead(id, true) && store.setRead(id, false)
+                        && store.removeFeed(feed, &snapshot) && store.restoreFeed(snapshot);
+             }},
+            {"read in a sync, then unread",
+             [&] { return store.applyReadGuids({"newest"}) == 1 && store.setRead(id, false); }},
+        };
+        for (const auto &[name, write] : writers) {
+            window.selectArticle(0);
+            QCOMPARE(window.articleTitle(), QString("Newest"));
+            QVERIFY2(!window.articleRead(), name);
+            QVERIFY2(write(), name);
+            wait();
+            QVERIFY2(!isRead(), name);
+            QTRY_VERIFY2(!window.articleRead(), name);
+            QVERIFY2(!published(), name);
+        }
+
+        // From another window, with this one listing again meanwhile, which
+        // reads the article as it is now.
+        {
+            Backend other;
+            prepare(other);
+            // The wait starts once the other window's marks are saved.
+            window.setMarkReadDelay(60000);
+            window.selectArticle(0);
+            other.selectArticle(0);
+            QCOMPARE(other.articleTitle(), QString("Newest"));
+            other.toggleRead();
+            QTRY_VERIFY(isRead());
+            other.toggleRead();
+            QTRY_VERIFY(!isRead());
+            window.setArticleSort("oldest");
+            window.setArticleSort("newest");
+            window.setMarkReadDelay(delay);
+            wait();
+            QVERIFY(!isRead());
+            QVERIFY(!window.articleRead());
+        }
+
+        // Opened again, it is counted from then.
+        QVERIFY(store.markPublishPending(syncPubkey(), readBit, false));
+        window.selectArticle(0);
+        QVERIFY(!window.articleRead());
+        QTRY_VERIFY(isRead());
+        QVERIFY(window.articleRead());
+        QTRY_VERIFY(published());
+    }
+
+    // This window's own marks from before the article was opened, written
+    // only after it or after the wait too, do not count as a change since.
+    void backendMarksAfterItsOwnQueuedMarks()
+    {
+        QTemporaryDir dir;
+        const EnvironmentGuard guard({"READSTR_HOME"});
+        qputenv("READSTR_HOME", dir.path().toUtf8());
+        seedLibrary();
+        Store store;
+        QVERIFY(store.open());
+        const auto isRead = [&store] { return readStates(store).value("newest").first; };
+        // How many times the article's read state has been written.
+        const qint64 id = articleIdOf(store, "newest");
+        const auto written = [&store, id] {
+            qint64 count = 0;
+            return store.readState(id, &count) ? count : -1;
+        };
+        Backend backend;
+        const int delay = 200;
+        backend.setMarkReadDelay(delay);
+        backend.settings()->setMarkAsRead("after-10s");
+        for (const int locked : {0, 2 * delay}) {
+            backend.selectArticle(0);
+            QCOMPARE(backend.articleTitle(), QString("Newest"));
+            QVERIFY(!backend.articleRead());
+            const qint64 before = written();
+            QVERIFY(store.transaction([&] {
+                backend.toggleRead();
+                backend.toggleRead();
+                backend.selectArticle(1);
+                backend.selectArticle(0);
+                if (locked)
+                    QTest::qWait(locked);
+                return true;
+            }));
+            // Both of its own, then the delayed one. Waiting only for read
+            // could see the first of them alone.
+            QTRY_COMPARE(written(), before + 3);
+            QVERIFY(isRead());
+            QTRY_VERIFY(backend.articleRead());
+            backend.toggleRead();
+            QTRY_VERIFY(!isRead());
+            QTest::qWait(2 * delay);
+            QVERIFY(!isRead());
+        }
+
+        // Another process's, made since but before those are written, do,
+        // whichever of this window's are queued.
+        for (const bool marks : {true, false}) {
+            backend.selectArticle(0);
+            QVERIFY(!backend.articleRead());
+            QVERIFY(store.transaction([&] {
+                if (marks) {
+                    backend.toggleRead();
+                    backend.toggleRead();
+                }
+                backend.selectArticle(1);
+                backend.toggleStar();
+                backend.selectArticle(0);
+                return store.setRead(id, true) && store.setRead(id, false);
+            }));
+            QTest::qWait(3 * delay);
+            QVERIFY(!isRead());
+            QVERIFY(!backend.articleRead());
+        }
+
+        // This window's own, written before the article is opened again but
+        // not heard back from yet, are in the count read then, and are not
+        // counted a second time, which another process's two would make up.
+        for (const bool elsewhere : {true, false}) {
+            backend.selectArticle(0);
+            QVERIFY(!backend.articleRead());
+            qint64 before = 0;
+            QVERIFY(store.readState(id, &before));
+            backend.toggleRead();
+            backend.toggleRead();
+            // No events run meanwhile, so the writes stay pending.
+            qint64 count = before;
+            const QDeadlineTimer deadline(60000);
+            while (count < before + 2 && !deadline.hasExpired()) {
+                QThread::msleep(1);
+                QVERIFY(store.readState(id, &count));
+            }
+            QCOMPARE(count, before + 2);
+            backend.selectArticle(1);
+            backend.selectArticle(0);
+            if (elsewhere) {
+                QVERIFY(store.setRead(id, true) && store.setRead(id, false));
+                QTest::qWait(3 * delay);
+                QVERIFY(!isRead());
+                QVERIFY(!backend.articleRead());
+            } else {
+                QTRY_VERIFY(isRead());
+            }
+        }
+    }
+
+    // The same when the window closes with all of them still queued.
+    void backendMarksAfterItsOwnQueuedMarksAtClosing()
+    {
+        for (const bool elsewhere : {false, true}) {
+            QTemporaryDir dir;
+            const EnvironmentGuard guard({"READSTR_HOME"});
+            qputenv("READSTR_HOME", dir.path().toUtf8());
+            const qint64 feed = seedLibrary().first;
+            Store store;
+            QVERIFY(store.open());
+            // Past one batch, so the pass below stops between two.
+            QList<ParsedItem> items;
+            for (int i = 0; i < 600; ++i) {
+                ParsedItem item;
+                item.guid = item.title = "Item " + QString::number(i);
+                item.published = QDateTime(QDate(2025, 1, 1), QTime(12, 0), QTimeZone::UTC);
+                items << item;
+            }
+            QCOMPARE(store.saveItems(feed, items), 600);
+            const qint64 id = articleIdOf(store, "newest");
+            auto backend = std::make_unique<Backend>();
+            backend->setMarkReadDelay(100);
+            backend->settings()->setMarkAsRead("after-10s");
+            backend->selectArticle(0);
+            QCOMPARE(backend->articleId(), id);
+            // Keeps the worker busy until the window closes.
+            QSemaphore reached;
+            std::atomic<bool> held{false};
+            Store::filterBatchHook = [&reached, &held](const std::function<bool()> &stopped) {
+                if (held.exchange(true))
+                    return;
+                reached.release();
+                const QDeadlineTimer deadline(60000);
+                while (!stopped() && !deadline.hasExpired())
+                    QThread::msleep(1);
+                // Past the thread's quit() too, so what is queued behind
+                // this is left to the closing window.
+                QThread::msleep(200);
+            };
+            const auto unhook = qScopeGuard([] { Store::filterBatchHook = nullptr; });
+            const auto join = qScopeGuard([&backend] { backend.reset(); });
+            QVERIFY(backend->saveFilterRule(-1, {{"pattern", "zzz"}, {"target", "title"}, {"type", "contains"},
+                                                 {"action", "highlight"}}));
+            QVERIFY(reached.tryAcquire(1, 60000));
+            backend->toggleRead();
+            backend->toggleRead();
+            backend->selectArticle(1);
+            backend->selectArticle(0);
+            QVERIFY(!backend->articleRead());
+            if (elsewhere)
+                QVERIFY(store.setRead(id, true) && store.setRead(id, false));
+            QTRY_VERIFY(backend->articleRead());
+            QVERIFY(!readStates(store).value("newest").first);
+            backend.reset();
+            QCOMPARE(readStates(store).value("newest").first, !elsewhere);
+        }
     }
 
     // Show or the source chosen while marks wait to be written lists what it
