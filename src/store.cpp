@@ -3003,10 +3003,20 @@ QString filterSql(const ArticleFilter &filter, const QStringList &stored, QVaria
         only << QStringLiteral("i.is_read = 1");
     if (only.isEmpty())
         return sql;
-    if (!filter.alsoId)
-        return sql + " AND " + only.join(" AND ");
-    values << filter.alsoId;
-    return sql + " AND ((" + only.join(" AND ") + ") OR i.id = ?)";
+    QString also;
+    if (filter.alsoId) {
+        also += QStringLiteral(" OR i.id = ?");
+        values << filter.alsoId;
+    }
+    if (!filter.alsoIds.isEmpty()) {
+        // One JSON array, so no count of them meets SQLite's cap on parameters.
+        QJsonArray ids;
+        for (const qint64 id : filter.alsoIds)
+            ids << id;
+        also += QStringLiteral(" OR i.id IN (SELECT value FROM json_each(?))");
+        values << jsonText(QJsonDocument(ids));
+    }
+    return sql + " AND ((" + only.join(" AND ") + ")" + also + ")";
 }
 
 // The join a search adds, which gives each match its score, s.score.
@@ -3548,6 +3558,7 @@ int Store::markReadByWords(const ArticleFilter &filter, qint64 upToId, const QSt
 #endif
         {
             const QSet<qint64> scanned(filter.scannedIds.cbegin(), filter.scannedIds.cend());
+            const QSet<qint64> also(filter.alsoIds.cbegin(), filter.alsoIds.cend());
             StoreQuery query(m_db);
             query.setForwardOnly(true);
             query.prepare(QStringLiteral("SELECT i.id FROM items AS i") + view);
@@ -3558,10 +3569,11 @@ int Store::markReadByWords(const ArticleFilter &filter, qint64 upToId, const QSt
                 return fail(query.lastError().text());
             // The open article is looked up apart from the capped scan, so it
             // is never in `scanned`, though the list shows it when it holds
-            // the words.
+            // the words; nor may the others the list still shows be.
             while (query.next())
                 if (const qint64 id = query.value(0).toLongLong();
-                    scanned.isEmpty() || scanned.contains(id) || (filter.alsoId && id == filter.alsoId))
+                    scanned.isEmpty() || scanned.contains(id) || (filter.alsoId && id == filter.alsoId)
+                    || also.contains(id))
                     candidates << id;
             if (query.lastError().isValid())
                 return fail(query.lastError().text());
