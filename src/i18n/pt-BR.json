@@ -332,5 +332,7 @@
   "Menu (F10)": "Menu (F10)",
   "Show or hide the sources (F9)": "Mostrar ou ocultar as fontes (F9)",
   "Copy the article's link (C)": "Copiar o link do artigo (C)",
-  "Mark everything in the view read (Ctrl+Shift+A)": "Marcar tudo na visualização como lido (Ctrl+Shift+A)"
+  "Mark everything in the view read (Ctrl+Shift+A)": "Marcar tudo na visualização como lido (Ctrl+Shift+A)",
+  "Unread only": "Só não lidos",
+  "Gives me a moment before marking it read": "Me dá um momento antes de marcá-lo como lido"
 }

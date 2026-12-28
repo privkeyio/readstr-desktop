@@ -513,5 +513,21 @@
   "Menu (F10)": "Menu (F10)",
   "Show or hide the sources (F9)": "Vis eller skjul kilderne (F9)",
   "Copy the article's link (C)": "Kopiér artiklens link (C)",
-  "Mark everything in the view read (Ctrl+Shift+A)": "Markér alt i visningen som læst (Ctrl+Shift+A)"
+  "Mark everything in the view read (Ctrl+Shift+A)": "Markér alt i visningen som læst (Ctrl+Shift+A)",
+  "View options": "Visningsindstillinger",
+  "View options (Shift+F10)": "Visningsindstillinger (Shift+F10)",
+  "Open the article list's view options": "Åbn artikellistens visningsindstillinger",
+  "Show": "Vis",
+  "Sort": "Sortér",
+  "Mark as read": "Markér som læst",
+  "Unread only": "Kun ulæste",
+  "Read only": "Kun læste",
+  "On open": "Ved åbning",
+  "As soon as I open the article": "Så snart jeg åbner artiklen",
+  "After 10 seconds": "Efter 10 sekunder",
+  "Gives me a moment before marking it read": "Giver mig et øjeblik, før den markeres som læst",
+  "Never automatically": "Aldrig automatisk",
+  "Only when I mark it read myself": "Kun når jeg selv markerer den som læst",
+  "No read articles": "Ingen læste artikler",
+  "Version %1": "Version %1"
 }

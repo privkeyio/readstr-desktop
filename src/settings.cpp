@@ -27,27 +27,52 @@ namespace {
 // thread: a write takes milliseconds.
 constexpr int lockWaitMs = 1000;
 
+// How the window is laid out, which is its own and no reason to replace a file
+// that cannot be read.
+bool isLayout(const QString &key) {
+    return key == QLatin1String(Settings::showSourcesKey) || key == QLatin1String(Settings::showArticlesKey)
+           || key == QLatin1String(Settings::sortArticlesKey);
+}
+
 // What `values` holds for `key`, null for nothing.
 QJsonValue held(const QJsonObject &values, const QString &key) {
     const QJsonValue value = values.value(key);
     return value.isUndefined() ? QJsonValue(QJsonValue::Null) : value;
 }
 
+// The choice of `key`, or of a feed's images, that tells others nothing.
+QJsonValue privateChoice(const QString &key) {
+    return key == QLatin1String(Settings::markAsReadKey) ? QJsonValue(QStringLiteral("never")) : QJsonValue(false);
+}
+
+// Whether `value` is one that `key`, or a feed's images, takes.
+bool isChoice(const QString &key, const QJsonValue &value) {
+    const QStringList names = Settings::choices(key);
+    return names.isEmpty() ? value.isBool() : value.isString() && names.contains(value.toString());
+}
+
+// Whether `file` holds the private choice of `key`, or for when to mark as
+// read a value of no use, which value() reads as it.
+bool holdsPrivateChoice(const QJsonObject &file, const QString &key) {
+    const QJsonValue value = file.value(key);
+    return value == privateChoice(key)
+           || (key == QLatin1String(Settings::markAsReadKey) && !value.isUndefined() && !isChoice(key, value));
+}
+
 // Drops from `unsaved` each choice that `file` holds another value for than
 // `from`, what it held when the choice could not be saved. Where that is not
-// known, as the file could not be read, only never loading images is taken
-// for the newer choice. An unsaved choice of never gives way only to true or
-// false: an entry that is gone may have been tidied away with its feed.
+// known, as the file could not be read, only the private choice is taken for
+// the newer one. An unsaved private choice gives way only to another choice:
+// an entry that is gone may have been tidied away with its feed.
 bool dropOutdated(QJsonObject *unsaved, QJsonObject *from, const QJsonObject &file) {
     bool dropped = false;
     const QStringList keys = unsaved->keys();
     for (const QString &key : keys) {
-        // How the window is laid out is its own.
-        if (key == QLatin1String(Settings::showSourcesKey))
+        if (isLayout(key))
             continue;
         const QJsonValue now = held(file, key);
-        const bool differs = from->contains(key) ? now != from->value(key) : now == QJsonValue(false);
-        if (differs && (now.isBool() || unsaved->value(key) != QJsonValue(false))) {
+        const bool differs = from->contains(key) ? now != from->value(key) : holdsPrivateChoice(file, key);
+        if (differs && (isChoice(key, now) || unsaved->value(key) != privateChoice(key))) {
             unsaved->remove(key);
             from->remove(key);
             dropped = true;
@@ -64,8 +89,12 @@ Settings::Settings(QObject *parent) : Settings(Paths::settingsFile(), parent) {}
 
 Settings::Settings(const QString &path, QObject *parent) : QObject(parent), m_path(path) {
     QString error;
-    if (!read(&m_values, &error))
+    if (!read(&m_values, &error)) {
+        // It may have held never, so nothing is marked read, and published,
+        // against that.
+        m_values.insert(QLatin1String(markAsReadKey), privateChoice(QLatin1String(markAsReadKey)));
         setError(error, true);
+    }
     if (m_path.isEmpty())
         return;
     m_reload.setSingleShot(true);
@@ -84,13 +113,29 @@ QJsonValue Settings::defaultValue(const QString &key) {
         return QJsonObject();
     if (key == QLatin1String(showSourcesKey))
         return true;
+    if (const QStringList names = choices(key); !names.isEmpty())
+        return names.first();
     return QJsonValue(QJsonValue::Undefined);
+}
+
+QStringList Settings::choices(const QString &key) {
+    if (key == QLatin1String(showArticlesKey))
+        return {QStringLiteral("all"), QStringLiteral("unread"), QStringLiteral("read")};
+    if (key == QLatin1String(sortArticlesKey))
+        return {QStringLiteral("newest"), QStringLiteral("oldest")};
+    if (key == QLatin1String(markAsReadKey))
+        return {QStringLiteral("on-open"), QStringLiteral("after-10s"), QStringLiteral("never")};
+    return {};
 }
 
 QJsonValue Settings::value(const QString &key) const {
     const QJsonValue fallback = defaultValue(key);
     const QJsonValue stored = m_values.value(key);
-    return stored.type() == fallback.type() ? stored : fallback;
+    const bool usable =
+        stored.type() == fallback.type() && (!stored.isString() || choices(key).contains(stored.toString()));
+    if (!usable && !stored.isUndefined() && key == QLatin1String(markAsReadKey))
+        return privateChoice(key);
+    return usable ? stored : fallback;
 }
 
 QJsonObject Settings::all() const {
@@ -98,6 +143,9 @@ QJsonObject Settings::all() const {
     known.insert(QLatin1String(loadRemoteImagesKey), loadRemoteImages());
     known.insert(QLatin1String(feedRemoteImagesKey), feedRemoteImages());
     known.insert(QLatin1String(showSourcesKey), showSources());
+    known.insert(QLatin1String(showArticlesKey), showArticles());
+    known.insert(QLatin1String(sortArticlesKey), sortArticles());
+    known.insert(QLatin1String(markAsReadKey), markAsRead());
     return known;
 }
 
@@ -119,7 +167,12 @@ bool Settings::loadRemoteImagesFor(const QString &feedUrl) const {
 }
 
 bool Settings::read(QJsonObject *values, QString *error, bool *missing) const {
-    if (m_path.isEmpty() || !QFileInfo::exists(m_path)) {
+    // Missing only where nothing has its name: a link to a file that is gone,
+    // or a directory that may not be searched, cannot be read instead, as the
+    // file may hold never.
+    struct stat status;
+    if (m_path.isEmpty()
+        || (::lstat(QFile::encodeName(m_path).constData(), &status) != 0 && (errno == ENOENT || errno == ENOTDIR))) {
         *values = {};
         if (missing)
             *missing = true;
@@ -219,12 +272,15 @@ void Settings::reload() {
     watch();
     QJsonObject values;
     QString error;
-    // As at the start, a file that cannot be read is the defaults.
     bool missing = false;
     const bool readable = read(&values, &error, &missing);
     if (readable && !missing)
         dropOutdatedUnsaved(values);
-    apply(readable ? values : QJsonObject());
+    // As at the start, a file that cannot be read is the defaults, but for
+    // when to mark as read, which stays as it was last known.
+    if (const QString key = QLatin1String(markAsReadKey); !readable && m_values.contains(key))
+        values.insert(key, m_values.value(key));
+    apply(values);
     // A failed write's error stays until a write succeeds, and comes back
     // once a file that could not be read in the meantime reads again.
     if (!readable)
@@ -267,6 +323,7 @@ void Settings::apply(const QJsonObject &values) {
     const bool loadedRemoteImages = loadRemoteImages();
     const QJsonObject feedsBefore = feedRemoteImages();
     const bool shownSources = showSources();
+    const QString shownArticles = showArticles(), sortedArticles = sortArticles(), markedAsRead = markAsRead();
     m_values = withUnsaved(values);
     if (loadRemoteImages() != loadedRemoteImages)
         emit loadRemoteImagesChanged();
@@ -274,6 +331,12 @@ void Settings::apply(const QJsonObject &values) {
         emit feedRemoteImagesChanged();
     if (showSources() != shownSources)
         emit showSourcesChanged();
+    if (showArticles() != shownArticles)
+        emit showArticlesChanged();
+    if (sortArticles() != sortedArticles)
+        emit sortArticlesChanged();
+    if (markAsRead() != markedAsRead)
+        emit markAsReadChanged();
 }
 
 void Settings::setError(const QString &error, bool unreadable) {
@@ -336,7 +399,10 @@ bool Settings::change(const QString &key, const QJsonValue &value, const QString
                 feeds.insert(feedUrl, value);
             next = feedChanged ? QJsonValue(feeds) : merged.value(key);
         }
-        if (values.value(key) == next && !pending) {
+        // Nor is when to mark as read, chosen while the file cannot be read:
+        // `values` then has it as last known, not as the file does.
+        const bool assumed = !readable && key == QLatin1String(markAsReadKey);
+        if (values.value(key) == next && !pending && !assumed) {
             // Unlocked before anything hears of it and changes a setting.
             lockFile.close();
             apply(values);
@@ -412,6 +478,21 @@ void Settings::setShowSources(bool on) {
     change(QLatin1String(showSourcesKey), on, QString(), nullptr, false, true);
 }
 
+void Settings::setShowArticles(const QString &show) {
+    if (choices(QLatin1String(showArticlesKey)).contains(show))
+        change(QLatin1String(showArticlesKey), show, QString(), nullptr, false, true);
+}
+
+void Settings::setSortArticles(const QString &sort) {
+    if (choices(QLatin1String(sortArticlesKey)).contains(sort))
+        change(QLatin1String(sortArticlesKey), sort, QString(), nullptr, false, true);
+}
+
+void Settings::setMarkAsRead(const QString &when) {
+    if (choices(QLatin1String(markAsReadKey)).contains(when))
+        change(QLatin1String(markAsReadKey), when);
+}
+
 void Settings::setFeedRemoteImages(const QString &feedUrl, bool load) { changeFeedRemoteImages(feedUrl, load); }
 
 void Settings::clearFeedRemoteImages(const QString &feedUrl) {
@@ -439,6 +520,11 @@ bool Settings::set(const QString &key, const QJsonValue &value, QString *error) 
     const QJsonValue fallback = defaultValue(key);
     if (fallback.isUndefined()) {
         *error = QStringLiteral("unknown setting %1").arg(key);
+        return false;
+    }
+    const QStringList names = choices(key);
+    if (!names.isEmpty() && !names.contains(value.toString())) {
+        *error = QStringLiteral("%1 takes %2").arg(key, names.join(QStringLiteral(" or ")));
         return false;
     }
     // Each feed's choice too, so that a typo is refused rather than saved

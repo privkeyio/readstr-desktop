@@ -760,7 +760,7 @@ int settings(const QString &command, const QStringList &arguments, QTextStream &
         return 0;
     }
     if (!settings.error().isEmpty())
-        err << "readstr " << command << ": " << settings.error() << "; these are the defaults\n";
+        err << "readstr " << command << ": " << settings.error() << "; these are the defaults, but markAsRead is never\n";
     const QJsonObject all = settings.all();
     if (options.json) {
         out << QJsonDocument(all).toJson(QJsonDocument::Compact) << "\n";

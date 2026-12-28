@@ -531,5 +531,21 @@
   "Menu (F10)": "Menu (F10)",
   "Show or hide the sources (F9)": "Mostrar ou ocultar as fontes (F9)",
   "Copy the article's link (C)": "Copiar a ligação do artigo (C)",
-  "Mark everything in the view read (Ctrl+Shift+A)": "Marcar tudo na vista como lido (Ctrl+Shift+A)"
+  "Mark everything in the view read (Ctrl+Shift+A)": "Marcar tudo na vista como lido (Ctrl+Shift+A)",
+  "View options": "Opções de visualização",
+  "View options (Shift+F10)": "Opções de visualização (Shift+F10)",
+  "Open the article list's view options": "Abrir as opções de visualização da lista de artigos",
+  "Show": "Mostrar",
+  "Sort": "Ordenar",
+  "Mark as read": "Marcar como lido",
+  "Unread only": "Só por ler",
+  "Read only": "Só lidos",
+  "On open": "Ao abrir",
+  "As soon as I open the article": "Assim que abro o artigo",
+  "After 10 seconds": "Após 10 segundos",
+  "Gives me a moment before marking it read": "Dá-me um momento antes de o marcar como lido",
+  "Never automatically": "Nunca automaticamente",
+  "Only when I mark it read myself": "Só quando eu o marcar como lido",
+  "No read articles": "Não há artigos lidos",
+  "Version %1": "Versão %1"
 }

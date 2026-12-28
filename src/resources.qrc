@@ -25,6 +25,7 @@
         <file alias="icons/circle-filled.svg">icons/circle-filled.svg</file>
         <file alias="icons/link.svg">icons/link.svg</file>
         <file alias="icons/menu.svg">icons/menu.svg</file>
+        <file alias="icons/more.svg">icons/more.svg</file>
         <file alias="icons/open.svg">icons/open.svg</file>
         <file alias="icons/refresh.svg">icons/refresh.svg</file>
         <file alias="icons/sidebar.svg">icons/sidebar.svg</file>

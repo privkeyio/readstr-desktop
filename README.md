@@ -67,7 +67,8 @@ the articles of the selected source in the middle, newest first, each with
 the first two lines of its text (plain text, as the reader shows it, without what the
 reader leaves out), and the
 article itself on the right, in a centred column of at most 680 pixels. A category's heading is a source too, listing
-the articles of its feeds. Selecting an article marks it read. Right-click
+the articles of its feeds. Selecting an article marks it read, unless the `⋮`
+menu says otherwise (see below). Right-click
 a feed to refresh it, move it to a category, edit its tags, set whether its
 articles load remote images, or unsubscribe (and, for a Nostr author, to
 open their profile on njump.me or copy their npub), a category's heading or
@@ -77,18 +78,45 @@ with Nostr, Filters, and new saved views.
 
 The buttons in the pane headers do what their tips say, keys included. Above
 the sources: refresh all feeds, which turns while they refresh, add a feed,
-and the `☰` menu. Above the articles: show or hide the sources, and mark
-everything in the view read. Above the article, where they stay as it
+and the `☰` menu. Above the articles: show or hide the sources, mark
+everything in the view read, and the `⋮` menu. Above the article, where they stay as it
 scrolls: mark it read or unread, star it, copy its link, and open the
 original. `F9` hides the sources too, and Readstr remembers it; the buttons
 above them then move to the articles' header.
+
+The `⋮` menu (`Shift+F10`) has three choices, kept across restarts:
+
+- **Show**: all articles, unread only, or read only. Unread lists unread
+  articles whatever is chosen, so there it is off.
+- **Sort**: newest or oldest first. A list holds at most 2,000 articles, those
+  that come first, so with the oldest first it shows the oldest 2,000.
+- **Mark as read**: on open, after 10 seconds, if the article is still the one
+  open then, or never, so that only `M`, the button above the article, or
+  marking the whole view does it. It applies from the next article opened, and
+  is in **Settings…** on the `☰` menu too.
+
+Show and Sort apply to every source and to a search, where the best matches
+still come first. A saved view has its own: the menu shows those, and a choice
+there holds until you leave the view and never changes the view itself. The
+`⋮` button is in the accent color, and the line under the title says what was
+chosen, while the list is narrowed or sorted by something other than its
+source's own. `Ctrl+Shift+A` marks only the articles that are shown so, those
+past the 2,000 included.
+
+Articles you read keep their places in a list of unread ones until the list is
+loaded again: by a refresh, which leaves the open one there, or as you pick
+another source or choice. Once every article in the list is read, it loads again
+by itself, to show any that came meanwhile or were past the 2,000. If there are
+none, it is empty and says **All caught up**, and the open article stays in the reader with
+its buttons and keys; marking it unread puts it back. A search keeps what it
+found.
 
 `Ctrl+F` searches the articles of the selected source: their titles, authors,
 summaries, and text (as the reader shows it, so markup and link addresses
 it hides never match). Every word must be there, the last one may be the
 start of a word unless it ends in a single letter or digit, and case and accents
 do not matter (`creme` finds `crème`). The best
-matches come first, and the newest first among equal ones. `Enter` hands the
+matches come first, and the newest (or oldest, as sorted) first among equal ones. `Enter` hands the
 keyboard back to the list, so `J`, `K`, and the other keys work on the
 results; `Esc` clears the search.
 
@@ -235,7 +263,8 @@ now pick.
 
 Make a view with "New view…" in the `☰` menu or `Ctrl+Shift+N`, or save the
 source selected as one with "Save this source as a view…" (All articles,
-Unread, Starred, or a tag, as the web app's `+` saves its current filter).
+Unread, Starred, or a tag, as the web app's `+` saves its current filter), with
+what the `⋮` menu has it show and sort by.
 The dialog takes a name (up to 60 characters), an optional icon (up to 8),
 what it lists (all articles, starred ones, or the feeds that carry every tag
 ticked, with `Up`, `Down`, and `Space` in the list of the library's tags),
@@ -925,7 +954,7 @@ those that take `--json` print one line of JSON whose shape is stable (below).
 | `readstr sync [--json]` | Pull and merge the web app's sync events now; exits 1 if anything failed or was refused |
 | `readstr filters [--json]` | List the keyword filter rules in the order they apply (add and edit them in the window) |
 | `readstr settings [--json]` | List the settings and their values |
-| `readstr settings set KEY VALUE` | Change a setting, such as `readstr settings set loadRemoteImages true`; a running window picks it up at once. `feedRemoteImages` takes a JSON object of feed URLs to `true` (always load images) or `false` (never), replacing every feed's choice, and `showSources` is whether the window shows its sources pane |
+| `readstr settings set KEY VALUE` | Change a setting, such as `readstr settings set loadRemoteImages true`; a running window picks it up at once. `feedRemoteImages` takes a JSON object of feed URLs to `true` (always load images) or `false` (never), replacing every feed's choice, `showSources` is whether the window shows its sources pane, `showArticles` (`all`, `unread`, or `read`) and `sortArticles` (`newest` or `oldest`) are what its lists show, and `markAsRead` (`on-open`, `after-10s`, or `never`) is when opening an article marks it read |
 | `readstr play [--] URL` | Play an http(s) video in mpv behind the proxy described under Nostr, until mpv exits, refusing without Landlock; what the window's Play runs |
 | `readstr version [--json]`, `readstr --version` | Print the version |
 
@@ -1024,7 +1053,8 @@ ISO 8601 (`2026-11-19T20:57:14Z`), and anything unknown is `null`.
 {"unread": 20}
 
 // readstr settings --json (every setting, with its default when not set)
-{"feedRemoteImages": {}, "loadRemoteImages": false, "showSources": true}
+{"feedRemoteImages": {}, "loadRemoteImages": false, "markAsRead": "on-open", "showArticles": "all",
+  "showSources": true, "sortArticles": "newest"}
 
 // readstr version --json
 {"name": "readstr", "version": "0.5.2", "qt": "6.12.0"}
@@ -1157,18 +1187,23 @@ at once both keep their change; a running window watches it, so
 `readstr settings set` takes effect there at once. A change that cannot be
 saved, as when the lock is not free within a second, holds in the window, which
 says why in the status bar and saves it with a later change (showing or
-hiding the sources saves only itself), but a choice
-about remote images gives way to a newer one made in the file since (one never
-to load them, only to another choice, not to its removal). If the file could not
+hiding the sources, and Show and Sort in the `⋮` menu, save only themselves),
+but a choice about remote images or marking as read gives way to a newer one made in the file since (one never
+to load them, or never to mark as read, only to another choice, not to its removal). If the file could not
 be read when the save failed, there is no earlier value to compare with, so a
-choice in it not to load them wins over the unsaved one, even if it is older.
+choice in it not to load them, or never to mark as read, wins over the unsaved one, even if it is older.
 The same choice made again elsewhere leaves the file as it was, so the window
 cannot tell, and can still write its older unsaved one over it; restarting
 Readstr after such an error avoids that. A missing file means the defaults, and
 one that cannot be read means the defaults too, with the reason in the status
 bar, and is kept as it is until a setting changes
-(showing or hiding the sources in the window leaves it alone, and holds for
-that session).
+(showing or hiding the sources, or choosing Show or Sort, in the window leaves
+it alone, and holds for that session). A value a setting does not take reads
+as its default. `markAsRead` is the exception, as marking an article read may
+publish it: a value it does not take means `never`, and so does a file that
+cannot be read when Readstr starts; one that stops being readable while it runs
+leaves the choice as it was. A change that replaces such a file saves that
+choice with it.
 `READSTR_HOME` moves the data, config, and cache
 directories under one directory (`data/`, `config/`, `cache/`), which is how
 tests avoid touching your real files.
@@ -1208,6 +1243,7 @@ field.
 | `Delete` | Unsubscribe from the selected feed, or delete the selected view, category, or tag (asks first) |
 | `F9` | Show or hide the sources (remembered; while they are hidden, the keys that move in or change them do nothing) |
 | `F10`, `Menu` | Open the menu (Up, Down, and Enter pick an item; Esc closes it) |
+| `Shift+F10` | Open the article list's view options (the `⋮` menu above it) |
 | `?` | Show or hide the shortcuts |
 | `Ctrl+F` | Search the articles |
 | `Esc` | Close the shortcuts, or clear the search |
