@@ -84,6 +84,8 @@ struct Article {
     QString feedUrl;
     // A keyword filter rule highlights it.
     bool highlighted = false;
+    // How many times its read state was written (Store::countReadChanges()).
+    qint64 readChanges = 0;
 };
 
 // An article's read flag and when it was marked read, null when it was not
@@ -537,6 +539,10 @@ public:
     // as usual. Both are read from one snapshot.
     std::optional<LibraryCounts> filteredCounts();
     bool setRead(qint64 articleId, bool read);
+    // Marks the article read in one statement, if it is unread and its read
+    // state was not written since Article::readChanges was `readChanges`.
+    // Returns how many changed, or -1 on failure or for no such article.
+    int markReadUnlessChanged(qint64 articleId, qint64 readChanges);
     // Marks every unread article the filter matches (its limit aside) read,
     // up to `upToId`, so articles that arrived after the view was listed stay
     // unread. Returns how many changed, or -1 on failure; `changes` gets
@@ -547,16 +553,18 @@ public:
                  qsizetype maxChanges = std::numeric_limits<qsizetype>::max(), bool *overflow = nullptr);
     bool setStarred(qint64 articleId, bool starred);
     // As setRead(), with `change` getting the article's read state before
-    // and after, read in the same transaction as the write.
-    bool setRead(qint64 articleId, bool read, ReadChange *change);
+    // and after, read in the same transaction as the write, and
+    // `readChanges` the Article::readChanges it left.
+    bool setRead(qint64 articleId, bool read, ReadChange *change, qint64 *readChanges = nullptr);
     // As setStarred(), with `was` getting whether the article was starred,
     // read in the same transaction as the write.
     bool setStarred(qint64 articleId, bool starred, bool *was);
-    // Null, with lastError() set, when there is no such article.
-    std::optional<ReadState> readState(qint64 articleId);
+    // Null, with lastError() set, when there is no such article;
+    // `readChanges` gets its Article::readChanges.
+    std::optional<ReadState> readState(qint64 articleId, qint64 *readChanges = nullptr);
     // Gives the article its read flag and read time as `state` has them;
-    // fails when there is no such article.
-    bool setReadState(qint64 articleId, const ReadState &state);
+    // fails when there is no such article. `readChanges` is as in setRead().
+    bool setReadState(qint64 articleId, const ReadState &state, qint64 *readChanges = nullptr);
     // Gives each article of `changes` its read state from before the
     // change, with `undo`, or from after it, in one transaction, skipping
     // any that are gone. Returns how many it found, or -1 on failure.
@@ -830,6 +838,12 @@ private:
     // busy timeout both opens need.
     bool connect(const QString &path, bool readOnly);
     bool migrate();
+    // Has the library count the writes of each article's read state in
+    // items.read_changes, if it does not yet. A trigger counts them, so
+    // those of every process are, an older readstr's too. Not a migration,
+    // so that readstr still opens the library: it neither reads the column
+    // nor loses anything by it.
+    bool countReadChanges();
     bool begin();
     bool commit();
     void rollback();

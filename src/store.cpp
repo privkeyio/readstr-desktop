@@ -192,7 +192,9 @@ namespace {
 // Each entry moves the schema up one version (PRAGMA user_version), inside a
 // transaction. Append new ones; never edit a shipped one. Feed and item ids
 // are AUTOINCREMENT so a deleted row's id never comes back: the headless
-// commands act on ids a user read from an earlier listing.
+// commands act on ids a user read from an earlier listing. One that rebuilds
+// items must keep its read_changes column and items_read_changes trigger,
+// which are not made here (Store::countReadChanges()).
 const QList<QStringList> migrations = {
     {
         "CREATE TABLE categories ("
@@ -1310,7 +1312,7 @@ bool Store::migrate() {
     // The common case, an up-to-date library, takes no write lock.
     int current = schemaVersion();
     if (current == migrations.size())
-        return true;
+        return countReadChanges();
     // Said in a window already running too, when it opens the library late.
     if (current > migrations.size())
         return fail(QStringLiteral("the library was written by a newer readstr (schema %1, this one knows %2); if "
@@ -1418,7 +1420,40 @@ bool Store::migrate() {
         return fail(QStringLiteral("cannot record the schema version: %1").arg(query.lastError().text()));
     }
     query.finish();
-    return commit();
+    return commit() && countReadChanges();
+}
+
+bool Store::countReadChanges() {
+    StoreQuery query(m_db);
+    bool column = false, trigger = false;
+    const auto look = [&] {
+        if (!query.exec(QStringLiteral(
+                "SELECT (SELECT COUNT(*) FROM pragma_table_info('items') WHERE name = 'read_changes'),"
+                " (SELECT COUNT(*) FROM sqlite_master WHERE type = 'trigger' AND name = 'items_read_changes')"))
+            || !query.next())
+            return fail(query.lastError().text());
+        column = query.value(0).toBool();
+        trigger = query.value(1).toBool();
+        query.finish();
+        return true;
+    };
+    // Taken without the write lock once it is there, then again under it, as
+    // another process may be adding it.
+    if (!look())
+        return false;
+    if (column && trigger)
+        return true;
+    return transaction([&] {
+        if (!look())
+            return false;
+        if ((!column
+             && !query.exec(QStringLiteral("ALTER TABLE items ADD COLUMN read_changes INTEGER NOT NULL DEFAULT 0")))
+            || !query.exec(QStringLiteral(
+                "CREATE TRIGGER IF NOT EXISTS items_read_changes AFTER UPDATE OF is_read, read_at ON items BEGIN"
+                " UPDATE items SET read_changes = read_changes + 1 WHERE id = new.id; END")))
+            return fail(QStringLiteral("cannot count read changes: %1").arg(query.lastError().text()));
+        return true;
+    });
 }
 
 bool Store::prepareIndex(StoreQuery &insert) {
@@ -2877,7 +2912,7 @@ namespace {
 const char articleColumns[] =
     "SELECT i.id, i.feed_id, f.title, i.guid, i.title, i.url, i.author, i.summary, %1,"
     " i.published_at, i.is_read, i.is_starred, i.address, i.media_url, i.thumbnail_url, i.duration, f.url,"
-    " i.filter_flags FROM items i JOIN feeds f ON f.id = i.feed_id";
+    " i.filter_flags, i.read_changes FROM items i JOIN feeds f ON f.id = i.feed_id";
 
 Article articleFrom(const StoreQuery &query) {
     Article article;
@@ -2901,6 +2936,7 @@ Article articleFrom(const StoreQuery &query) {
         article.duration = query.value(15).toDouble();
     article.feedUrl = query.value(16).toString();
     article.highlighted = query.value(17).toInt() & KeywordFilter::Outcome::Highlighted;
+    article.readChanges = query.value(18).toLongLong();
     return article;
 }
 
@@ -3127,7 +3163,7 @@ QList<Article> Store::articlesByWords(const ArticleFilter &filter, const QString
         qint64 id = 0;
     };
     const auto placeOf = [](const StoreQuery &query) {
-        return Place{query.value(19).toDouble(), query.value(18).toLongLong(), query.value(0).toLongLong()};
+        return Place{query.value(20).toDouble(), query.value(19).toLongLong(), query.value(0).toLongLong()};
     };
     const auto before = [&filter](const Place &a, const Place &b) {
         if (a.score != b.score)
@@ -3676,9 +3712,9 @@ int Store::markReadByWords(const ArticleFilter &filter, qint64 upToId, const QSt
     return marked;
 }
 
-std::optional<ReadState> Store::readState(qint64 articleId) {
+std::optional<ReadState> Store::readState(qint64 articleId, qint64 *readChanges) {
     StoreQuery query(m_db);
-    query.prepare(QStringLiteral("SELECT is_read, read_at FROM items WHERE id = ?"));
+    query.prepare(QStringLiteral("SELECT is_read, read_at, read_changes FROM items WHERE id = ?"));
     query.addBindValue(articleId);
     if (!query.exec()) {
         fail(query.lastError().text());
@@ -3691,6 +3727,8 @@ std::optional<ReadState> Store::readState(qint64 articleId) {
     ReadState state{query.value(0).toBool(), std::nullopt};
     if (!query.value(1).isNull())
         state.readAt = query.value(1).toLongLong();
+    if (readChanges)
+        *readChanges = query.value(2).toLongLong();
     return state;
 }
 
@@ -3707,13 +3745,18 @@ int writeReadState(StoreQuery &query, qint64 articleId, const ReadState &state) 
 }
 }
 
-bool Store::setReadState(qint64 articleId, const ReadState &state) {
-    StoreQuery query(m_db);
-    query.prepare(QString::fromLatin1(readStateUpdate));
-    const int changed = writeReadState(query, articleId, state);
-    if (changed < 0)
-        return fail(query.lastError().text());
-    return changed == 1 || fail(QStringLiteral("no article with id %1").arg(articleId));
+bool Store::setReadState(qint64 articleId, const ReadState &state, qint64 *readChanges) {
+    qint64 changes = 0;
+    const bool ok = transaction([&] {
+        StoreQuery query(m_db);
+        query.prepare(QString::fromLatin1(readStateUpdate));
+        if (writeReadState(query, articleId, state) < 0)
+            return fail(query.lastError().text());
+        return readState(articleId, &changes).has_value();
+    });
+    if (ok && readChanges)
+        *readChanges = changes;
+    return ok;
 }
 
 int Store::restoreReadStates(const QList<ReadChange> &changes, bool undo) {
@@ -3752,19 +3795,38 @@ bool Store::setRead(qint64 articleId, bool read) {
         return fail(query.lastError().text());
     return query.numRowsAffected() == 1 || fail(QStringLiteral("no article with id %1").arg(articleId));
 }
+
+int Store::markReadUnlessChanged(qint64 articleId, qint64 readChanges) {
+    StoreQuery query(m_db);
+    query.prepare(QStringLiteral(
+        "UPDATE items SET is_read = 1, read_at = ? WHERE id = ? AND is_read = 0 AND read_changes = ?"));
+    query.addBindValue(QDateTime::currentSecsSinceEpoch());
+    query.addBindValue(articleId);
+    query.addBindValue(readChanges);
+    if (!query.exec())
+        return fail(query.lastError().text()), -1;
+    if (query.numRowsAffected() == 1)
+        return 1;
+    return readState(articleId) ? 0 : -1;
+}
+
 bool Store::setStarred(qint64 articleId, bool starred) { return setFlag("is_starred", articleId, starred); }
 
-bool Store::setRead(qint64 articleId, bool read, ReadChange *change) {
-    return transaction([&] {
+bool Store::setRead(qint64 articleId, bool read, ReadChange *change, qint64 *readChanges) {
+    qint64 changes = 0;
+    const bool ok = transaction([&] {
         const auto before = readState(articleId);
         if (!before || !setRead(articleId, read))
             return false;
-        const auto after = readState(articleId);
+        const auto after = readState(articleId, &changes);
         if (!after)
             return false;
         *change = {articleId, *before, *after};
         return true;
     });
+    if (ok && readChanges)
+        *readChanges = changes;
+    return ok;
 }
 
 bool Store::setStarred(qint64 articleId, bool starred, bool *was) {
