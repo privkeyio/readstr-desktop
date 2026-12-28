@@ -29,6 +29,7 @@
   "No articles yet": "Ingen artikler endnu",
   "Unsubscribe?": "Afmeld feedet?",
   "%1 and its articles will be removed from the library.": "%1 og dets artikler fjernes fra biblioteket.",
+  "This cannot be undone, as the feed is too large.": "Dette kan ikke fortrydes, da feedet er for stort.",
   "Unsubscribe": "Afmeld",
   "Next or previous article": "Næste eller forrige artikel",
   "Next unread article": "Næste ulæste artikel",
@@ -347,6 +348,7 @@
   "changed a filter rule": "filterregel ændret",
   "removed a filter rule": "filterregel fjernet",
   "Unsubscribed from %1 (too large to undo)": "%1 er afmeldt (for stor til at fortryde)",
+  "Not unsubscribed from %1 (too large to undo)": "%1 er ikke afmeldt (for stor til at fortryde)",
   "Marked %Ln articles read (too large to undo)": {
     "one": "%Ln artikel er markeret som læst (for mange til at fortryde)",
     "other": "%Ln artikler er markeret som læst (for mange til at fortryde)"

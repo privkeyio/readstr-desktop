@@ -30,6 +30,7 @@
   "No articles yet": "Ainda não há artigos",
   "Unsubscribe?": "Cancelar a subscrição?",
   "%1 and its articles will be removed from the library.": "%1 e os seus artigos serão removidos da biblioteca.",
+  "This cannot be undone, as the feed is too large.": "Isto não pode ser anulado, porque o feed é demasiado grande.",
   "Unsubscribe": "Cancelar subscrição",
   "Next or previous article": "Artigo seguinte ou anterior",
   "Next unread article": "Próximo artigo por ler",
@@ -359,6 +360,7 @@
   "changed a filter rule": "regra de filtro alterada",
   "removed a filter rule": "regra de filtro removida",
   "Unsubscribed from %1 (too large to undo)": "Subscrição de %1 cancelada (demasiado grande para anular)",
+  "Not unsubscribed from %1 (too large to undo)": "Subscrição de %1 não cancelada (demasiado grande para anular)",
   "Marked %Ln articles read (too large to undo)": {
     "one": "%Ln artigo marcado como lido (demasiados para anular)",
     "many": "%Ln de artigos marcados como lidos (demasiados para anular)",

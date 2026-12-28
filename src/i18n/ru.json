@@ -31,6 +31,7 @@
   "No articles yet": "Статей пока нет",
   "Unsubscribe?": "Отписаться?",
   "%1 and its articles will be removed from the library.": "Лента «%1» и её статьи будут удалены из библиотеки.",
+  "This cannot be undone, as the feed is too large.": "Это нельзя отменить: лента слишком большая.",
   "Unsubscribe": "Отписаться",
   "Next or previous article": "Следующая или предыдущая статья",
   "Next unread article": "Следующая непрочитанная статья",
@@ -371,6 +372,7 @@
   "changed a filter rule": "изменение правила фильтра",
   "removed a filter rule": "удаление правила фильтра",
   "Unsubscribed from %1 (too large to undo)": "Вы отписались от %1 (слишком много данных, чтобы отменить)",
+  "Not unsubscribed from %1 (too large to undo)": "Вы не отписались от %1 (слишком много данных, чтобы отменить)",
   "Marked %Ln articles read (too large to undo)": {
     "one": "%Ln статья отмечена как прочитанная (слишком много, чтобы отменить)",
     "few": "%Ln статьи отмечены как прочитанные (слишком много, чтобы отменить)",

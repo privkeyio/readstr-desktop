@@ -2100,7 +2100,23 @@ void Backend::subscribeFinished(const Library::Subscription &subscription) {
     emit subscribed(subscription.id);
 }
 
-bool Backend::unsubscribe(qint64 feedId) {
+void Backend::checkUnsubscribe(qint64 feedId) {
+    if (!m_storeOpen)
+        return;
+    // A failed check says nothing: the unsubscribe itself finds out.
+    onWorker<WriteResult>(
+        [feedId, maxBytes = m_snapshotBytes, maxItems = m_snapshotItems](Store &store) {
+            WriteResult result;
+            result.changed = store.snapshotFits(feedId, maxBytes, maxItems).value_or(true) ? 0 : 1;
+            return result;
+        },
+        [this, feedId](const WriteResult &result) {
+            if (result.changed)
+                emit unsubscribeTooLarge(feedId);
+        });
+}
+
+bool Backend::unsubscribe(qint64 feedId, bool withoutUndo) {
     if (!m_storeOpen)
         return false;
     // Asked twice before the worker got to it: once is enough.
@@ -2127,10 +2143,10 @@ bool Backend::unsubscribe(qint64 feedId) {
         if (undo)
             restoreSubscription(feedId, url, snapshot, images, state, finished);
         else
-            removeSubscription(feedId, title, url, snapshot, images, state, finished);
+            removeSubscription(feedId, title, url, false, snapshot, images, state, finished);
     };
     pushUndo(command);
-    removeSubscription(feedId, title, url, snapshot, images, command->state, [this, command](bool ok) {
+    removeSubscription(feedId, title, url, withoutUndo, snapshot, images, command->state, [this, command](bool ok) {
         if (!ok)
             dropUndo(command);
         else
@@ -2139,11 +2155,16 @@ bool Backend::unsubscribe(qint64 feedId) {
     return true;
 }
 
-void Backend::removeSubscription(qint64 feedId, const QString &title, const QString &url,
+void Backend::removeSubscription(qint64 feedId, const QString &title, const QString &url, bool withoutUndo,
                                  const std::shared_ptr<FeedSnapshot> &snapshot,
                                  const std::shared_ptr<std::optional<bool>> &images,
                                  const std::shared_ptr<UndoState> &state, const Finished &finished) {
-    // The feed leaves the window at once and comes back if the delete fails.
+    // The feed leaves the window at once and comes back if the delete fails,
+    // selected and open as it was if it was only refused.
+    const SourceModel::Row selected = m_sources.row(m_sourceIndex);
+    const Article open = m_article.feedId == feedId ? m_article : Article{};
+    const bool keepListed = m_keepListed;
+    const qint64 imagesFor = m_imagesFor;
     ++m_removing[feedId];
     m_unsubscribed.insert(feedId);
     reloadLibrary();
@@ -2151,10 +2172,11 @@ void Backend::removeSubscription(qint64 feedId, const QString &title, const QStr
     // Whether the snapshot fit the budget, told apart from the snapshot
     // itself, which a write queued after this one may be filling already.
     auto undoable = std::make_shared<bool>(false);
+    auto refused = std::make_shared<bool>(false);
     writeOnWorker(
-        [feedId, snapshot, state, undoable, maxBytes = m_snapshotBytes, maxItems = m_snapshotItems,
-         pending = subscriptionsPublishedFor()](Store &store) {
-            if (!store.removeFeed(feedId, snapshot.get(), maxBytes, maxItems))
+        [feedId, withoutUndo, snapshot, state, undoable, refused, maxBytes = m_snapshotBytes,
+         maxItems = m_snapshotItems, pending = subscriptionsPublishedFor()](Store &store) {
+            if (!store.removeFeed(feedId, snapshot.get(), maxBytes, maxItems, withoutUndo ? nullptr : refused.get()))
                 return -1;
             markPending(store, pending, Sync::subscriptionsKind);
             *undoable = !snapshot->feedColumns.isEmpty();
@@ -2166,7 +2188,8 @@ void Backend::removeSubscription(qint64 feedId, const QString &title, const QStr
             return 1;
         },
         failure,
-        [this, feedId, title, failure, finished, undoable](const WriteResult &result) {
+        [this, feedId, title, failure, finished, undoable, refused, selected, open, keepListed, imagesFor,
+         selections = m_sourceSelections](const WriteResult &result) {
             if (--m_removing[feedId] <= 0)
                 m_removing.remove(feedId);
             if (!result.error.isEmpty() || result.skipped) {
@@ -2174,7 +2197,9 @@ void Backend::removeSubscription(qint64 feedId, const QString &title, const QStr
                 // another delete of it is on its way.
                 if (!m_removing.contains(feedId))
                     m_unsubscribed.remove(feedId);
-                if (!result.error.isEmpty())
+                if (*refused)
+                    setStatus(tr("Not unsubscribed from %1 (too large to undo)").arg(title));
+                else if (!result.error.isEmpty())
                     setStatus(failure.arg(result.error), true);
             } else {
                 setStatus(*undoable ? tr("Unsubscribed from %1").arg(title)
@@ -2183,6 +2208,20 @@ void Backend::removeSubscription(qint64 feedId, const QString &title, const QStr
             }
             finished(result.error.isEmpty() && !result.skipped && *undoable);
             reloadLibrary();
+            if (!*refused || m_removing.contains(feedId))
+                return;
+            // Unless the user has moved on since.
+            const int row = m_sources.rowOf(selected);
+            if (row >= 0 && selections == m_sourceSelections && !m_article.id) {
+                m_sourceIndex = row;
+                m_article = open;
+                m_keepListed = keepListed;
+                m_imagesFor = imagesFor;
+                renderArticle();
+                emit sourceChanged();
+                loadArticles();
+            }
+            emit unsubscribeRefused(feedId, title);
         },
         state,
         [this, url, images](const WriteResult &result) {

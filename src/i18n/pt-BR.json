@@ -8,6 +8,7 @@
   "Press S to star an article": "Pressione S para marcar um artigo com estrela",
   "Unsubscribe?": "Cancelar a assinatura?",
   "%1 and its articles will be removed from the library.": "%1 e seus artigos serão removidos da biblioteca.",
+  "This cannot be undone, as the feed is too large.": "Isso não pode ser desfeito, porque o feed é grande demais.",
   "Unsubscribe": "Cancelar assinatura",
   "Next unread article": "Próximo artigo não lido",
   "Scroll the article": "Rolar o artigo",
@@ -217,6 +218,7 @@
   "marked an article unread": "artigo marcado como não lido",
   "unsubscribed from %1": "assinatura de %1 cancelada",
   "Unsubscribed from %1 (too large to undo)": "Assinatura de %1 cancelada (grande demais para desfazer)",
+  "Not unsubscribed from %1 (too large to undo)": "Assinatura de %1 não cancelada (grande demais para desfazer)",
   "Marked %Ln articles read (too large to undo)": {
     "one": "%Ln artigo marcado como lido (demais para desfazer)",
     "many": "%Ln de artigos marcados como lidos (demais para desfazer)",

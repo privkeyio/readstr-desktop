@@ -1997,7 +1997,88 @@ qint64 Store::addFeed(const QString &url, const QString &title, const QString &c
     return query.value(0).toLongLong();
 }
 
-bool Store::removeFeed(qint64 id, FeedSnapshot *snapshot, qsizetype maxBytes, int maxItems) {
+bool Store::readSnapshot(qint64 id, qsizetype maxBytes, int maxItems, FeedSnapshot *taken, bool *tooLarge) {
+    taken->id = id;
+    *tooLarge = false;
+    // Every column, whatever a later migration adds, so the restored
+    // rows lack nothing the deleted ones had.
+    const auto rows = [&](StoreQuery &query, QStringList *columns, QList<QVariantList> *into) {
+        if (!query.exec())
+            return fail(query.lastError().text());
+        const QSqlRecord record = query.record();
+        for (int i = 0; i < record.count(); ++i)
+            *columns << record.fieldName(i);
+        while (query.next()) {
+            QVariantList row;
+            for (int i = 0; i < record.count(); ++i) {
+                const QVariant value = query.value(i);
+                taken->bytes += qsizetype(sizeof(QVariant));
+                if (value.typeId() == QMetaType::QString)
+                    taken->bytes += value.toString().size() * qsizetype(sizeof(QChar));
+                else if (value.typeId() == QMetaType::QByteArray)
+                    taken->bytes += value.toByteArray().size();
+                row << value;
+            }
+            *into << row;
+            if (taken->bytes > maxBytes || taken->items.size() > maxItems) {
+                *tooLarge = true;
+                return true;
+            }
+        }
+        return !query.lastError().isValid() || fail(query.lastError().text());
+    };
+    StoreQuery query(m_db);
+    query.prepare(QStringLiteral("SELECT * FROM feeds WHERE id = ?"));
+    query.addBindValue(id);
+    QList<QVariantList> feed;
+    if (!rows(query, &taken->feedColumns, &feed))
+        return false;
+    if (feed.isEmpty())
+        return fail(QStringLiteral("no feed with id %1").arg(id));
+    taken->feed = feed.first();
+    query.prepare(QStringLiteral("SELECT c.name, c.color, c.icon FROM feeds f"
+                                 " JOIN categories c ON c.id = f.category_id WHERE f.id = ?"));
+    query.addBindValue(id);
+    if (!query.exec())
+        return fail(query.lastError().text());
+    if (query.next()) {
+        taken->category = query.value(0).toString();
+        taken->categoryColor = query.value(1).toString();
+        taken->categoryIcon = query.value(2).toString();
+    }
+    query.finish();
+    // Read under the same write as the tags and the style, so they are
+    // known to be that owner's, signed out too.
+    const std::optional<SubscriptionsOwner> owner = subscriptionsOwner();
+    if (!owner)
+        return false;
+    taken->account = owner->pubkey;
+    taken->generation = owner->generation;
+    query.prepare(QStringLiteral("SELECT url FROM feed_moves WHERE feed_id = ?"));
+    query.addBindValue(id);
+    if (!query.exec())
+        return fail(query.lastError().text());
+    if (query.next())
+        taken->movedTo = query.value(0).toString();
+    query.finish();
+    StoreQuery items(m_db);
+    items.setForwardOnly(true);
+    items.prepare(QStringLiteral("SELECT * FROM items WHERE feed_id = ? ORDER BY id"));
+    items.addBindValue(id);
+    return *tooLarge || rows(items, &taken->itemColumns, &taken->items);
+}
+
+std::optional<bool> Store::snapshotFits(qint64 id, qsizetype maxBytes, int maxItems) {
+    FeedSnapshot taken;
+    bool tooLarge = false;
+    if (!readSnapshot(id, maxBytes, maxItems, &taken, &tooLarge))
+        return std::nullopt;
+    return !tooLarge;
+}
+
+bool Store::removeFeed(qint64 id, FeedSnapshot *snapshot, qsizetype maxBytes, int maxItems, bool *refused) {
+    if (refused)
+        *refused = false;
     const auto remove = [this, id] {
         StoreQuery query(m_db);
         query.prepare(QStringLiteral("DELETE FROM feeds WHERE id = ?"));
@@ -2009,78 +2090,14 @@ bool Store::removeFeed(qint64 id, FeedSnapshot *snapshot, qsizetype maxBytes, in
     if (!snapshot)
         return remove();
     FeedSnapshot taken;
-    taken.id = id;
-    // Past the budget, reading stops, and the feed goes with no snapshot.
     bool tooLarge = false;
     const bool removed = transaction([&] {
-        // Every column, whatever a later migration adds, so the restored
-        // rows lack nothing the deleted ones had.
-        const auto rows = [&](StoreQuery &query, QStringList *columns, QList<QVariantList> *into) {
-            if (!query.exec())
-                return fail(query.lastError().text());
-            const QSqlRecord record = query.record();
-            for (int i = 0; i < record.count(); ++i)
-                *columns << record.fieldName(i);
-            while (query.next()) {
-                QVariantList row;
-                for (int i = 0; i < record.count(); ++i) {
-                    const QVariant value = query.value(i);
-                    taken.bytes += qsizetype(sizeof(QVariant));
-                    if (value.typeId() == QMetaType::QString)
-                        taken.bytes += value.toString().size() * qsizetype(sizeof(QChar));
-                    else if (value.typeId() == QMetaType::QByteArray)
-                        taken.bytes += value.toByteArray().size();
-                    row << value;
-                }
-                *into << row;
-                if (taken.bytes > maxBytes || taken.items.size() > maxItems) {
-                    tooLarge = true;
-                    return true;
-                }
-            }
-            return !query.lastError().isValid() || fail(query.lastError().text());
-        };
-        StoreQuery query(m_db);
-        query.prepare(QStringLiteral("SELECT * FROM feeds WHERE id = ?"));
-        query.addBindValue(id);
-        QList<QVariantList> feed;
-        if (!rows(query, &taken.feedColumns, &feed))
+        if (!readSnapshot(id, maxBytes, maxItems, &taken, &tooLarge))
             return false;
-        if (feed.isEmpty())
-            return fail(QStringLiteral("no feed with id %1").arg(id));
-        taken.feed = feed.first();
-        query.prepare(QStringLiteral("SELECT c.name, c.color, c.icon FROM feeds f"
-                                     " JOIN categories c ON c.id = f.category_id WHERE f.id = ?"));
-        query.addBindValue(id);
-        if (!query.exec())
-            return fail(query.lastError().text());
-        if (query.next()) {
-            taken.category = query.value(0).toString();
-            taken.categoryColor = query.value(1).toString();
-            taken.categoryIcon = query.value(2).toString();
+        if (tooLarge && refused) {
+            *refused = true;
+            return fail(QStringLiteral("the feed is too large to undo"));
         }
-        query.finish();
-        // Read under the same write as the tags and the style, so they are
-        // known to be that owner's, signed out too.
-        const std::optional<SubscriptionsOwner> owner = subscriptionsOwner();
-        if (!owner)
-            return false;
-        taken.account = owner->pubkey;
-        taken.generation = owner->generation;
-        query.prepare(QStringLiteral("SELECT url FROM feed_moves WHERE feed_id = ?"));
-        query.addBindValue(id);
-        if (!query.exec())
-            return fail(query.lastError().text());
-        if (query.next())
-            taken.movedTo = query.value(0).toString();
-        query.finish();
-        StoreQuery items(m_db);
-        items.setForwardOnly(true);
-        items.prepare(QStringLiteral("SELECT * FROM items WHERE feed_id = ? ORDER BY id"));
-        items.addBindValue(id);
-        if (!tooLarge && !rows(items, &taken.itemColumns, &taken.items))
-            return false;
-        items.finish();
         return remove();
     });
     // A redo deletes into the snapshot the undo restored from.

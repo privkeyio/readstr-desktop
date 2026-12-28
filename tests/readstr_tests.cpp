@@ -11741,9 +11741,214 @@ private slots:
         QVERIFY(!store.feed(second));
 
         backend.setUndoBudget(Backend::undoBytes, 100, Backend::snapshotItems);
-        QVERIFY(backend.unsubscribe(first));
+        QVERIFY(backend.unsubscribe(first, true));
         QTRY_COMPARE(backend.status(), QString("Unsubscribed from First (too large to undo)"));
         QVERIFY(!backend.canUndo());
+        QVERIFY(!store.feed(first));
+    }
+
+    // A feed past the budget is kept when the caller asks for that, whole,
+    // and snapshotFits() tells the same beforehand, to the byte.
+    void storeKeepsAFeedTooLargeToUndo()
+    {
+        QTemporaryDir dir;
+        const EnvironmentGuard guard({"READSTR_HOME"});
+        qputenv("READSTR_HOME", dir.path().toUtf8());
+        const qint64 first = seedLibrary().first;
+        Store store;
+        QVERIFY(store.open());
+        FeedSnapshot whole;
+        QVERIFY(store.removeFeed(first, &whole));
+        QVERIFY2(store.restoreFeed(whole), qPrintable(store.lastError()));
+
+        const int items = Backend::snapshotItems;
+        QCOMPARE(store.snapshotFits(first, whole.bytes, 3), std::optional(true));
+        QCOMPARE(store.snapshotFits(first, whole.bytes - 1, items), std::optional(false));
+        QCOMPARE(store.snapshotFits(first, whole.bytes, 2), std::optional(false));
+        QCOMPARE(store.snapshotFits(first, 1, items), std::optional(false));
+        QCOMPARE(store.snapshotFits(first + 100, whole.bytes, items), std::nullopt);
+
+        FeedSnapshot snapshot;
+        bool refused = false;
+        QVERIFY(!store.removeFeed(first, &snapshot, whole.bytes - 1, items, &refused));
+        QVERIFY(refused);
+        QVERIFY(snapshot.feedColumns.isEmpty());
+        QVERIFY(store.feed(first));
+        QCOMPARE(store.articles({}).size(), 5);
+        QVERIFY(!store.removeFeed(first + 100, &snapshot, whole.bytes, items, &refused));
+        QVERIFY(!refused);
+        QVERIFY(store.removeFeed(first, &snapshot, whole.bytes, 3, &refused));
+        QVERIFY(!refused);
+        QCOMPARE(snapshot.items.size(), 3);
+    }
+
+    // A redo of an unsubscribe the feed has outgrown the undo of since
+    // leaves the feed, and asks, rather than delete it for good.
+    void backendRedoKeepsAFeedGrownTooLargeToUndo()
+    {
+        QTemporaryDir dir;
+        const EnvironmentGuard guard({"READSTR_HOME"});
+        qputenv("READSTR_HOME", dir.path().toUtf8());
+        const qint64 first = seedLibrary().first;
+        Store store;
+        QVERIFY(store.open());
+
+        Backend backend;
+        backend.setUndoBudget(Backend::undoBytes, Backend::snapshotBytes, 3);
+        QSignalSpy refused(&backend, &Backend::unsubscribeRefused);
+        QVERIFY(backend.unsubscribe(first));
+        QTRY_COMPARE(backend.status(), QString("Unsubscribed from First"));
+        backend.undo();
+        QTRY_COMPARE(backend.status(), QString("Undid: unsubscribed from First"));
+        QCOMPARE(refused.size(), 0);
+
+        ParsedItem item;
+        item.guid = "grown";
+        item.title = "Grown";
+        QCOMPARE(store.saveItems(first, {item}), 1);
+        backend.redo();
+        QTRY_COMPARE(refused.size(), 1);
+        QCOMPARE(refused.first(), (QVariantList{first, QString("First")}));
+        QCOMPARE(backend.status(), QString("Not unsubscribed from First (too large to undo)"));
+        QVERIFY(store.feed(first));
+        QCOMPARE(store.articles({}).size(), 6);
+        QVERIFY(backend.sources()->rowOf(SourceModel::Kind::Feed, first) >= 0);
+        QVERIFY(!backend.canUndo());
+        QVERIFY(!backend.canRedo());
+
+        QVERIFY(backend.unsubscribe(first, true));
+        QTRY_COMPARE(backend.status(), QString("Unsubscribed from First (too large to undo)"));
+        QVERIFY(!store.feed(first));
+        QVERIFY(!backend.canUndo());
+    }
+
+    // The dialog says when an unsubscribe cannot be undone, and then Return
+    // cancels, which changes nothing; one that can be undone is asked about
+    // as ever, Return confirming.
+    void windowWarnsBeforeAnUnsubscribeWithNoUndo()
+    {
+        QTemporaryDir dir;
+        const EnvironmentGuard guard({"READSTR_HOME"});
+        qputenv("READSTR_HOME", dir.path().toUtf8());
+        const auto [first, second] = seedLibrary();
+        write(dir.path() + "/language", "en");
+        QTest::failOnWarning(QRegularExpression("Binding loop|qrc:/"));
+        LoadedWindow loaded(dir.path() + "/language");
+        QVERIFY(loaded.window);
+        QVERIFY(QTest::qWaitForWindowExposed(loaded.window));
+        Backend &backend = *loaded.backend;
+        backend.setUndoBudget(Backend::undoBytes, Backend::snapshotBytes, 2);
+        Store store;
+        QVERIFY(store.open());
+        QObject *dialog = loaded.window->findChild<QObject *>("unsubscribeDialog");
+        QVERIFY(dialog);
+        const auto message = [dialog] { return dialog->property("message").toString(); };
+        const auto closed = [dialog] { return !dialog->property("visible").toBool(); };
+
+        backend.selectSource(backend.sources()->rowOf(SourceModel::Kind::Feed, first));
+        backend.selectArticle(0);
+        const qint64 article = backend.articleId();
+        QVERIFY(article);
+        const QString status = backend.status();
+        for (const Qt::Key key : {Qt::Key_Return, Qt::Key_Enter, Qt::Key_Space, Qt::Key_Escape}) {
+            QTest::keyClick(loaded.window, Qt::Key_Delete);
+            QTRY_VERIFY(dialog->property("opened").toBool());
+            QTRY_VERIFY(message().startsWith("This cannot be undone"));
+            QVERIFY(message().contains("First and its articles will be removed"));
+            QTest::keyClick(loaded.window, key);
+            QTRY_VERIFY(closed());
+            // Anything the key had asked of the worker is done by the time
+            // it has answered this.
+            QSignalSpy checked(&backend, &Backend::unsubscribeTooLarge);
+            backend.checkUnsubscribe(first);
+            QTRY_COMPARE(checked.size(), 1);
+            QVERIFY(store.feed(first));
+            QCOMPARE(backend.selectedFeedId(), first);
+            QCOMPARE(backend.articleId(), article);
+            QCOMPARE(backend.status(), status);
+            QVERIFY(!backend.canUndo());
+        }
+
+        // Tab takes the keyboard on to Unsubscribe.
+        QTest::keyClick(loaded.window, Qt::Key_Delete);
+        QTRY_VERIFY(dialog->property("opened").toBool());
+        QTRY_VERIFY(message().startsWith("This cannot be undone"));
+        QTRY_VERIFY(loaded.window->findChild<QQuickItem *>("unsubscribeConfirm")->isEnabled());
+        QTest::keyClick(loaded.window, Qt::Key_Tab);
+        QTest::keyClick(loaded.window, Qt::Key_Return);
+        QTRY_COMPARE(backend.status(), QString("Unsubscribed from First (too large to undo)"));
+        QTRY_VERIFY(closed());
+        QVERIFY(!store.feed(first));
+
+        backend.selectSource(backend.sources()->rowOf(SourceModel::Kind::Feed, second));
+        QTest::keyClick(loaded.window, Qt::Key_Delete);
+        QTRY_VERIFY(dialog->property("opened").toBool());
+        QTest::keyClick(loaded.window, Qt::Key_Return);
+        QTRY_COMPARE(backend.status(), QString("Unsubscribed from Second"));
+        QVERIFY(!message().contains("cannot be undone"));
+        QVERIFY(backend.canUndo());
+    }
+
+    // A feed that outgrows the undo while the dialog is open, after it was
+    // found to fit, is not deleted: the dialog asks again with the warning,
+    // over the window as it was.
+    void windowAsksAgainWhenTheFeedOutgrewItsUndo()
+    {
+        QTemporaryDir dir;
+        const EnvironmentGuard guard({"READSTR_HOME"});
+        qputenv("READSTR_HOME", dir.path().toUtf8());
+        const qint64 first = seedLibrary().first;
+        write(dir.path() + "/language", "en");
+        QTest::failOnWarning(QRegularExpression("Binding loop|qrc:/"));
+        LoadedWindow loaded(dir.path() + "/language");
+        QVERIFY(loaded.window);
+        QVERIFY(QTest::qWaitForWindowExposed(loaded.window));
+        Backend &backend = *loaded.backend;
+        Store store;
+        QVERIFY(store.open());
+        QObject *dialog = loaded.window->findChild<QObject *>("unsubscribeDialog");
+        QVERIFY(dialog);
+        const auto message = [dialog] { return dialog->property("message").toString(); };
+
+        for (const bool fromFeed : {true, false}) {
+            backend.setUndoBudget(Backend::undoBytes, Backend::snapshotBytes, Backend::snapshotItems);
+            backend.selectSource(fromFeed ? backend.sources()->rowOf(SourceModel::Kind::Feed, first) : 0);
+            backend.selectArticle(backend.articles()->rowOf(articleIdOf(store, "older")));
+            const qint64 article = backend.articleId();
+            QVERIFY(article);
+            const QString title = backend.sourceTitle();
+            const int listed = backend.articles()->rowCount();
+            QVERIFY(QMetaObject::invokeMethod(loaded.window, "askUnsubscribe", Q_ARG(QVariant, first),
+                                              Q_ARG(QVariant, QString("First"))));
+            QTRY_VERIFY(dialog->property("opened").toBool());
+            QVERIFY(!message().contains("cannot be undone"));
+            // The check took the budget as the dialog opened, so to the
+            // unsubscribe the feed is as if it had grown since.
+            backend.setUndoBudget(Backend::undoBytes, Backend::snapshotBytes, 2);
+            QTest::keyClick(loaded.window, Qt::Key_Return);
+            QTRY_VERIFY(message().startsWith("This cannot be undone"));
+            QTRY_VERIFY(dialog->property("opened").toBool());
+            QVERIFY(store.feed(first));
+            QCOMPARE(backend.sourceTitle(), title);
+            QCOMPARE(backend.articleId(), article);
+            QCOMPARE(backend.articles()->rowCount(), listed);
+            QCOMPARE(backend.status(), QString("Not unsubscribed from First (too large to undo)"));
+            QVERIFY(!backend.canUndo());
+            QTest::keyClick(loaded.window, Qt::Key_Return);
+            QTRY_VERIFY(!dialog->property("visible").toBool());
+            QVERIFY(store.feed(first));
+        }
+
+        // Confirmed knowingly, it goes.
+        QVERIFY(QMetaObject::invokeMethod(loaded.window, "askUnsubscribe", Q_ARG(QVariant, first),
+                                          Q_ARG(QVariant, QString("First"))));
+        QTRY_VERIFY(message().startsWith("This cannot be undone"));
+        QTRY_VERIFY(dialog->property("opened").toBool());
+        auto *confirm = loaded.window->findChild<QQuickItem *>("unsubscribeConfirm");
+        QVERIFY(confirm);
+        QTRY_VERIFY(confirm->isEnabled());
+        QVERIFY(QMetaObject::invokeMethod(confirm, "clicked"));
+        QTRY_COMPARE(backend.status(), QString("Unsubscribed from First (too large to undo)"));
         QVERIFY(!store.feed(first));
     }
 
@@ -13408,6 +13613,17 @@ private slots:
             QVERIFY(QMetaObject::invokeMethod(popup, "close"));
             QTRY_VERIFY2(!popup->property("visible").toBool(), open.name);
         }
+
+        // Nor is the warning that an unsubscribe cannot be undone.
+        QObject *unsubscribe = loaded.window->findChild<QObject *>("unsubscribeDialog");
+        emit loaded.backend->unsubscribeRefused(feed, "First");
+        QTRY_VERIFY(unsubscribe->property("opened").toBool());
+        QVERIFY(unsubscribe->property("cancelByDefault").toBool());
+        const QStringList cut =
+            cutShort(unsubscribe->property("contentItem").value<QQuickItem *>()->parentItem());
+        QVERIFY2(cut.isEmpty(), qPrintable(cut.join(" | ")));
+        QVERIFY(QMetaObject::invokeMethod(unsubscribe, "close"));
+        QTRY_VERIFY(!unsubscribe->property("visible").toBool());
 
         // However long the status, the count of feeds refreshed beside it
         // keeps its room.
@@ -32442,6 +32658,127 @@ private slots:
         QCOMPARE(confirmed.count(), 2);
     }
 
+    // A click or key that lands as the warning comes, or as the dialog asks
+    // again, was not meant for it: it confirms only once it has been seen.
+    void unsubscribeDialogConfirmsOnlyASeenWarning()
+    {
+        QTemporaryDir dir;
+        const EnvironmentGuard guard({"READSTR_HOME"});
+        qputenv("READSTR_HOME", dir.path().toUtf8());
+        QTest::failOnWarning(QRegularExpression("Binding loop|qrc:/"));
+        Backend backend;
+        QQmlEngine engine;
+        std::unique_ptr<QObject> root = dialogProbe(engine, backend, "UnsubscribeDialog");
+        QVERIFY(root);
+        auto *window = qobject_cast<QQuickWindow *>(root.get());
+        QObject *dialog = root->property("dialog").value<QObject *>();
+        QQuickItem *cancel = buttonWithText(root.get(), "Cancel");
+        QQuickItem *unsubscribe = buttonWithText(root.get(), "Unsubscribe");
+        QVERIFY(dialog && cancel && unsubscribe);
+        QSignalSpy confirmed(dialog, SIGNAL(confirmed()));
+        const auto opened = [&] { return dialog->property("opened").toBool(); };
+        const auto ask = [&] {
+            QVERIFY(QMetaObject::invokeMethod(dialog, "ask", Q_ARG(QVariant, 1), Q_ARG(QVariant, "First")));
+            QTRY_VERIFY(opened());
+        };
+        const auto centre = [&] {
+            return unsubscribe->mapToScene(QPointF(unsubscribe->width() / 2, unsubscribe->height() / 2)).toPoint();
+        };
+        const auto click = [&] { QTest::mouseClick(window, Qt::LeftButton, {}, centre()); };
+
+        // Just after the warning came, then once it has been seen.
+        ask();
+        emit backend.unsubscribeTooLarge(1);
+        click();
+        QCOMPARE(confirmed.count(), 0);
+        QVERIFY(opened());
+        QTRY_VERIFY(unsubscribe->isEnabled());
+        click();
+        QCOMPARE(confirmed.count(), 1);
+        QTRY_VERIFY(!dialog->property("visible").toBool());
+
+        // Pressed before the warning, and let go long after.
+        ask();
+        QTest::mousePress(window, Qt::LeftButton, {}, centre());
+        QVERIFY(unsubscribe->property("pressed").toBool());
+        emit backend.unsubscribeTooLarge(1);
+        QTRY_VERIFY(unsubscribe->isEnabled());
+        QTest::mouseRelease(window, Qt::LeftButton, {}, centre());
+        QCOMPARE(confirmed.count(), 1);
+        QVERIFY(opened());
+        QTest::keyClick(window, Qt::Key_Escape);
+        QTRY_VERIFY(!dialog->property("visible").toBool());
+
+        // Clicked again as the refusal of the first click asks again, while
+        // the dialog comes and once it is there.
+        ask();
+        click();
+        QCOMPARE(confirmed.count(), 2);
+        emit backend.unsubscribeRefused(1, "First");
+        QVERIFY(!opened());
+        click();
+        QTRY_VERIFY(opened());
+        click();
+        QCOMPARE(confirmed.count(), 2);
+
+        // The same with Return, Tab having left the keyboard on Unsubscribe.
+        QTRY_VERIFY(unsubscribe->isEnabled());
+        QTest::keyClick(window, Qt::Key_Tab);
+        QTRY_COMPARE(window->activeFocusItem(), unsubscribe);
+        QTest::keyClick(window, Qt::Key_Return);
+        QCOMPARE(confirmed.count(), 3);
+        emit backend.unsubscribeRefused(1, "First");
+        QVERIFY(!opened());
+        QTest::keyClick(window, Qt::Key_Return);
+        QCOMPARE(confirmed.count(), 3);
+        QTRY_VERIFY(opened());
+        QVERIFY(!unsubscribe->isEnabled());
+        QTRY_COMPARE(window->activeFocusItem(), cancel);
+        QTest::keyClick(window, Qt::Key_Return);
+        QTRY_VERIFY(!dialog->property("visible").toBool());
+        QCOMPARE(confirmed.count(), 3);
+    }
+
+    // A refusal does not take the dialog from another feed it asks about,
+    // as it comes or once there, but does as it goes.
+    void unsubscribeDialogKeepsToTheFeedAskedAbout()
+    {
+        QTemporaryDir dir;
+        const EnvironmentGuard guard({"READSTR_HOME"});
+        qputenv("READSTR_HOME", dir.path().toUtf8());
+        QTest::failOnWarning(QRegularExpression("Binding loop|qrc:/"));
+        Backend backend;
+        QQmlEngine engine;
+        std::unique_ptr<QObject> root = dialogProbe(engine, backend, "UnsubscribeDialog");
+        QVERIFY(root);
+        QObject *dialog = root->property("dialog").value<QObject *>();
+        QVERIFY(dialog);
+        const auto opened = [&] { return dialog->property("opened").toBool(); };
+
+        QVERIFY(QMetaObject::invokeMethod(dialog, "ask", Q_ARG(QVariant, 2), Q_ARG(QVariant, "Second")));
+        QVERIFY(dialog->property("visible").toBool() && !opened());
+        for (const bool there : {false, true}) {
+            if (there)
+                QTRY_VERIFY(opened());
+            emit backend.unsubscribeRefused(1, "First");
+            QCOMPARE(dialog->property("feedId").toInt(), 2);
+            QCOMPARE(dialog->property("feedTitle").toString(), QString("Second"));
+            QVERIFY(!dialog->property("cancelByDefault").toBool());
+        }
+
+        // Closed directly, so no event runs before it is looked at, half way out.
+        QVERIFY(QMetaObject::invokeMethod(dialog, "close"));
+        QVERIFY(dialog->property("visible").toBool() && !opened());
+        emit backend.unsubscribeRefused(1, "First");
+        QTRY_VERIFY(opened());
+        QCOMPARE(dialog->property("feedId").toInt(), 1);
+        QVERIFY(dialog->property("cancelByDefault").toBool());
+
+        // Nor from the one it asks again about.
+        emit backend.unsubscribeRefused(2, "Second");
+        QCOMPARE(dialog->property("feedId").toInt(), 1);
+    }
+
     // Signed in with a key, Tab goes from the npub through the form's
     // buttons to "Stop syncing", Cancel and Sync, and Space or Return on
     // "Stop syncing" asks about the key.
@@ -40900,7 +41237,7 @@ fi
         // behind it, skipped, brings neither back.
         backend.settings()->setFeedRemoteImages(feed, true);
         backend.setUndoBudget(Backend::undoBytes, 100, Backend::snapshotItems);
-        QVERIFY(backend.unsubscribe(id));
+        QVERIFY(backend.unsubscribe(id, true));
         backend.undo();
         QTRY_COMPARE(backend.status(), QString("Unsubscribed from Blog (too large to undo)"));
         QTRY_VERIFY(!backend.canUndo() && !backend.canRedo());
@@ -41091,7 +41428,7 @@ fi
         // One too large to undo.
         backend = std::make_unique<Backend>();
         backend->setUndoBudget(Backend::undoBytes, 100, Backend::snapshotItems);
-        QVERIFY(backend->unsubscribe(again));
+        QVERIFY(backend->unsubscribe(again, true));
         QTRY_COMPARE(backend->status(), QString("Unsubscribed from Blog (too large to undo)"));
         QCOMPARE(Settings().feedRemoteImages(), never);
     }

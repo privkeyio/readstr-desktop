@@ -1265,8 +1265,10 @@ field.
 `Ctrl+Z` keeps the last 100 changes while the window is open, and about
 64 MiB of what they need to be undone: past that, the oldest unsubscribes
 and markings of many articles go first. A feed of more than 32 MiB or 20,000
-articles is unsubscribed with no undo, and so are markings of more than
-about 550,000 articles read, which the status bar says. `Ctrl+Z` and
+articles is unsubscribed with no undo, but the window says so and asks
+first, with Cancel as the default (`readstr unsubscribe` never has an undo,
+nor asks). Markings of more than about 550,000 articles read have no undo
+either, which the status bar says. `Ctrl+Z` and
 `Ctrl+Shift+Z` work in the Filters dialog too, except while typing in its
 pattern field, which keeps them for its own text.
 
