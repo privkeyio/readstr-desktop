@@ -41603,13 +41603,15 @@ fi
         QTRY_COMPARE(window.error(), QString());
         QCOMPARE(window.markAsRead(), QString("on-open"));
 
-        // What the file held is not known.
+        // What the file held is not known. The pane is back at its default
+        // while the file cannot be read, so it tells of the next reading too.
         for (const auto &[mine, theirs] : {std::pair{"on-open", "never"}, std::pair{"never", "on-open"}}) {
             write(path, "{");
             QTRY_VERIFY(window.unreadable());
             QVERIFY(unsaved(mine));
-            write(path, "{\"markAsRead\":\"" + QByteArray(theirs) + "\",\"future\":1}");
-            QTest::qWait(200);
+            QVERIFY(window.showSources());
+            write(path, "{\"showSources\":false,\"markAsRead\":\"" + QByteArray(theirs) + "\"}");
+            QTRY_VERIFY(!window.showSources());
             QCOMPARE(window.markAsRead(), QString("never"));
         }
         // A value of no use there reads as never, so it wins as never does; no
@@ -41626,8 +41628,9 @@ fi
             write(path, "{");
             QTRY_VERIFY(window.unreadable());
             QVERIFY(unsaved(mine));
-            write(path, "{\"future\":1}");
-            QTRY_VERIFY(!window.unreadable());
+            QVERIFY(window.showSources());
+            write(path, "{\"showSources\":false}");
+            QTRY_VERIFY(!window.showSources());
             QCOMPARE(window.markAsRead(), QString(mine));
             QVERIFY(!window.error().isEmpty());
         }
