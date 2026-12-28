@@ -11,7 +11,9 @@ article still marks it read. These things change without a choice of yours:
 - Once no unread article is left in Unread, or in a saved view of unread
   articles, the list empties and says "All caught up". The open article stays in
   the reader. Before, the articles you had read stayed listed until the list
-  was loaded again.
+  was loaded again. They still do in a view with keywords or mute words that
+  stopped searching at 20,000 articles, as there may be more unread ones past
+  those.
 - If the settings file is damaged or cannot be read when Readstr starts, opening
   an article no longer marks it read. See "Settings" below.
 - The list of articles is up to 36 pixels wider, and the article that much
@@ -112,7 +114,7 @@ The article list:
   is loaded again. Once all in it are read, it loads again by itself, to show
   any that came meanwhile or were past the 2,000. If there are none, it says
   "All caught up". Marking the open article unread puts it back. A search keeps
-  what it found.
+  what it found, and so does a view that stopped searching at 20,000 articles.
 - "Save this source as a view…" starts from what the menu has the source show
   and sort by.
 
@@ -129,9 +131,13 @@ Settings:
   starts now means "never" for marking articles read, because it may have said so, and marking
   one read can publish it. So does a value of `markAsRead` that Readstr does not
   know. The other settings go back to their defaults, as before. If the file
-  stops being readable while Readstr runs, the choice stays as it was. "Never"
-  is then saved with the next setting that replaces the file, so choose again
-  once it is mended if you want another.
+  stops being readable while Readstr runs, the choice stays as it was. A setting
+  changed while the file is like that replaces it and saves the choice in use,
+  which is "never" if Readstr started this way, so choose again once it is
+  mended if you want another. `readstr settings set` starts afresh each time, so
+  it then saves "never" even if a window uses another choice, unless it sets
+  `markAsRead` itself. Show, Sort, and showing or hiding the sources in the
+  window leave such a file alone.
 - A settings file that is a link to a file that is gone, or in a directory
   Readstr may not search, now counts as one that cannot be read. Before, it
   counted as missing. With no settings file at all you get the defaults, as
