@@ -96,7 +96,8 @@ The `⋮` menu (`Shift+F10`) has three choices, kept across restarts:
   open then, or never, so that opening it does not mark it, while `M`, the
   button above the article and marking the whole view still do, as do filter
   rules and a sync. It applies from the next article opened, and is in
-  **Settings…** on the `☰` menu too.
+  **Settings…** on the `☰` menu too. An article marked read or unread in another
+  window, or by a command, during the 10 seconds is left as it is.
 
 Show and Sort apply to every source and to a search, where the best matches
 still come first. A saved view has its own: the menu shows those, and a choice
@@ -1067,7 +1068,7 @@ ISO 8601 (`2026-11-19T20:57:14Z`), and anything unknown is `null`.
   "showSources": true, "sortArticles": "newest"}
 
 // readstr version --json
-{"name": "readstr", "version": "0.6.0", "qt": "6.12.0"}
+{"name": "readstr", "version": "0.6.1", "qt": "6.12.0"}
 ```
 
 Article titles, summaries, and links come from the feeds themselves: treat
