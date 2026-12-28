@@ -91,9 +91,10 @@ The `⋮` menu (`Shift+F10`) has three choices, kept across restarts:
 - **Sort**: newest or oldest first. A list holds at most 2,000 articles, those
   that come first, so with the oldest first it shows the oldest 2,000.
 - **Mark as read**: on open, after 10 seconds, if the article is still the one
-  open then, or never, so that only `M`, the button above the article, or
-  marking the whole view does it. It applies from the next article opened, and
-  is in **Settings…** on the `☰` menu too.
+  open then, or never, so that opening it does not mark it, while `M`, the
+  button above the article and marking the whole view still do, as do filter
+  rules and a sync. It applies from the next article opened, and is in
+  **Settings…** on the `☰` menu too.
 
 Show and Sort apply to every source and to a search, where the best matches
 still come first. A saved view has its own: the menu shows those, and a choice
@@ -109,7 +110,8 @@ another source or choice. Once every article in the list is read, it loads again
 by itself, to show any that came meanwhile or were past the 2,000. If there are
 none, it is empty and says **All caught up**, and the open article stays in the reader with
 its buttons and keys; marking it unread puts it back. A search keeps what it
-found.
+found, and so does a view with keywords or mute words that stopped searching at
+20,000 articles (see Saved views), as there may be more unread ones past those.
 
 `Ctrl+F` searches the articles of the selected source: their titles, authors,
 summaries, and text (as the reader shows it, so markup and link addresses
@@ -1057,7 +1059,7 @@ ISO 8601 (`2026-11-19T20:57:14Z`), and anything unknown is `null`.
   "showSources": true, "sortArticles": "newest"}
 
 // readstr version --json
-{"name": "readstr", "version": "0.5.2", "qt": "6.12.0"}
+{"name": "readstr", "version": "0.6.0", "qt": "6.12.0"}
 ```
 
 Article titles, summaries, and links come from the feeds themselves: treat
