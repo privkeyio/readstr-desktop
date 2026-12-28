@@ -7441,6 +7441,288 @@ private slots:
         QTRY_VERIFY(isRead("oldest"));
     }
 
+    // Marking the view read stops the wait only of an open article it marks:
+    // one a search leaves out is still marked once it is over.
+    void backendKeepsWaitingToMarkAnArticleAMarkLeavesOut()
+    {
+        QTemporaryDir dir;
+        const EnvironmentGuard guard({"READSTR_HOME"});
+        qputenv("READSTR_HOME", dir.path().toUtf8());
+        seedLibrary();
+        Store store;
+        QVERIFY(store.open());
+        Backend backend;
+        backend.setMarkReadDelay(500);
+        backend.settings()->setMarkAsRead("after-10s");
+        backend.selectArticle(0);
+        QCOMPARE(backend.articleTitle(), QString("Newest"));
+        backend.setSearchQuery("second");
+        QCOMPARE(backend.articleIndex(), -1);
+        backend.markViewRead();
+        QTRY_COMPARE(backend.status(), QString("Marked 1 articles read"));
+        QTRY_VERIFY(backend.articleRead());
+        QTRY_VERIFY(readStates(store).value("newest").first);
+    }
+
+    // Show or the source chosen while marks wait to be written lists what it
+    // would once they are.
+    void backendListsWhatIsChosenWhileMarksAreQueued()
+    {
+        QTemporaryDir dir;
+        const EnvironmentGuard guard({"READSTR_HOME"});
+        qputenv("READSTR_HOME", dir.path().toUtf8());
+        const qint64 second = seedLibrary().second;
+        Store store;
+        QVERIFY(store.open());
+        QVERIFY(store.setStarred(articleIdOf(store, "newest"), true));
+        Backend backend;
+        ArticleModel &articles = *backend.articles();
+        backend.settings()->setMarkAsRead("never");
+        // The library locked, so that nothing is written until `act` is done.
+        const auto whileQueued = [&store](const std::function<void()> &act) {
+            return store.transaction([&act] {
+                act();
+                return true;
+            });
+        };
+
+        // The open article, shown as unread until its mark is written.
+        backend.setSearchQuery("second");
+        backend.selectArticle(0);
+        QCOMPARE(backend.articleTitle(), QString("Second A"));
+        QVERIFY(whileQueued([&] {
+            backend.markViewRead();
+            backend.setArticleShow("unread");
+        }));
+        QTRY_COMPARE(backend.status(), QString("Marked 1 articles read"));
+        QCOMPARE(titlesOf(&articles), QStringList());
+        QCOMPARE(backend.articleTitle(), QString("Second A"));
+        QVERIFY(backend.articleRead());
+        // And as read until an undo is.
+        QVERIFY(whileQueued([&] {
+            backend.undo();
+            backend.setArticleShow("read");
+        }));
+        QTRY_COMPARE(backend.status(), QString("Undid: marked 1 articles read"));
+        QCOMPARE(titlesOf(&articles), QStringList{"Second B"});
+        QVERIFY(!backend.articleRead());
+
+        // One opened after the choice keeps its place as any does.
+        backend.setArticleShow("all");
+        backend.selectArticle(0);
+        ParsedItem late;
+        late.guid = "late";
+        late.title = "Second late";
+        late.published = QDateTime(QDate(2026, 2, 1), QTime(12, 0), QTimeZone::UTC);
+        QCOMPARE(store.saveItems(second, {late}), 1);
+        backend.settings()->setMarkAsRead("on-open");
+        QVERIFY(whileQueued([&] {
+            backend.markViewRead();
+            backend.setArticleShow("unread");
+            backend.selectArticle(0);
+        }));
+        QCOMPARE(backend.articleTitle(), QString("Second late"));
+        QTRY_COMPARE(backend.status(), QString("Marked 1 articles read"));
+        QTRY_VERIFY(readStates(store).value("late").first);
+        QCOMPARE(titlesOf(&articles), QStringList{"Second late"});
+
+        // Stars, for the starred.
+        backend.setSearchQuery({});
+        backend.setArticleShow("all");
+        const int starred = backend.sources()->rowOf(SourceModel::Kind::Starred);
+        const auto openNamed = [&](const QString &title) {
+            backend.selectSource(backend.sources()->rowOf(SourceModel::Kind::All));
+            backend.selectArticle(int(titlesOf(&articles).indexOf(title)));
+        };
+        openNamed("Newest");
+        QStringList listed;
+        QVERIFY(whileQueued([&] {
+            backend.toggleStar();
+            backend.selectSource(starred);
+            listed = titlesOf(&articles);
+        }));
+        QCOMPARE(listed, QStringList());
+        QTRY_COMPARE(backend.sources()->row(starred).count, 0);
+        QCOMPARE(titlesOf(&articles), QStringList());
+        openNamed("Oldest");
+        QVERIFY(whileQueued([&] {
+            backend.toggleStar();
+            backend.selectSource(starred);
+        }));
+        QTRY_COMPARE(backend.sources()->row(starred).count, 1);
+        QCOMPARE(titlesOf(&articles), QStringList{"Oldest"});
+    }
+
+    // The open article keeps its place when it is marked, or a mark of it
+    // undone, after Show was chosen while a bulk mark waits to be written.
+    void backendKeepsAnArticleMarkedSinceShowWasChosen()
+    {
+        QTemporaryDir dir;
+        const EnvironmentGuard guard({"READSTR_HOME"});
+        qputenv("READSTR_HOME", dir.path().toUtf8());
+        seedLibrary();
+        Store store;
+        QVERIFY(store.open());
+        Backend backend;
+        backend.settings()->setMarkAsRead("never");
+        backend.setSearchQuery("second");
+        backend.selectArticle(0);
+        QCOMPARE(backend.articleTitle(), QString("Second A"));
+        // The library locked, so that nothing is written until `act` is done.
+        const auto afterShow = [&](const QString &show, const std::function<void()> &act) {
+            return store.transaction([&] {
+                backend.markFilterMatchesRead("no such rule");
+                backend.setArticleShow(show);
+                act();
+                return true;
+            });
+        };
+
+        QVERIFY(afterShow("unread", [&] { backend.toggleRead(); }));
+        QTRY_COMPARE(backend.status(), QString("Marked 0 articles read"));
+        QTRY_VERIFY(readStates(store).value("second-a").first);
+        QCOMPARE(titlesOf(backend.articles()), QStringList{"Second A"});
+        QCOMPARE(backend.articleIndex(), 0);
+
+        // The undo of the bulk mark comes first, as it was made last.
+        QVERIFY(afterShow("read", [&] {
+            backend.undo();
+            backend.undo();
+        }));
+        QTRY_COMPARE(backend.status(), QString("Undid: marked an article read"));
+        QVERIFY(!backend.articleRead());
+        QCOMPARE(titlesOf(backend.articles()), (QStringList{"Second A", "Second B"}));
+
+        QVERIFY(afterShow("unread", [&] { backend.markViewRead(); }));
+        QTRY_COMPARE(backend.status(), QString("Marked 1 articles read"));
+        QVERIFY(backend.articleRead());
+        QCOMPARE(titlesOf(backend.articles()), QStringList{"Second A"});
+        QCOMPARE(backend.articleIndex(), 0);
+    }
+
+    // Articles marked unread keep their places in a list of read ones, so
+    // marking the view read marks them, the open one or not, and no others.
+    void backendMarksTheUnreadRowsOfAReadListRead()
+    {
+        QTemporaryDir dir;
+        const EnvironmentGuard guard({"READSTR_HOME"});
+        qputenv("READSTR_HOME", dir.path().toUtf8());
+        seedLibrary();
+        seedViews({savedView("words", {{"readState", "read"},
+                                       {"keywords", QJsonObject{{"include", QJsonArray{"older", "second"}}}}})});
+        Store store;
+        QVERIFY(store.open());
+        for (const char *guid : {"older", "oldest"})
+            QVERIFY(store.setRead(articleIdOf(store, guid), true));
+        Backend backend;
+        backend.settings()->setMarkAsRead("never");
+        for (const bool words : {false, true}) {
+            // Also once a scan for the words was cut short.
+            backend.setViewScanLimitForTests(words ? 2 : Backend::maxViewScanned);
+            if (words)
+                backend.selectSource(backend.sources()->rowOfView("words"));
+            else
+                backend.setArticleShow("read");
+            const QStringList listed = titlesOf(backend.articles());
+            QCOMPARE(listed, (words ? QStringList{"Older", "Second B"} : QStringList{"Older", "Second B", "Oldest"}));
+            backend.selectArticle(0);
+            backend.toggleRead();
+            QTRY_VERIFY(unreadIs(store, 3));
+            // The open one. Waited for in the library, as the status may say
+            // so already.
+            backend.markViewRead();
+            QTRY_VERIFY(readStates(store).value("older").first);
+            QTRY_COMPARE(backend.status(), QString("Marked 1 articles read"));
+            // The scan leaves the open one out, so it is cut short sooner.
+            if (words)
+                backend.setViewScanLimitForTests(1);
+            backend.undo();
+            QTRY_COMPARE(backend.status(), QString("Undid: marked 1 articles read"));
+            QVERIFY(unreadIs(store, 3));
+            // One left for another.
+            backend.selectArticle(1);
+            QCOMPARE(titlesOf(backend.articles()), listed);
+            QVERIFY(!backend.articles()->at(0).read);
+            backend.markViewRead();
+            QTRY_COMPARE(backend.status(), QString("Marked 1 articles read"));
+            QVERIFY(readStates(store).value("older").first);
+            QVERIFY(unreadIs(store, 2));
+            QVERIFY(backend.articles()->at(0).read);
+        }
+    }
+
+    // Articles no longer starred keep their places in Starred too, so marking
+    // it read marks them, and an undo puts them back.
+    void backendMarksTheUnstarredRowsOfStarredRead()
+    {
+        QTemporaryDir dir;
+        const EnvironmentGuard guard({"READSTR_HOME"});
+        qputenv("READSTR_HOME", dir.path().toUtf8());
+        seedLibrary();
+        Store store;
+        QVERIFY(store.open());
+        for (const char *guid : {"newest", "second-a", "older"})
+            QVERIFY(store.setStarred(articleIdOf(store, guid), true));
+        Backend backend;
+        backend.settings()->setMarkAsRead("never");
+        const int starred = backend.sources()->rowOf(SourceModel::Kind::Starred);
+        backend.selectSource(starred);
+        const QStringList listed{"Newest", "Second A", "Older"};
+        QCOMPARE(titlesOf(backend.articles()), listed);
+        for (int row = 0; row < 2; ++row) {
+            backend.selectArticle(row);
+            backend.toggleStar();
+        }
+        QTRY_COMPARE(backend.sources()->row(starred).count, 1);
+        backend.selectArticle(2);
+        QCOMPARE(titlesOf(backend.articles()), listed);
+        backend.markViewRead();
+        QTRY_COMPARE(backend.status(), QString("Marked 3 articles read"));
+        const auto states = readStates(store);
+        QVERIFY(states.value("newest").first && states.value("second-a").first && states.value("older").first);
+        QVERIFY(!states.value("oldest").first);
+        backend.undo();
+        QTRY_COMPARE(backend.status(), QString("Undid: marked 3 articles read"));
+        QVERIFY(unreadIs(store, 4));
+    }
+
+    // An article another process marked shows so in its row as in the reader
+    // once it is opened.
+    void backendShowsAnOutsideMarkInTheRowOpened()
+    {
+        QTemporaryDir dir;
+        const EnvironmentGuard guard({"READSTR_HOME"});
+        qputenv("READSTR_HOME", dir.path().toUtf8());
+        seedLibrary();
+        Store store;
+        QVERIFY(store.open());
+        Backend backend;
+        backend.settings()->setMarkAsRead("never");
+        const ArticleModel &articles = *backend.articles();
+        QVERIFY(store.setRead(articleIdOf(store, "newest"), true));
+        QVERIFY(store.setStarred(articleIdOf(store, "newest"), true));
+        QVERIFY(store.setRead(articleIdOf(store, "second-b"), false));
+        backend.selectArticle(0);
+        QVERIFY(backend.articleRead() && backend.articleStarred());
+        QVERIFY(articles.at(0).read && articles.at(0).starred);
+        backend.selectArticle(3);
+        QCOMPARE(backend.articleTitle(), QString("Second B"));
+        QVERIFY(!backend.articleRead());
+        QVERIFY(!articles.at(3).read);
+
+        // The last unread ones of a list, which is then as read as if they
+        // had been marked here.
+        backend.selectSource(backend.sources()->rowOf(SourceModel::Kind::Unread));
+        QCOMPARE(articles.rowCount(), 4);
+        for (const char *guid : {"second-a", "older", "second-b", "oldest"})
+            QVERIFY(store.setRead(articleIdOf(store, guid), true));
+        for (int row = 0; row < 4; ++row)
+            backend.selectArticle(row);
+        QCOMPARE(articles.rowCount(), 0);
+        QCOMPARE(backend.articleTitle(), QString("Oldest"));
+        QVERIFY(backend.articleRead());
+    }
+
     // The three are kept in the settings, where a value they do not take
     // reads as the default, or as never for when to mark as read, and which
     // `readstr settings set` refuses.
@@ -41531,24 +41813,27 @@ fi
         QVERIFY(neverUnsaved());
         const QString error = window.error();
         QCOMPARE(Settings(path).takeFeedRemoteImages(a), std::optional<bool>(true));
-        QTest::qWait(200);
+        // Each waited for by the pane, so that the file is known to be read.
+        QVERIFY(window.showSources());
+        Settings(path).setShowSources(false);
+        QTRY_VERIFY(!window.showSources());
         QCOMPARE(window.feedRemoteImages(), (QJsonObject{{a, false}}));
         QCOMPARE(window.feedSaveError(a), error);
         // The file deleted and made again, or its entries of no use.
         QVERIFY(QFile::remove(path));
-        QTest::qWait(200);
-        write(path, "{\"loadRemoteImages\":null,\"feedRemoteImages\":[]}");
-        QTest::qWait(200);
+        QTRY_VERIFY(window.showSources());
+        write(path, "{\"showSources\":false,\"loadRemoteImages\":null,\"feedRemoteImages\":[]}");
+        QTRY_VERIFY(!window.showSources());
         QVERIFY(!window.loadRemoteImages());
         QCOMPARE(window.feedSaveError(a), error);
         window.setFeedRemoteImages(b, true);
         QVERIFY2(window.error().isEmpty(), qPrintable(window.error()));
-        QCOMPARE(readObject(path), (QJsonObject{{"loadRemoteImages", false},
+        QCOMPARE(readObject(path), (QJsonObject{{"showSources", false}, {"loadRemoteImages", false},
                                                 {"feedRemoteImages", QJsonObject{{a, false}, {b, true}}}}));
 
         write(path, always);
         QVERIFY(neverUnsaved());
-        // Waited for by the pane, so that the removal is known to be read.
+        QVERIFY(window.showSources());
         write(path, "{\"showSources\":false}");
         QTRY_VERIFY(!window.showSources());
         QCOMPARE(window.feedSaveError(a), window.error());
@@ -41663,15 +41948,17 @@ fi
         QTRY_VERIFY(window.unreadable());
         QVERIFY(QFile::remove(path));
         QTRY_VERIFY(!window.unreadable());
-        write(path, "{\"future\":1," + off);
-        QTest::qWait(200);
+        // Waited for by the pane, so that the file is known to be read.
+        QVERIFY(window.showSources());
+        write(path, "{\"showSources\":false,\"future\":1," + off);
+        QTRY_VERIFY(!window.showSources());
         QVERIFY(window.loadRemoteImages());
         QVERIFY(window.loadRemoteImagesFor(a));
         QCOMPARE(window.error(), error);
         window.setFeedRemoteImages("https://b.invalid/feed", false);
         QVERIFY2(window.error().isEmpty(), qPrintable(window.error()));
         QCOMPARE(readObject(path),
-                 (QJsonObject{{"future", 1}, {"loadRemoteImages", true},
+                 (QJsonObject{{"showSources", false}, {"future", 1}, {"loadRemoteImages", true},
                               {"feedRemoteImages", QJsonObject{{a, true}, {"https://b.invalid/feed", false}}}}));
 
         // What an unreadable file held when the write failed is not known,
@@ -47109,6 +47396,7 @@ fi
 
         click(rowOf("category", "category", "News"));
         QCOMPARE(backend.selectedCategory(), QString("News"));
+        QCOMPARE(find("viewTitle")->property("text").toString(), QString("News"));
         QTest::keyClick(loaded.window, Qt::Key_F2);
         QTRY_VERIFY(categoryDialog->property("opened").toBool());
         QTRY_VERIFY(name->hasActiveFocus());

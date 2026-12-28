@@ -596,6 +596,7 @@ void Backend::setArticleSort(const QString &sort) {
 
 void Backend::showChosen() {
     m_keepListed = showsRead(m_article.read);
+    m_keepUnsettled = m_bulkMarks > 0;
     sortChosen();
 }
 
@@ -623,6 +624,17 @@ void Backend::followReadFlags() {
         // Read again rather than emptied: there may be unread ones past
         // viewLimit, or saved since.
         loadArticles();
+    }
+}
+
+void Backend::bulkMarkDone() {
+    --m_bulkMarks;
+    if (!m_keepUnsettled)
+        return;
+    m_keepUnsettled = m_bulkMarks > 0;
+    if (auto article = m_store.article(m_article.id)) {
+        applyPending(*article);
+        m_keepListed = showsRead(article->read);
     }
 }
 
@@ -786,11 +798,12 @@ void Backend::reloadCounts() {
 void Backend::loadArticles() {
     QList<Article> list;
     bool capped = false;
+    const ArticleFilter filter = currentFilter();
     if (m_storeOpen) {
         // Taken before the list, so marking the view read never reaches an
         // article that arrived after it was shown.
         m_viewLastId = m_store.counts().value_or(LibraryCounts{}).lastId;
-        list = m_store.articles(currentFilter(), &capped, &m_viewScanned);
+        list = m_store.articles(filter, &capped, &m_viewScanned);
         if (!m_store.lastError().isEmpty())
             setStatus(tr("Cannot read the library: %1").arg(m_store.lastError()), true);
     }
@@ -810,8 +823,9 @@ void Backend::loadArticles() {
         }
     }
     // The library may not have the flags as shown yet.
-    list.removeIf([this](const Article &article) {
-        return !showsRead(article.read) && !(m_keepListed && article.id == m_article.id);
+    list.removeIf([this, &filter](const Article &article) {
+        return (!showsRead(article.read) || (filter.starredOnly && !article.starred))
+               && !(m_keepListed && article.id == m_article.id);
     });
     if (list.size() == 1 && list.first().id == m_article.id && list.first().read && emptiesOnceRead()) {
         m_keepListed = false;
@@ -1281,7 +1295,10 @@ void Backend::selectArticle(int row) {
     m_markRead.stop();
     m_articleIndex = row;
     m_keepListed = true;
+    m_keepUnsettled = false;
     showArticle(*article);
+    // Another process may have marked it since it was listed.
+    showFlags(article->id, article->read, article->starred);
     const QString when = m_settings.markAsRead();
     if (!article->read && when == QLatin1String("on-open")) {
         saveFlags(*article, true, article->starred, tr("Cannot mark the article read: %1"));
@@ -1351,7 +1368,10 @@ void Backend::saveFlags(const Article &before, bool read, bool starred, const QS
     pending.read = read;
     pending.starred = starred;
     pending.readChanged = pending.readChanged || readChanged;
+    pending.starredChanged = pending.starredChanged || starredChanged;
     ++pending.writes;
+    if (readChanged && id == m_article.id)
+        m_keepUnsettled = false;
     showFlags(id, read, starred);
     // The worker takes writes in order, so each only needs what it changes.
     writeOnWorker(
@@ -1364,7 +1384,7 @@ void Backend::saveFlags(const Article &before, bool read, bool starred, const QS
             return 1;
         },
         failure,
-        [this, id, failure, readChanged, finished](const WriteResult &result) {
+        [this, id, failure, readChanged, starredChanged, finished](const WriteResult &result) {
             if (!result.error.isEmpty())
                 setStatus(failure.arg(result.error), true);
             else if (readChanged && !result.skipped)
@@ -1372,12 +1392,13 @@ void Backend::saveFlags(const Article &before, bool read, bool starred, const QS
             if (finished)
                 finished(result.error.isEmpty() && !result.skipped);
             const auto pending = m_pendingFlags.find(id);
-            bool toggle = false, reread = readChanged;
+            bool toggle = false, reread = readChanged, restarred = starredChanged;
             if (pending != m_pendingFlags.end()) {
                 if (--pending->writes > 0)
                     return;
                 toggle = pending->toggleRead;
                 reread = pending->readChanged;
+                restarred = pending->starredChanged;
                 m_pendingFlags.erase(pending);
             }
             // The library has the flags asked for now, or the old ones back
@@ -1392,8 +1413,11 @@ void Backend::saveFlags(const Article &before, bool read, bool starred, const QS
                 return;
             }
             // An undo, or a write that failed, can have an article belong
-            // in a list it had left.
-            if (reread && articleShow() != QLatin1String("all") && showsRead(saved->read) && m_articles.rowOf(id) < 0)
+            // in a list it had left, and so can one a list read before it was
+            // written.
+            const bool starredOnly = currentFilter().starredOnly;
+            if (((reread && articleShow() != QLatin1String("all")) || (restarred && starredOnly))
+                && showsRead(saved->read) && (saved->starred || !starredOnly) && m_articles.rowOf(id) < 0)
                 loadArticles();
             // M pressed while an undo's guess was shown toggles the flag the
             // library has.
@@ -1504,6 +1528,7 @@ void Backend::restoreStar(qint64 id, bool starred, bool undo, const std::shared_
 void Backend::restoreReads(const std::shared_ptr<const QList<ReadChange>> &changes, bool undo,
                            const std::shared_ptr<UndoState> &state, const Finished &finished) {
     const QString failure = undoFailure(undo);
+    ++m_bulkMarks;
     writeOnWorker(
         [changes, undo, readsPending = readsPublishedFor()](Store &store) {
             const int restored = store.restoreReadStates(*changes, undo);
@@ -1513,6 +1538,7 @@ void Backend::restoreReads(const std::shared_ptr<const QList<ReadChange>> &chang
         },
         failure,
         [this, failure, finished, undo](const WriteResult &result) {
+            bulkMarkDone();
             if (!result.error.isEmpty())
                 setStatus(failure.arg(result.error), true);
             else if (result.changed > 0)
@@ -1869,9 +1895,18 @@ void Backend::markViewRead() {
     if (!m_storeOpen)
         return;
     // So undoing this before it has reached the window leaves the open
-    // article unread.
-    m_markRead.stop();
+    // article unread. One the list leaves out is not marked.
+    if (m_articleIndex >= 0) {
+        m_markRead.stop();
+        m_keepUnsettled = false;
+    }
     ArticleFilter filter = currentFilter();
+    // One marked unread keeps its place in a list of read ones, as one no
+    // longer starred does in Starred.
+    for (int row = m_articles.nextUnread(-1); row >= 0; row = m_articles.nextUnread(row))
+        if (const Article &article = m_articles.at(row);
+            filter.readOnly || (filter.starredOnly && !article.starred))
+            filter.alsoIds << article.id;
     filter.scannedIds = m_viewScanned;
     const qint64 upToId = m_viewLastId;
     const QString failure = tr("Cannot mark the view read: %1");
@@ -1880,6 +1915,7 @@ void Backend::markViewRead() {
     auto count = std::make_shared<qsizetype>(0);
     auto overflow = std::make_shared<bool>(false);
     const auto command = pushReadsUndo(changes, count);
+    ++m_bulkMarks;
     writeOnWorker(
         [filter, upToId, changes, overflow, maxChanges = maxReadChanges(), readsPending = readsPublishedFor(),
          state = command->state](Store &store) {
@@ -1893,6 +1929,7 @@ void Backend::markViewRead() {
         },
         failure,
         [this, failure, changes, count, overflow, command](const WriteResult &result) {
+            bulkMarkDone();
             // The worker is done with the list until an undo.
             *count = changes->size();
             const bool tooLarge = keepReadsUndo(command, *count, *overflow);
@@ -4060,6 +4097,7 @@ void Backend::markFilterMatchesRead(const QString &ruleId) {
     auto count = std::make_shared<qsizetype>(0);
     auto overflow = std::make_shared<bool>(false);
     const auto command = pushReadsUndo(changes, count);
+    ++m_bulkMarks;
     writeOnWorker(
         [ruleId, changes, overflow, maxChanges = maxReadChanges(), readsPending = readsPublishedFor(),
          quitting = m_quitting, state = command->state](Store &store) {
@@ -4077,6 +4115,7 @@ void Backend::markFilterMatchesRead(const QString &ruleId) {
         },
         failure,
         [this, failure, changes, count, overflow, command](const WriteResult &result) {
+            bulkMarkDone();
             // The worker is done with the list until an undo; the batches
             // written before a failure can be undone too.
             *count = changes->size();

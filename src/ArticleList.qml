@@ -51,6 +51,7 @@ Rectangle {
         switch (backend.sourceKind) {
         case "unread": return qsTr("Unread")
         case "starred": return qsTr("Starred")
+        case "category":
         case "feed":
         case "view": return backend.sourceTitle
         case "tag": return "#" + backend.sourceTitle

@@ -698,8 +698,9 @@ private:
         bool readGuessed = false;
         // M was pressed while `read` was a guess.
         bool toggleRead = false;
-        // Any of the writes changes `read`, not only `starred`.
+        // Whether any of the writes changes `read`, or `starred`.
         bool readChanged = false;
+        bool starredChanged = false;
     };
     // Tells an action, or its undo or redo, whether its write was saved.
     using Finished = std::function<void(bool ok)>;
@@ -884,6 +885,8 @@ private:
     // Lists again when a read flag just shown has the open article belong
     // in the list it had left, or leaves nothing unread in it.
     void followReadFlags();
+    // A bulk mark, or an undo or redo of one, is written, or failed.
+    void bulkMarkDone();
     void showArticle(const Article &article);
     // Shows the open video's thumbnail, from the cache or once it is
     // fetched, when images are shown and it is not the one already shown.
@@ -1058,6 +1061,13 @@ private:
     // longer belongs there. Not once articleShow() changed to leave it out,
     // or emptiesOnceRead(); then it comes back only when it belongs again.
     bool m_keepListed = true;
+    // The bulk marks not written yet, and whether Show was chosen since, by
+    // the flag the open article had before them, so that m_keepListed is set
+    // again once they are; not if it was since marked on its own or with the
+    // view, as it then keeps its place. A rule's mark or a bulk undo made
+    // since is not told apart from one made before, and may drop it.
+    int m_bulkMarks = 0;
+    bool m_keepUnsettled = false;
     // Marks the article m_markReadId read when it ends, if it is still open.
     QTimer m_markRead;
     qint64 m_markReadId = 0;

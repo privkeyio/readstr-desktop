@@ -284,6 +284,9 @@ struct ArticleFilter {
     // Only the articles of the feeds in the category of this name, as the
     // library keeps it; empty for any.
     QString category = {};
+    // Marked by markRead() too, as alsoId is: the unread articles a list
+    // still shows though they no longer belong in it.
+    QList<qint64> alsoIds = {};
 };
 
 // The categories and tags of some feeds, and the categories of some names
