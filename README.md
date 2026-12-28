@@ -31,9 +31,10 @@ Everything needed comes with Omarchy (`qmake6`, `make`, a C++ compiler,
 Qt's base, declarative, SVG, and Wayland modules, SQLite 3.43 or later with
 FTS5, which Qt's SQLite driver uses for the library and its search, and `mpv`
 for videos)
-except the packages for Nostr and filters, and for building against
+except the packages for Nostr, filters and WebP images, and for building against
 Wayland's protocols: `sudo pacman -S qt6-websockets libsecp256k1 qrencode re2
-wayland-protocols` (`openssl`, whose libcrypto does the NIP-44
+wayland-protocols qt6-imageformats` (the last reads WebP images as Readstr
+runs; `openssl`, whose libcrypto does the NIP-44
 encryption of a remote signer, is already part of Arch; RE2 matches the
 regular expressions of keyword filters; `wayland`, whose libwayland asks the
 compositor for mpv's security context, below, comes with Qt's Wayland
@@ -73,8 +74,9 @@ a feed to refresh it, move it to a category, edit its tags, set whether its
 articles load remote images, or unsubscribe (and, for a Nostr author, to
 open their profile on njump.me or copy their npub), a category's heading or
 a tag to rename or delete it, or a saved view to edit, move, or delete it;
-the `☰` menu has refresh, mark the view read, OPML import and export, Sync
-with Nostr, Filters, and new saved views.
+the `☰` menu has refresh, mark the view read, copy the article's link, undo
+and redo, OPML import and export, Sync with Nostr, Sync now, Filters, new
+saved views, show or hide the sources, Settings, and the keyboard shortcuts.
 
 The buttons in the pane headers do what their tips say, keys included. Above
 the sources: refresh all feeds, which turns while they refresh, add a feed,
@@ -349,7 +351,7 @@ invisible character such as a zero-width space, or a run of spaces, or
 over 256 characters, or more than 100 tags on one feed, as the web app's
 list takes them. The spaces around a name are trimmed, and of tags that
 show the same (as the Tags section lists them) a feed keeps the first.
-Only what is typed anew is checked: a category there already, even one an
+Only what is typed anew, and the tags an OPML import brings, is checked: a category there already, even one an
 OPML file named in a way that could not be typed here, can be picked for a
 feed, and the tags a feed has, from the web app or from here, are kept as
 they are, unchecked, where the list is saved with them left as it showed
@@ -370,7 +372,12 @@ mark of a feed the list leaves out (one another device unsubscribed from,
 one on the local network, or one whose address is too long) goes too, as
 no list from here will carry it: the change stays here, unpublished. A category name over 256 characters, as an OPML file can
 have, goes out cut to 256, and the feeds stay in the category they have.
-The categories also go into an exported OPML file as its folders.
+The categories also go into an exported OPML file as its folders, and the
+tags as each feed's `category` attribute, but for a tag that attribute cannot
+hold, such as one with a comma in it. An import reads both, for the feeds it
+adds: one already here keeps its category and tags. Tags that could not be typed
+here, entries that start with a slash (OPML's folder paths), and those past 100
+a feed or about 20,000 bytes of the subscription list in all are left out.
 
 The tags and the categories' colors and icons are those of the npub they
 were pulled or changed under, even after "Stop syncing": signing in again
@@ -949,7 +956,7 @@ those that take `--json` print one line of JSON whose shape is stable (below).
 | `readstr read ID...`, `unread ID...` | Mark articles read or unread |
 | `readstr star ID...`, `unstar ID...` | Star or unstar articles |
 | `readstr count [--json]` | Print the number of unread articles, as All articles shows it, for the bar widget and scripts; opens the library read-only, prints 0 when there is none yet, and exits 1 until the window has updated one an upgrade left behind |
-| `readstr import FILE.opml [--json]` | Add the feeds in an OPML file; folders become categories |
+| `readstr import FILE.opml [--json]` | Add the feeds in an OPML file; folders become categories, and the tags in `category` attributes become the feeds' tags |
 | `readstr export [FILE]` | Write the subscriptions as OPML to FILE, or to stdout |
 | `readstr sync login NPUB [--drop-views]` | Sync with an npub or nprofile from now on (public key only); exits 1 when the saved views belong to another npub, or the categories and tags hold its changes not published yet, unless `--drop-views` removes them, mute words and unpublished edits included |
 | `readstr sync logout` | Stop syncing and forget what was pulled for the npub |
@@ -959,6 +966,7 @@ those that take `--json` print one line of JSON whose shape is stable (below).
 | `readstr settings set KEY VALUE` | Change a setting, such as `readstr settings set loadRemoteImages true`; a running window picks it up at once. `feedRemoteImages` takes a JSON object of feed URLs to `true` (always load images) or `false` (never), replacing every feed's choice, `showSources` is whether the window shows its sources pane, `showArticles` (`all`, `unread`, or `read`) and `sortArticles` (`newest` or `oldest`) are what its lists show, and `markAsRead` (`on-open`, `after-10s`, or `never`) is when opening an article marks it read |
 | `readstr play [--] URL` | Play an http(s) video in mpv behind the proxy described under Nostr, until mpv exits, refusing without Landlock; what the window's Play runs |
 | `readstr version [--json]`, `readstr --version` | Print the version |
+| `readstr help`, `readstr --help` | List the commands and their options |
 
 ```sh
 readstr subscribe https://hnrss.org/frontpage
@@ -1005,8 +1013,8 @@ ISO 8601 (`2026-11-19T20:57:14Z`), and anything unknown is `null`.
 [{"id": 1, "url": "…", "title": "…", "status": "updated", "new": 3, "error": null}]
 
 // readstr import FILE.opml --json ("unsupported" counts entries that are neither
-// an http(s) feed nor a valid npub)
-{"added": 12, "skipped": 2, "unsupported": 1}
+// an http(s) feed nor a valid npub, "tags" the tags given to the feeds added)
+{"added": 12, "skipped": 2, "unsupported": 1, "tags": 5}
 
 // readstr sync --json ("added", "skipped", and "unsupported" count the remote
 // subscriptions added, already here, and left out (neither an http(s) feed nor a
@@ -1020,7 +1028,7 @@ ISO 8601 (`2026-11-19T20:57:14Z`), and anything unknown is `null`.
 // readstr views --json (in the web app's order: each view as the web app
 // publishes it, "exclude" its mute words, which stay on this machine,
 // "unsupported" the rules left out here, and "listable" false for a view of
-// a feed, category, or tags, which lists nothing here)
+// one feed or one category, which lists nothing here)
 [{"id": "1732040000000-k3j9", "name": "Morning", "icon": "☀", "order": 0,
   "source": {"kind": "all"}, "readState": "unread", "sort": "newest",
   "keywords": {"include": ["rust"]}, "exclude": [], "unsupported": [],
