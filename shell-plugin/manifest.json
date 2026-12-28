@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "id": "readstr",
   "name": "Readstr",
-  "version": "0.5.2",
+  "version": "0.6.0",
   "author": "Readstr",
   "description": "Unread articles in Readstr",
   "kinds": [

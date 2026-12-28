@@ -1,25 +1,44 @@
-# v0.5.2
+# v0.6.0
 
-The eighth release of Readstr for Omarchy, a native desktop feed reader built
-with C++ and Qt Quick. It has one fix: some relays refuse a sync's request
-because it asks for too many things at once (Nostr calls them filters; they are
-not your keyword filters). Such a relay from your relay list or nprofile is now
-asked in smaller requests, so that refusal alone no longer keeps your saved
-views and read articles from being published. `readstr version` reports 0.5.2.
+The ninth release of Readstr for Omarchy, a native desktop feed reader built
+with C++ and Qt Quick. The article list has a menu, `⋮`, to show only unread or
+only read articles, to put the oldest first, and to choose when opening an
+article marks it read. `readstr version` reports 0.6.0.
+
+Until you choose otherwise, the lists show and sort as before, and opening an
+article still marks it read. These things change without a choice of yours:
+
+- Once no unread article is left in Unread, or in a saved view of unread
+  articles, the list empties and says "All caught up". The open article stays in
+  the reader. Before, the articles you had read stayed listed until the list
+  was loaded again.
+- If the settings file is damaged or cannot be read when Readstr starts, opening
+  an article no longer marks it read. See "Settings" below.
+- The list of articles is up to 36 pixels wider, and the article that much
+  narrower, in a window narrower than about 990 pixels, or 1,250 with the
+  sources hidden. The smallest window is still 760 by 460.
+- `readstr settings` lists three more settings, with `--json` too.
 
 **Quit Readstr before you update, or restart it right after.** A window left
-running stays the version it was, and syncs by its old rules. From 0.4.1 or
-later the library is not affected: 0.5.2 uses the same schema (26), so there is
-nothing to update, and those versions can still open it afterwards. From 0.5.1
-nothing else changes. But a window or `readstr` command of 0.5.0 or earlier that
-is still running does not take the lock that Readstr has taken since 0.5.1 to
-change the settings, so if both change a setting at the same moment, one of the
-changes can be lost. A window of 0.4.1 or earlier also still forgets a feed's
-"Never" when you unsubscribe in it.
+running stays the version it was. From 0.4.1 or later the library is not
+affected: 0.6.0 uses the same schema (26), so there is nothing to update, and
+those versions can still open it afterwards. But 0.5.2 and earlier do not know
+the new choices: they keep them in the settings file, and still mark an article
+read as soon as you open it, even if you chose "Never automatically". If you
+have Readstr publish your read articles, they publish that too. This goes for
+an older window left running and for going back to an older version.
 
-From 0.5.0 or earlier, the
+A window left running of 0.5.1 or earlier also syncs by its old rules. A window
+or `readstr` command of 0.5.0 or earlier that is still running does not take the
+lock that Readstr has taken since 0.5.1 to change the settings, so if both
+change a setting at the same moment, one of the changes can be lost. A window of
+0.4.1 or earlier also still forgets a feed's "Never" when you unsubscribe in it.
+
+From 0.5.1 or earlier, the
+[0.5.2 release notes](https://github.com/privkeyio/readstr-desktop/releases/tag/v0.5.2)
+list what else changed in sync, and from 0.5.0 or earlier, the
 [0.5.1 release notes](https://github.com/privkeyio/readstr-desktop/releases/tag/v0.5.1)
-list what else changed in sync and in how settings are saved.
+list what changed before that in sync and in how settings are saved.
 
 **From 0.4.1 or earlier: if "Load remote images" is on, or a feed is set to
 "Always" load them, Readstr now also fetches feed icons,** as it has since
@@ -36,7 +55,7 @@ Readstr keeps its address in its settings file; the
 [0.5.0 release notes](https://github.com/privkeyio/readstr-desktop/releases/tag/v0.5.0)
 say how to remove it, and list what else changed in that release.
 
-From 0.4.0 or earlier, the first time 0.5.2 opens a library it moves it to
+From 0.4.0 or earlier, the first time 0.6.0 opens a library it moves it to
 schema version 26, as every release since 0.4.1 has. What a window left running
 does then depends on its version:
 
@@ -64,27 +83,59 @@ library afterwards, saying it "was written by a newer readstr". If you may
 want to go back to one of them, close Readstr and copy
 `~/.local/share/readstr` before you upgrade.
 
-## Changes since v0.5.1
+## Changes since v0.5.2
 
-Sync:
+The article list:
 
-- A relay from your nprofile or your NIP-65 relay list that says a sync's
-  request has more filters than it takes is asked again with half as many at
-  a time, down to one. strfry says `invalid number of filters: 4`, where 4 is
-  how many Readstr sent. Before, such a relay was not asked again and counted
-  as not having answered, so for as long as it refused, your saved views and
-  read articles were not published, and the Sync dialog could keep showing
-  "Cannot publish to Nostr". The subscription list was not held back.
-- Kinds such a relay says it does not serve are left out, as since 0.5.1, and
-  are not published to it.
-- All the requests of a sync to such a relay share the time one request has:
-  15 seconds, or about 4 once another relay has answered. Asking again does not
-  hold a sync up for longer, but a slow relay that needs many requests may still
-  not finish in time, and then holds them back as before.
+- The `⋮` button above the articles, or `Shift+F10`, opens a menu with three
+  choices, which Readstr remembers:
+  - **Show**: all articles, unread only, or read only.
+  - **Sort**: newest or oldest first. A list still holds at most 2,000
+    articles, so with the oldest first it shows the oldest 2,000.
+  - **Mark as read**: on open, which is the default; after 10 seconds, if the
+    article is still the one open; or never automatically, so that opening an
+    article does not mark it, while `M`, the button above the article and
+    marking the whole view read still do, as do filter rules and a sync.
+    A change applies from the next article you open.
+- Show and Sort are one choice for every source and for a search in it, where
+  the best matches still come first. The Unread source always shows unread
+  articles, so Show is off there.
+- A saved view has its own order, and its own choice of read or unread. The menu
+  shows those, and what you choose there holds until you leave the view. It does
+  not change the view, here or in the web app.
+- While a list shows or sorts by something other than its source's own, the `⋮`
+  button is in the accent colour, and the line under the title says what was
+  chosen.
+- Marking everything in the view read (`Ctrl+Shift+A`) marks only what Show
+  lists, those past the 2,000 included.
+- In a list of unread articles, those you read keep their places until the list
+  is loaded again. Once all in it are read, it loads again by itself, to show
+  any that came meanwhile or were past the 2,000. If there are none, it says
+  "All caught up". Marking the open article unread puts it back. A search keeps
+  what it found.
+- "Save this source as a view…" starts from what the menu has the source show
+  and sort by.
 
-This was tested with stand-in relays that answer in strfry's words, not with
-the public relays themselves. A default relay, or one in `READSTR_RELAYS`, is
-not asked again this way: see "Sync" under "Known issues".
+Settings:
+
+- **Settings…** on the `☰` menu has "Mark as read" too, and the version of
+  Readstr at its foot. It scrolls when the window is too short for it.
+- `readstr settings` lists the choices as `showArticles` (`all`, `unread`, or
+  `read`), `sortArticles` (`newest` or `oldest`), and `markAsRead` (`on-open`,
+  `after-10s`, or `never`). `readstr settings set markAsRead never` changes one,
+  and a running window follows. They do not change what `readstr articles` lists,
+  and do not sync.
+- A settings file that is there but damaged, or that cannot be read, when Readstr
+  starts now means "never" for marking articles read, because it may have said so, and marking
+  one read can publish it. So does a value of `markAsRead` that Readstr does not
+  know. The other settings go back to their defaults, as before. If the file
+  stops being readable while Readstr runs, the choice stays as it was. "Never"
+  is then saved with the next setting that replaces the file, so choose again
+  once it is mended if you want another.
+- A settings file that is a link to a file that is gone, or in a directory
+  Readstr may not search, now counts as one that cannot be read. Before, it
+  counted as missing. With no settings file at all you get the defaults, as
+  before.
 
 ## What it does
 
@@ -96,6 +147,9 @@ not asked again this way: see "Sync" under "Known issues".
   shortcut, `F10` opens the menu, and `F9` hides the sources.
   The window follows the Omarchy theme and language as they change, in
   English, Danish, Portuguese, Brazilian Portuguese, and Russian.
+- Lists all articles, only unread, or only read ones, newest or oldest first,
+  and marks an article read when you open it, after 10 seconds, or only when you
+  say so.
 - Shows articles as a strict subset of HTML, with no scripts, styles, frames,
   or forms. Images in articles, and the thumbnails of videos, are not loaded
   unless you ask for them, per article (`I`), per feed (its right-click menu),
@@ -128,7 +182,7 @@ not asked again this way: see "Sync" under "Known issues".
 - Ships a bar widget for the Omarchy shell that shows the unread count and
   opens Readstr when clicked.
 
-See [README.md](https://github.com/privkeyio/readstr-desktop/blob/v0.5.2/README.md)
+See [README.md](https://github.com/privkeyio/readstr-desktop/blob/v0.6.0/README.md)
 for the details and the limits of each feature.
 
 ## Requirements
@@ -163,9 +217,9 @@ Readstr is not in the Omarchy package repository yet, so
 the package from the release's source code with makepkg:
 
 ```sh
-curl -L -o readstr-desktop-0.5.2.tar.gz https://github.com/privkeyio/readstr-desktop/archive/refs/tags/v0.5.2.tar.gz
-tar -xzf readstr-desktop-0.5.2.tar.gz
-cd readstr-desktop-0.5.2/pkgbuild
+curl -L -o readstr-desktop-0.6.0.tar.gz https://github.com/privkeyio/readstr-desktop/archive/refs/tags/v0.6.0.tar.gz
+tar -xzf readstr-desktop-0.6.0.tar.gz
+cd readstr-desktop-0.6.0/pkgbuild
 makepkg -si
 ```
 
@@ -201,7 +255,7 @@ The bar widget:
 The library:
 
 - 0.3.0 and older do not check for a newer library once they are running, so
-  one left open keeps writing after 0.5.2 has upgraded it. Quit it, or restart
+  one left open keeps writing after 0.6.0 has upgraded it. Quit it, or restart
   it. Articles it saved in between keep the old search words and filter
   results.
 
@@ -324,15 +378,15 @@ The window:
   its pages name one elsewhere, or when that file is of a kind Readstr does not
   read, such as SVG, or an ICO file that holds only bitmaps of 256 colours or
   fewer.
-- When the window could not save a choice about remote images, it can still
-  save it later over a newer one in these cases: the newer choice is the one
-  the settings file already held, so that making it again with `readstr
-  settings set` changes nothing there; the file could not be read when the save
-  failed, and the newer choice is not "Never"; or the unsaved choice is
-  "Never", and the newer one puts the feed back to "Default". If the file could
-  not be read, a "Never" in it also wins when it is the older one. Restart
-  Readstr after such an error, and check the choice. For "Load remote images"
-  itself, off counts as "Never".
+- When the window could not save a choice about remote images, or about when to
+  mark articles read, it can still save it later over a newer one in these
+  cases: the newer choice is the one the settings file already held, so that
+  making it again with `readstr settings set` changes nothing there; the file
+  could not be read when the save failed, and the newer choice is not "Never";
+  or the unsaved choice is "Never" for a feed's images, and the newer one puts
+  the feed back to "Default". If the file could not be read, a "Never" in it also
+  wins when it is the older one. Restart Readstr after such an error, and check
+  the choice. For "Load remote images" itself, off counts as "Never".
 - Settings cannot be saved in a directory whose file system does not support
   `flock`, as some network file systems do not. A change in the window then
   lasts until you close it, and `readstr settings set` fails. 0.5.0 could save
