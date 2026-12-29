@@ -11823,7 +11823,8 @@ private slots:
     }
 
     // An open article's wait to be marked read that ends while an unsubscribe
-    // later refused is on its way starts over, unless it was stopped before.
+    // later refused is on its way starts over, unless it was stopped before, or
+    // by a change of the setting meanwhile, even one changed back.
     void backendRefusedUnsubscribeWaitsToMarkReadAgain()
     {
         QTemporaryDir dir;
@@ -11849,9 +11850,10 @@ private slots:
         connect(&backend, &Backend::articleChanged, &backend,
                 [&] { shownRead = shownRead || backend.articleRead(); });
 
-        enum { Stopped, ChangedElsewhere, Counting };
-        for (const int wait : {Stopped, ChangedElsewhere, Counting}) {
-            // Only the timer the unsubscribe finds counting is short.
+        enum { Stopped, SettingChanged, ChangedElsewhere, Counting };
+        for (const int wait : {Stopped, SettingChanged, ChangedElsewhere, Counting}) {
+            // Short only while the unsubscribe is held, and once what the
+            // refusal left was checked.
             backend.setMarkReadDelay(60000);
             backend.selectArticle(backend.articles()->rowOf(id));
             QCOMPARE(backend.articleId(), id);
@@ -11872,14 +11874,24 @@ private slots:
                 backend.setMarkReadDelay(delay);
                 if (!backend.unsubscribe(first))
                     return false;
+                if (wait == SettingChanged) {
+                    backend.settings()->setMarkAsRead("never");
+                    backend.settings()->setMarkAsRead("after-10s");
+                }
                 QTest::qWait(3 * delay);
                 hidden = !backend.articleId() && refused.isEmpty();
+                backend.setMarkReadDelay(60000);
                 return wait != ChangedElsewhere || (store.setRead(id, true) && store.setRead(id, false));
             }));
             QVERIFY(hidden);
             QTRY_COMPARE(refused.size(), 1);
             QCOMPARE(backend.articleId(), id);
-            if (wait == Stopped) {
+            QVERIFY(!shownRead);
+            QVERIFY(!isRead());
+            QCOMPARE(written(), wait == ChangedElsewhere ? before + 2 : before);
+            // Starts a timer that is counting over, and no other.
+            backend.setMarkReadDelay(delay);
+            if (wait == Stopped || wait == SettingChanged) {
                 QTest::qWait(3 * delay);
                 QVERIFY(!shownRead);
                 QCOMPARE(written(), before);

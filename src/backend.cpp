@@ -163,7 +163,11 @@ Backend::Backend(FilePicker *picker, QObject *parent)
     });
     // It applies from the next article opened, so one marked unread by hand
     // stays so.
-    connect(&m_settings, &Settings::markAsReadChanged, &m_markRead, &QTimer::stop);
+    connect(&m_settings, &Settings::markAsReadChanged, this, [this] {
+        m_markRead.stop();
+        // Nor does a refused unsubscribe start it again.
+        m_markReadId = 0;
+    });
     connect(&m_settings, &Settings::showArticlesChanged, this, [this] {
         const SourceModel::Kind kind = m_sources.row(m_sourceIndex).kind;
         if (kind != SourceModel::Kind::Unread && kind != SourceModel::Kind::View)
