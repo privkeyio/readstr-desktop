@@ -11822,6 +11822,80 @@ private slots:
         QVERIFY(!backend.canUndo());
     }
 
+    // An open article's wait to be marked read that ends while an unsubscribe
+    // later refused is on its way starts over, unless it was stopped before.
+    void backendRefusedUnsubscribeWaitsToMarkReadAgain()
+    {
+        QTemporaryDir dir;
+        const EnvironmentGuard guard({"READSTR_HOME"});
+        qputenv("READSTR_HOME", dir.path().toUtf8());
+        const qint64 first = seedLibrary().first;
+        Store store;
+        QVERIFY(store.open());
+        const qint64 id = articleIdOf(store, "older");
+        const auto written = [&store, id] {
+            qint64 count = 0;
+            return store.readState(id, &count) ? count : -1;
+        };
+        const auto isRead = [&store, id] { return store.readState(id).value_or(ReadState{}).read; };
+        const int delay = 200;
+        Backend backend;
+        backend.setUndoBudget(Backend::undoBytes, Backend::snapshotBytes, 2);
+        backend.settings()->setMarkAsRead("after-10s");
+        QSignalSpy refused(&backend, &Backend::unsubscribeRefused);
+        // Whether the article was ever shown read, even if only until the
+        // library turned the mark down.
+        bool shownRead = false;
+        connect(&backend, &Backend::articleChanged, &backend,
+                [&] { shownRead = shownRead || backend.articleRead(); });
+
+        enum { Stopped, ChangedElsewhere, Counting };
+        for (const int wait : {Stopped, ChangedElsewhere, Counting}) {
+            // Only the timer the unsubscribe finds counting is short.
+            backend.setMarkReadDelay(60000);
+            backend.selectArticle(backend.articles()->rowOf(id));
+            QCOMPARE(backend.articleId(), id);
+            QVERIFY(!backend.articleRead());
+            qint64 before = written();
+            if (wait == Stopped) {
+                backend.toggleRead();
+                backend.toggleRead();
+                before += 2;
+                QTRY_COMPARE(written(), before);
+                QVERIFY(!backend.articleRead());
+            }
+            shownRead = false;
+            refused.clear();
+            bool hidden = false;
+            // Holds the worker until the wait is over.
+            QVERIFY(store.transaction([&] {
+                backend.setMarkReadDelay(delay);
+                if (!backend.unsubscribe(first))
+                    return false;
+                QTest::qWait(3 * delay);
+                hidden = !backend.articleId() && refused.isEmpty();
+                return wait != ChangedElsewhere || (store.setRead(id, true) && store.setRead(id, false));
+            }));
+            QVERIFY(hidden);
+            QTRY_COMPARE(refused.size(), 1);
+            QCOMPARE(backend.articleId(), id);
+            if (wait == Stopped) {
+                QTest::qWait(3 * delay);
+                QVERIFY(!shownRead);
+                QCOMPARE(written(), before);
+            } else if (wait == ChangedElsewhere) {
+                QTRY_VERIFY(shownRead);
+                QTRY_VERIFY(!backend.articleRead());
+                QCOMPARE(written(), before + 2);
+            } else {
+                QTRY_COMPARE(written(), before + 1);
+                QVERIFY(isRead());
+                QVERIFY(backend.articleRead());
+            }
+            QCOMPARE(isRead(), wait == Counting);
+        }
+    }
+
     // The dialog says when an unsubscribe cannot be undone, and then Return
     // cancels, which changes nothing; one that can be undone is asked about
     // as ever, Return confirming.

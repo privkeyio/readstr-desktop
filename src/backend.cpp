@@ -2165,6 +2165,7 @@ void Backend::removeSubscription(qint64 feedId, const QString &title, const QStr
     const Article open = m_article.feedId == feedId ? m_article : Article{};
     const bool keepListed = m_keepListed;
     const qint64 imagesFor = m_imagesFor;
+    const bool markLater = open.id && open.id == m_markReadId && m_markRead.isActive();
     ++m_removing[feedId];
     m_unsubscribed.insert(feedId);
     reloadLibrary();
@@ -2189,7 +2190,7 @@ void Backend::removeSubscription(qint64 feedId, const QString &title, const QStr
         },
         failure,
         [this, feedId, title, failure, finished, undoable, refused, selected, open, keepListed, imagesFor,
-         selections = m_sourceSelections](const WriteResult &result) {
+         markLater, selections = m_sourceSelections](const WriteResult &result) {
             if (--m_removing[feedId] <= 0)
                 m_removing.remove(feedId);
             if (!result.error.isEmpty() || result.skipped) {
@@ -2220,6 +2221,11 @@ void Backend::removeSubscription(qint64 feedId, const QString &title, const QStr
                 renderArticle();
                 emit sourceChanged();
                 loadArticles();
+                // Its wait to be marked read may have ended while it was
+                // away, marking nothing.
+                if (markLater && !m_markRead.isActive() && m_article.id == m_markReadId && !m_article.read
+                    && m_settings.markAsRead() == QLatin1String("after-10s"))
+                    m_markRead.start();
             }
             emit unsubscribeRefused(feedId, title);
         },
