@@ -1062,6 +1062,12 @@ QString plainText(const QString &html, InlineTags inlineTags) {
 
 QString decodeEntities(const QString &text) { return decodeEntitiesWith(text, decodeEntity); }
 
+QString replaceReferences(const QString &text, const std::function<QString(const QString &reference)> &replacement) {
+    return decodeEntitiesWith(text, [&replacement](const QString &name) {
+        return decodeEntity(name).isNull() ? QString() : replacement(QLatin1Char('&') + name + QLatin1Char(';'));
+    });
+}
+
 QString decodeAddedLatin1Entities(const QString &text) {
     // The names decodeEntity() knew before it learned all of HTML 4's
     // Latin-1 ones. Every name it knows besides these is one of those it

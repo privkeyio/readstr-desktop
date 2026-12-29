@@ -19,6 +19,19 @@ namespace {
 // convert and lay out on the GUI thread, so the cut is left where it is.
 constexpr qsizetype maxHtmlLength = 8 * 1024 * 1024;
 
+// The dialect the reader shows.
+constexpr auto features =
+    QTextDocument::MarkdownFeatures(QTextDocument::MarkdownDialectGitHub | QTextDocument::MarkdownNoHTML);
+
+// The part of `markdown` the reader shows, never ending in half of a
+// surrogate pair.
+QString shownPart(const QString &markdown) {
+    QString text = markdown.left(Markdown::maxInputLength);
+    if (markdown.size() > Markdown::maxInputLength && text.back().isHighSurrogate())
+        text.chop(1);
+    return text;
+}
+
 bool isBlank(QChar character) { return character == ' ' || character == '\t'; }
 
 // How many characters a list marker ("-", "*", "+", "1.", "1)") at `at`
@@ -147,14 +160,10 @@ QString toRichText(const QString &markdown, const Sanitizer::Images &images) {
     // Qt writes an empty paragraph for nothing at all.
     if (markdown.trimmed().isEmpty())
         return {};
-    QString text = markdown.left(maxInputLength);
     const bool cut = markdown.size() > maxInputLength;
-    // Never half of a surrogate pair.
-    if (cut && !text.isEmpty() && text.back().isHighSurrogate())
-        text.chop(1);
     // Once, before both the scan and the parse, so the two count the same
     // lines.
-    text = normalizedLineEndings(text);
+    const QString text = normalizedLineEndings(shownPart(markdown));
     const QString ellipsis = QLatin1String("<p>") + QChar(0x2026) + QLatin1String("</p>");
 
     if (!withinCaps(text)) {
@@ -165,8 +174,7 @@ QString toRichText(const QString &markdown, const Sanitizer::Images &images) {
     }
 
     InertDocument document;
-    document.setMarkdown(text, QTextDocument::MarkdownFeatures(QTextDocument::MarkdownDialectGitHub
-                                                               | QTextDocument::MarkdownNoHTML));
+    document.setMarkdown(text, features);
     // Qt's HTML drops a whole run of text with U+FFFC in it, written or by
     // reference, taking it for an object, so the reader and the rules would
     // miss words the search finds. In a run that is no image it is U+FFFD,
@@ -234,6 +242,64 @@ QString toRichText(const QString &markdown, const Sanitizer::Images &images) {
     const QString html = Sanitizer::toRichText(document.toHtml(), QUrl(), options).trimmed();
     // The sanitizer ends in the same ellipsis when it cut the HTML short.
     return cut && !html.endsWith(ellipsis) ? html + ellipsis : html;
+}
+
+QString withLiteralReferences(const QString &input) {
+    const QString markdown = shownPart(input);
+    // Qt's own parser says which references it leaves as written: each is
+    // numbered, as a reference to a private-use character of its own, and
+    // those spelled out in the document, and not decoded there, are the
+    // literal ones. The text can spell a mark out itself, but not decode
+    // one: its own characters of that plane are replaced in the copy parsed,
+    // and its references to them are numbered too. The shortest reference is
+    // 4 characters, so one plane is enough. A mark can be longer than its
+    // reference, so a link label near md4c's limit may read otherwise here.
+    constexpr uint firstMark = 0xF0000;
+    static_assert(maxInputLength / 4 <= 0x10000, "each reference has a five-digit mark");
+    uint count = 0;
+    QString unmarked = markdown;
+    for (qsizetype i = 0; i + 1 < unmarked.size(); ++i)
+        if (unmarked.at(i).unicode() >= 0xDB80 && unmarked.at(i).unicode() <= 0xDBBF
+            && unmarked.at(i + 1).isLowSurrogate())
+            unmarked[i] = unmarked[i + 1] = QChar(0xE000);
+    const QString marked = FeedParser::replaceReferences(unmarked, [&count](const QString &) {
+        return QStringLiteral("&#x%1;").arg(firstMark + count++, 0, 16);
+    });
+    if (!count)
+        return markdown;
+    // Past the caps the reader shows the Markdown's lines as they are.
+    const bool plain = !withinCaps(markdown);
+    QList<bool> literal(count, plain), decoded(count, false);
+    if (!plain) {
+        InertDocument document;
+        document.setMarkdown(normalizedLineEndings(marked), features);
+        const auto find = [&literal, &decoded, count](const QString &shown) {
+            for (qsizetype i = 0; i + 1 < shown.size(); ++i)
+                if (shown.at(i).isHighSurrogate() && shown.at(i + 1).isLowSurrogate()) {
+                    const uint mark = QChar::surrogateToUcs4(shown.at(i), shown.at(i + 1));
+                    if (mark >= firstMark && mark - firstMark < count)
+                        decoded[mark - firstMark] = true;
+                }
+            const QLatin1String opener("&#x");
+            for (qsizetype at = shown.indexOf(opener); at >= 0; at = shown.indexOf(opener, at + 1)) {
+                bool ok = false;
+                const uint mark = QStringView(shown).mid(at + 3, 5).toUInt(&ok, 16);
+                if (ok && mark >= firstMark && mark - firstMark < count)
+                    literal[mark - firstMark] = true;
+            }
+        };
+        find(document.toPlainText());
+        // An image's description is no part of the document's text.
+        for (const QTextFormat &format : document.allFormats())
+            if (format.isImageFormat())
+                find(format.stringProperty(QTextFormat::ImageAltText));
+    }
+    uint index = 0;
+    return FeedParser::replaceReferences(markdown, [&](const QString &reference) {
+        const bool written = literal.at(index) && !decoded.at(index);
+        ++index;
+        return written ? QLatin1String("&amp;") + QStringView(reference).mid(1) : reference;
+    });
 }
 
 QString start(const QString &markdown, qsizetype length) {
