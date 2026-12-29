@@ -221,8 +221,8 @@ public:
     // About how much memory the undo and redo history may hold in all, the
     // feeds unsubscribed and the read changes it keeps to undo with: past
     // it, the oldest of those go first. A feed of more than snapshotBytes,
-    // or snapshotItems articles, is unsubscribed with no undo, which also
-    // keeps its restore, one transaction, short.
+    // or snapshotItems articles, is unsubscribed with no undo, once the user
+    // was told so, which also keeps its restore, one transaction, short.
     static constexpr qsizetype undoBytes = 64 * 1024 * 1024;
     static constexpr qsizetype snapshotBytes = 32 * 1024 * 1024;
     static constexpr int snapshotItems = 20000;
@@ -357,7 +357,12 @@ public:
     Q_INVOKABLE void markViewRead();
     Q_INVOKABLE void addFeed(const QString &address);
     Q_INVOKABLE void clearAddError();
-    Q_INVOKABLE bool unsubscribe(qint64 feedId);
+    // Unsubscribes, unless the feed is too large to undo that: then it stays
+    // and unsubscribeRefused() asks for the user's word, `withoutUndo`.
+    Q_INVOKABLE bool unsubscribe(qint64 feedId, bool withoutUndo = false);
+    // Has unsubscribeTooLarge() tell if unsubscribing could not be undone.
+    // Only a forewarning: the feed can grow before it is unsubscribed.
+    Q_INVOKABLE void checkUnsubscribe(qint64 feedId);
     Q_INVOKABLE void refreshAll();
     Q_INVOKABLE void refreshFeed(qint64 feedId);
     // Syncs with the npub or nprofile `text` from now on and pulls at once;
@@ -614,6 +619,8 @@ signals:
     void filtersChanged();
     void statusChanged();
     void undoChanged();
+    void unsubscribeTooLarge(qint64 feedId);
+    void unsubscribeRefused(qint64 feedId, const QString &title);
     void viewsChanged();
     // The library's unread count, as All articles shows it, is now `unread`;
     // main() tells the Omarchy bar widget, so it need not wait to poll. Sent
@@ -796,8 +803,9 @@ private:
     // within the snapshot budget, and puts it back from there. The feed's
     // own choice of remote images, by its `url`, goes with it into
     // `images`, and comes back with it, unless it is Never, which stays in
-    // the settings (Settings::takeFeedRemoteImages()).
-    void removeSubscription(qint64 feedId, const QString &title, const QString &url,
+    // the settings (Settings::takeFeedRemoteImages()). A feed past the
+    // budget stays, with what the window showed of it, unless `withoutUndo`.
+    void removeSubscription(qint64 feedId, const QString &title, const QString &url, bool withoutUndo,
                             const std::shared_ptr<FeedSnapshot> &snapshot,
                             const std::shared_ptr<std::optional<bool>> &images,
                             const std::shared_ptr<UndoState> &state, const Finished &finished);

@@ -418,10 +418,14 @@ public:
     qint64 addFeed(const QString &url, const QString &title, const QString &category = {}, bool *created = nullptr);
     // With `snapshot`, keeps what it deletes there first, in the same
     // transaction, unless that is more than `maxBytes` or `maxItems`
-    // articles: the feed is deleted all the same, and `snapshot` left empty.
+    // articles: the feed is deleted all the same, and `snapshot` left empty,
+    // or with `refused`, which says so, it fails and the feed is kept.
     bool removeFeed(qint64 id, FeedSnapshot *snapshot = nullptr,
                     qsizetype maxBytes = std::numeric_limits<qsizetype>::max(),
-                    int maxItems = std::numeric_limits<int>::max());
+                    int maxItems = std::numeric_limits<int>::max(), bool *refused = nullptr);
+    // Whether removeFeed() would keep the feed within that budget, were it
+    // called now; nullopt on an error. Reads no further than the budget.
+    std::optional<bool> snapshotFits(qint64 id, qsizetype maxBytes, int maxItems);
     // Puts a feed removeFeed() deleted back, with its items as they were,
     // as a subscription made now: its created_at is now, so a subscription
     // list published since, marking it deleted, does not keep it off the
@@ -853,6 +857,9 @@ private:
     // the account `pubkey` only, failing when it is not the one set.
     bool updateSyncAccount(const QString &pubkey, const QString &assignments, const QVariantList &values);
     qint64 categoryId(const QString &name);
+    // Reads what removeFeed() keeps of the feed. Past the budget, reading
+    // stops, `tooLarge` is set, and `taken` is not all of it.
+    bool readSnapshot(qint64 id, qsizetype maxBytes, int maxItems, FeedSnapshot *taken, bool *tooLarge);
     // The owner of the tags and category styles (subscriptions_owner), its
     // pubkey empty when there is none, or null, with why in lastError(),
     // when it cannot be read, a failed step too.

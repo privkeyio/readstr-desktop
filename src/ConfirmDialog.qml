@@ -12,12 +12,33 @@ Dialog {
     property string message: ""
     property string confirmText: ""
     property string confirmObjectName: ""
+    // For what cannot be undone: Cancel has the keyboard from the start, and
+    // Return or Enter cancels unless Tab has taken it to `confirmText`, which
+    // stays off until the question has been up long enough to be `seen`, so
+    // no click or key meant for what was there before confirms it.
+    property bool cancelByDefault: false
+    property bool seen: false
 
     signal confirmed()
 
     function confirm() {
         confirmed()
         close()
+    }
+
+    function focusCancel() {
+        if (cancelByDefault && visible)
+            cancelButton.forceActiveFocus(Qt.TabFocusReason)
+    }
+
+    onOpened: focusCancel()
+    onOpenedChanged: seen = false
+    onCancelByDefaultChanged: {
+        seen = false
+        // Asking next about what can be undone, Return confirms again.
+        if (!cancelByDefault)
+            cancelButton.focus = false
+        focusCancel()
     }
 
     parent: Overlay.overlay
@@ -67,17 +88,21 @@ Dialog {
 
     // Once for a held key, and not while the dialog comes or goes, so a
     // Return that closed it from Cancel does not confirm as it fades.
-    Shortcut { sequences: ["Return", "Enter"]; enabled: dialog.opened; autoRepeat: false; context: Qt.ApplicationShortcut; onActivated: dialog.confirm() }
+    Shortcut { sequences: ["Return", "Enter"]; enabled: dialog.opened; autoRepeat: false; context: Qt.ApplicationShortcut; onActivated: dialog.cancelByDefault ? dialog.close() : dialog.confirm() }
+
+    Timer { interval: 500; running: dialog.opened && dialog.cancelByDefault; onTriggered: dialog.seen = true }
 
     footer: DialogButtonBox {
         background: null
         DialogButton {
+            id: cancelButton
             text: qsTr("Cancel")
             onClicked: dialog.close()
         }
         DialogButton {
             objectName: dialog.confirmObjectName
             text: dialog.confirmText
+            enabled: !dialog.cancelByDefault || dialog.seen
             onClicked: dialog.confirm()
         }
     }
