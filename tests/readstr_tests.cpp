@@ -12345,6 +12345,215 @@ private slots:
         QCOMPARE(rawCount(path, "SELECT COUNT(*) FROM items WHERE is_read = 1"), 0);
     }
 
+    // Articles are rendered for the index and the filter rules before
+    // saveItems() and restoreFeed() take the write lock, each only when it
+    // is new or changed, and the flags stored are right for each revision.
+    void itemsAreRenderedWithNoWriteLockHeld()
+    {
+        QTemporaryDir dir;
+        const QString path = dir.path() + "/readstr.db";
+        Store store;
+        QVERIFY2(store.open(path), qPrintable(store.lastError()));
+        using namespace KeywordFilter;
+        QVERIFY(store.setFilterRules({filterRule("spam text", Target::Any)}));
+        const qint64 feed = store.addFeed("https://a.invalid/feed", "A");
+        const auto item = [](const QString &guid, const QString &content, const QString &address = {},
+                             qint64 revision = 0) {
+            ParsedItem item;
+            item.guid = item.title = guid;
+            item.content = content;
+            item.address = address;
+            item.revision = revision;
+            return item;
+        };
+        const auto flags = [&](const char *guid) {
+            return rawCount(path, QString("SELECT filter_flags FROM items WHERE guid = '%1'").arg(guid));
+        };
+        // The markup parts the words but in the text the reader shows.
+        const QString spam = "Some sp**am** text", ham = "Some h**am** text";
+
+        QSqlDatabase probe = QSqlDatabase::addDatabase("QSQLITE", "renderProbe");
+        const auto closeProbe = qScopeGuard([&] {
+            probe = {};
+            QSqlDatabase::removeDatabase("renderProbe");
+        });
+        probe.setDatabaseName(path);
+        probe.setConnectOptions("QSQLITE_BUSY_TIMEOUT=0");
+        QVERIFY(probe.open());
+        int renders = 0, locked = 0;
+        Store::renderHook = [&] {
+            ++renders;
+            QSqlQuery query(probe);
+            if (!query.exec("BEGIN IMMEDIATE"))
+                ++locked;
+            else
+                query.exec("ROLLBACK");
+        };
+        const auto unhook = qScopeGuard([] { Store::renderHook = nullptr; });
+        const QList<ParsedItem> first{item("a1", spam, "30023:abc:a", 1), item("b1", ham, "30023:abc:b", 1),
+                                      item("html-spam", "<p>Some sp<b>am</b> text</p>"),
+                                      item("html-ham", "<p>Some ham text</p>")};
+        QCOMPARE(store.saveItems(feed, first), 2);
+        QCOMPARE(locked, 0);
+        // Two for a Markdown article, one for its index and one for the rule.
+        QCOMPARE(renders, 6);
+        QCOMPARE(flags("a1"), int(Outcome::Hidden));
+        QCOMPARE(flags("b1"), 0);
+        QCOMPARE(flags("html-spam"), int(Outcome::Hidden));
+        QCOMPARE(flags("html-ham"), 0);
+
+        // Nothing new.
+        renders = 0;
+        QCOMPARE(store.saveItems(feed, first), 0);
+        QCOMPARE(renders, 0);
+
+        // Newer revisions, one superseded within the batch, an article twice
+        // with one text, and one sent back as the library has it after
+        // another text.
+        QCOMPARE(store.saveItems(feed, {item("a2", ham, "30023:abc:a", 2), item("b3", spam, "30023:abc:b", 3),
+                                        item("b2", ham, "30023:abc:b", 2), item("twice", "<p>Some spam text</p>"),
+                                        item("twice", "<p>Some spam text</p>"), item("html-ham", "<p>spam text</p>"),
+                                        item("html-ham", "<p>Some ham text</p>")}),
+                 0);
+        QCOMPARE(locked, 0);
+        QCOMPARE(renders, 7);
+        QCOMPARE(rawCount(path, "SELECT COUNT(*) FROM items"), 5);
+        QCOMPARE(flags("a2"), 0);
+        QCOMPARE(flags("b3"), int(Outcome::Hidden));
+        QCOMPARE(flags("twice"), int(Outcome::Hidden));
+        QCOMPARE(flags("html-ham"), 0);
+        QCOMPARE(searchTitles(store, "ham"), QStringList{"html-ham"});
+
+        FeedSnapshot snapshot;
+        QVERIFY(store.removeFeed(feed, &snapshot));
+        renders = 0;
+        QVERIFY2(store.restoreFeed(snapshot), qPrintable(store.lastError()));
+        QCOMPARE(locked, 0);
+        QCOMPARE(renders, 7);
+        QCOMPARE(flags("a2"), 0);
+        QCOMPARE(flags("b3"), int(Outcome::Hidden));
+
+        // An article changed by another connection once rendering is done is
+        // rendered under the lock, and what is sent is stored all the same.
+        Store::filteredBeginHook = [&] {
+            rawExec(path, "UPDATE items SET content = 'other', filter_flags = 0 WHERE guid = 'html-spam'");
+        };
+        const auto unhookBegin = qScopeGuard([] { Store::filteredBeginHook = nullptr; });
+        QCOMPARE(store.saveItems(feed, first.mid(2, 1)), 0);
+        QCOMPARE(locked, 1);
+        QCOMPARE(flags("html-spam"), int(Outcome::Hidden));
+    }
+
+    // An item sent with no address whose guid another connection gives a
+    // Markdown article, once the item is rendered but before the write lock
+    // is taken, is indexed and filtered as the Markdown that row holds.
+    void anItemIsReadAsTheRowItIsWrittenToHasIt()
+    {
+        QTemporaryDir dir;
+        const QString path = dir.path() + "/readstr.db";
+        Store store, other;
+        QVERIFY2(store.open(path), qPrintable(store.lastError()));
+        QVERIFY(other.open(path));
+        using namespace KeywordFilter;
+        QVERIFY(store.setFilterRules({filterRule("spam text", Target::Content)}));
+        const qint64 feed = store.addFeed("https://a.invalid/feed", "A");
+        ParsedItem item;
+        item.guid = item.title = "one";
+        // HTML would lose the tag and keep the asterisks.
+        item.content = "Some sp**am** text <kept>";
+        ParsedItem article = item;
+        article.content = "other";
+        article.address = "30023:abc:one";
+        article.revision = 1;
+        int begins = 0, inserted = 0;
+        Store::filteredBeginHook = [&] {
+            // The save below calls this too.
+            if (++begins == 1)
+                inserted = other.saveItems(feed, {article});
+        };
+        const auto unhook = qScopeGuard([] { Store::filteredBeginHook = nullptr; });
+        QCOMPARE(store.saveItems(feed, {item}), 0);
+        QCOMPARE(inserted, 1);
+        QCOMPARE(rawCount(path, "SELECT COUNT(*) FROM items WHERE address = '30023:abc:one'"), 1);
+        QCOMPARE(rawCount(path, "SELECT filter_flags FROM items"), int(Outcome::Hidden));
+        QCOMPARE(indexed(path, "kept"), 1);
+    }
+
+    void rulesSavedBeforeTheWriteDecideItsFlags_data()
+    {
+        using KeywordFilter::Action;
+        QTest::addColumn<bool>("restore");
+        QTest::addColumn<int>("changes");
+        QTest::addColumn<Action>("action");
+        QTest::newRow("saved once") << false << 1 << Action::Hide;
+        QTest::newRow("saved each time") << false << 9 << Action::Hide;
+        QTest::newRow("restored once") << true << 1 << Action::Hide;
+        QTest::newRow("restored each time") << true << 9 << Action::Hide;
+        QTest::newRow("marked read once") << false << 1 << Action::MarkRead;
+        QTest::newRow("marked read each time") << false << 9 << Action::MarkRead;
+    }
+
+    // Rules another connection saves once the articles are worked out, but
+    // before the write lock is taken, decide the flags written, even when
+    // they change every time (Store::beginFiltered()).
+    void rulesSavedBeforeTheWriteDecideItsFlags()
+    {
+        QFETCH(bool, restore);
+        QFETCH(int, changes);
+        QFETCH(KeywordFilter::Action, action);
+        QTemporaryDir dir;
+        const QString path = dir.path() + "/readstr.db";
+        Store store, other;
+        QVERIFY2(store.open(path), qPrintable(store.lastError()));
+        QVERIFY(other.open(path));
+        using namespace KeywordFilter;
+        const bool marks = action == Action::MarkRead;
+        QVERIFY(store.setFilterRules({filterRule("first", Target::Content, Type::Contains, action)}));
+        const qint64 feed = store.addFeed("https://a.invalid/feed", "A");
+        QList<ParsedItem> items;
+        for (const char *word : {"first", "last"}) {
+            for (const char *address : {"", "30023:abc:"}) {
+                ParsedItem item;
+                item.guid = item.title = QString(address) + word;
+                item.content = QString("the ") + word + " word";
+                if (*address) {
+                    item.address = item.guid;
+                    item.revision = 1;
+                }
+                items << item;
+            }
+        }
+        FeedSnapshot snapshot;
+        if (restore) {
+            QCOMPARE(store.saveItems(feed, items), 2);
+            QVERIFY(store.removeFeed(feed, &snapshot));
+        }
+        int begins = 0, markedRead = 0;
+        bool saved = true;
+        Store::filteredBeginHook = [&] {
+            // A rule more each time, as the same rules again change nothing.
+            if (++begins <= changes)
+                saved = saved
+                        && other.setFilterRules({filterRule("last", Target::Content, Type::Contains, action),
+                                                 filterRule(QString("none%1").arg(begins), Target::Content)});
+        };
+        const auto unhook = qScopeGuard([] { Store::filteredBeginHook = nullptr; });
+        if (restore)
+            QVERIFY2(store.restoreFeed(snapshot), qPrintable(store.lastError()));
+        else
+            QCOMPARE(store.saveItems(feed, items, &markedRead), marks ? 4 : 2);
+        QVERIFY(saved);
+        QCOMPARE(markedRead, marks ? 2 : 0);
+        QCOMPARE(begins, std::min(changes + 1, 3));
+        QCOMPARE(rawCount(path, "SELECT COUNT(*) FROM items"), 4);
+        const QString flagged = QString("SELECT COUNT(*) FROM items WHERE filter_flags = %1")
+                                    .arg(int(marks ? Outcome::MarkedRead : Outcome::Hidden));
+        QCOMPARE(rawCount(path, flagged), 2);
+        QCOMPARE(rawCount(path, flagged + " AND guid LIKE '%last'"), 2);
+        QCOMPARE(rawCount(path, "SELECT COUNT(*) FROM items WHERE is_read = 1 OR read_at IS NOT NULL"), markedRead);
+        QCOMPARE(rawCount(path, flagged + " AND is_read = 1 AND read_at IS NOT NULL"), markedRead);
+    }
+
     // restoreFeed() puts back what removeFeed() kept, filtered by the rules
     // as they are now and read where the synced reads say, and refuses a
     // feed subscribed to again; removeFeed() keeps nothing past its budget,

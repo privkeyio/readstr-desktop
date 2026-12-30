@@ -834,6 +834,10 @@ QString withoutLinkTargets(const QString &markdown) {
 // the reader decodes them, so not in code, and its Markdown punctuation the
 // tokenizer skips. Both are cut where the reader cuts them.
 QString searchBody(const QString &summary, const QString &content, const QString &address, const QString &url) {
+#ifdef READSTR_TESTS
+    if (Store::renderHook)
+        Store::renderHook();
+#endif
     QString text;
     if (!content.isEmpty()) {
         if (!address.isEmpty()) {
@@ -864,6 +868,10 @@ QString searchBody(const QString &summary, const QString &content, const QString
 QString filterBody(const QString &summary, const QString &content, const QString &address, const QString &url) {
     if (address.isEmpty() || content.isEmpty())
         return searchBody(summary, content, address, url);
+#ifdef READSTR_TESTS
+    if (Store::renderHook)
+        Store::renderHook();
+#endif
     const QString text = Markdown::plainText(content);
     // An article with no summary of its own that was stored before
     // NostrSource::longForm() took its summary from the rendered text holds
@@ -875,6 +883,18 @@ QString filterBody(const QString &summary, const QString &content, const QString
     if (shown.isEmpty())
         return text;
     return text.isEmpty() ? shown : shown + QLatin1Char('\n') + text;
+}
+
+// What `rules` make of an article whose searchBody() is `body`, which is
+// its filterBody() too but for a Markdown article.
+KeywordFilter::Outcome filterOutcome(const KeywordFilter::Rules &rules, const QString &title, const QString &author,
+                                     const QString &summary, const QString &content, const QString &address,
+                                     const QString &url, const QString &body) {
+    if (rules.isEmpty())
+        return {};
+    if (address.isEmpty())
+        return rules.evaluate(title, body, author);
+    return rules.evaluateLazily(title, [&] { return filterBody(summary, content, address, url); }, author);
 }
 
 // Whether the index's tokenizer, unicode61, keeps a code point in a word.
@@ -1288,9 +1308,9 @@ bool Store::commit() {
 
 void Store::rollback() { StoreQuery(m_db).exec(QStringLiteral("ROLLBACK")); }
 
-bool Store::transaction(const std::function<bool()> &work) {
-    if (!begin())
-        return false;
+bool Store::transaction(const std::function<bool()> &work) { return begin() && finishTransaction(work); }
+
+bool Store::finishTransaction(const std::function<bool()> &work) {
     bool ok = false;
     try {
         ok = work();
@@ -1304,6 +1324,34 @@ bool Store::transaction(const std::function<bool()> &work) {
         return commit();
     rollback();
     return false;
+}
+
+const KeywordFilter::Rules *Store::beginFiltered(const std::function<void(const KeywordFilter::Rules &)> &evaluate,
+                                                 bool *evaluated) {
+    constexpr int maxAttempts = 3;
+    const KeywordFilter::Rules *rules = compiledFilterRules();
+    for (int attempt = 1; rules; ++attempt) {
+        evaluate(*rules);
+        const QStringList source = m_filterSource;
+#ifdef READSTR_TESTS
+        if (filteredBeginHook)
+            filteredBeginHook();
+#endif
+        if (!begin())
+            return nullptr;
+        try {
+            rules = compiledFilterRules();
+        } catch (...) {
+            // As in finishTransaction().
+            rollback();
+            throw;
+        }
+        *evaluated = rules && m_filterSource == source;
+        if (*evaluated || (rules && attempt == maxAttempts))
+            return rules;
+        rollback();
+    }
+    return nullptr;
 }
 
 bool Store::migrate() {
@@ -2146,10 +2194,27 @@ bool Store::restoreFeed(const FeedSnapshot &snapshot, bool *lasting) {
     };
     // Made before the write lock is taken, as in saveItems().
     QStringList bodies;
+    QList<KeywordFilter::Outcome> outcomes;
     for (const QVariantList &item : snapshot.items)
         bodies << searchBody(item.at(summary).toString(), item.at(content).toString(), item.at(address).toString(),
                              item.at(url).toString());
-    return transaction([&] {
+    const auto outcomeOf = [&](const KeywordFilter::Rules &rules, const QVariantList &item, const QString &body) {
+        return filterOutcome(rules, item.at(title).toString(), item.at(author).toString(), item.at(summary).toString(),
+                             item.at(content).toString(), item.at(address).toString(), item.at(url).toString(), body);
+    };
+    // The rules may have changed since the items were deleted, and the
+    // flags kept are those the rules applied last have to give.
+    bool evaluated = false;
+    const KeywordFilter::Rules *rules = beginFiltered(
+        [&](const KeywordFilter::Rules &rules) {
+            outcomes.clear();
+            for (qsizetype i = 0; i < bodies.size(); ++i)
+                outcomes << outcomeOf(rules, snapshot.items.at(i), bodies.at(i));
+        },
+        &evaluated);
+    if (!rules)
+        return false;
+    return finishTransaction([&] {
         StoreQuery query(m_db);
         query.prepare(QStringLiteral("SELECT 1 FROM feeds WHERE url_key = ?"));
         query.addBindValue(snapshot.feed.at(keyColumn));
@@ -2233,9 +2298,6 @@ bool Store::restoreFeed(const FeedSnapshot &snapshot, bool *lasting) {
         }
         if (snapshot.items.isEmpty())
             return true;
-        const KeywordFilter::Rules *rules = compiledFilterRules();
-        if (!rules)
-            return false;
         StoreQuery insert(m_db), index(m_db), synced(m_db);
         if (!prepareIndex(index))
             return false;
@@ -2254,26 +2316,15 @@ bool Store::restoreFeed(const FeedSnapshot &snapshot, bool *lasting) {
                 }
                 synced.finish();
             }
-            const QString itemTitle = item.at(title).toString(), itemAuthor = item.at(author).toString(),
-                          itemSummary = item.at(summary).toString(), itemContent = item.at(content).toString(),
-                          itemAddress = item.at(address).toString(), itemUrl = item.at(url).toString();
             const QString body = bodies.takeFirst();
-            // The rules may have changed since the item was deleted, and
-            // the flags kept are those the rules applied last have to give.
-            KeywordFilter::Outcome outcome;
-            if (!rules->isEmpty())
-                outcome = itemAddress.isEmpty()
-                              ? rules->evaluate(itemTitle, body, itemAuthor)
-                              : rules->evaluateLazily(
-                                    itemTitle,
-                                    [&] { return filterBody(itemSummary, itemContent, itemAddress, itemUrl); },
-                                    itemAuthor);
-            item[flags] = outcome.flags();
+            const KeywordFilter::Outcome outcome = outcomes.takeFirst();
+            item[flags] = (evaluated ? outcome : outcomeOf(*rules, item, body)).flags();
             for (const QVariant &value : std::as_const(item))
                 insert.addBindValue(value);
             if (!insert.exec())
                 return fail(insert.lastError().text());
-            if (!indexItem(index, item.at(id).toLongLong(), itemTitle, itemAuthor, body))
+            if (!indexItem(index, item.at(id).toLongLong(), item.at(title).toString(), item.at(author).toString(),
+                           body))
                 return false;
         }
         insert.finish();
@@ -2534,35 +2585,102 @@ int Store::saveItems(qint64 feedId, const QList<ParsedItem> &items, int *markedR
     // An older or the same version, perhaps from a slower relay. Of two from
     // the same second the lower id wins, as NIP-01 says, so every reader
     // settles on the same one.
-    const auto superseded = [&version](const ParsedItem &item) {
-        const qint64 revision = version.value(1).toLongLong();
-        return revision > item.revision || (revision == item.revision && version.value(2).toString() <= item.guid);
+    const auto supersededBy = [](qint64 revision, const QString &guid, const ParsedItem &item) {
+        return revision > item.revision || (revision == item.revision && guid <= item.guid);
     };
-    // Markdown is parsed for the index (searchBody()), too slow to do with
-    // the write lock held, so the articles that look new are read before it
-    // is taken; a filter rule that needs the body still renders it under the
-    // lock. The library may change until then: what is stored is decided
-    // under the lock, and a body missing here is made there.
-    QHash<qsizetype, QString> bodies;
-    for (qsizetype i = 0; i < incoming.size(); ++i) {
-        const ParsedItem &item = incoming.at(i);
-        if (item.address.isEmpty())
-            continue;
-        version.addBindValue(feedId);
-        version.addBindValue(item.address);
-        const bool known = version.exec() && version.next() && superseded(item);
-        version.finish();
-        if (!known)
-            bodies.insert(i, searchBody(item.summary, item.content, item.address, item.url));
+    const auto superseded = [&](const ParsedItem &item) {
+        return supersededBy(version.value(1).toLongLong(), version.value(2).toString(), item);
+    };
+    StoreQuery exists(m_db);
+    exists.prepare(QStringLiteral("SELECT id, CAST(title AS BLOB), CAST(author AS BLOB), CAST(summary AS BLOB),"
+                                  " CAST(content AS BLOB), address, CAST(url AS BLOB), filter_flags FROM items"
+                                  " WHERE feed_id = ? AND guid = ?"));
+    // A refresh sends most items again as they were; only new or changed
+    // text is indexed again, sparing the sanitizer. The URL counts too:
+    // the sanitizer resolves relative images against it, so a new one
+    // can bring an image's description into the index or take it out.
+    // The text is compared as stored, as bytes: text that is not valid
+    // UTF-8 reads as U+FFFD, the same as a real U+FFFD sent again, but
+    // the upsert writes the latter's bytes in its place, and a rules
+    // pass that read the old bytes would then skip the article
+    // (textUnchanged()). A NULL reads as no bytes, as an empty string.
+    const auto textDiffers = [&exists](const ParsedItem &item) {
+        return exists.value(1).toByteArray() != item.title.toUtf8()
+               || exists.value(2).toByteArray() != item.author.toUtf8()
+               || exists.value(3).toByteArray() != item.summary.toUtf8()
+               || exists.value(4).toByteArray() != item.content.toUtf8()
+               || exists.value(6).toByteArray() != item.url.toUtf8();
+    };
+    // Rendering an article for the index and the filter rules is too slow
+    // to do with the write lock held, so those that look new or changed are
+    // rendered before it is taken. The library may change until then: what
+    // is stored is decided under the lock, and what is missing here is made
+    // there. Held until the items are written are the words of each
+    // (searchBody()), about as much text as the items themselves at most,
+    // and what the rules make of it; a Markdown article's filterBody() is
+    // dropped once they have read it.
+    struct Prepared {
+        QString address, body;
+        KeywordFilter::Outcome outcome;
+    };
+    QHash<qsizetype, Prepared> prepared;
+    {
+        // The item before in this batch that would be stored under each
+        // address and guid, which the next one of it is then held against.
+        QHash<QString, qsizetype> byAddress, byGuid;
+        for (qsizetype i = 0; i < incoming.size(); ++i) {
+            const ParsedItem &item = incoming.at(i);
+            bool found = false, changed = true;
+            QString address = item.address;
+            if (!item.address.isEmpty()) {
+                if (const auto before = byAddress.constFind(item.address); before != byAddress.cend()) {
+                    found = true;
+                    changed = !supersededBy(incoming.at(*before).revision, incoming.at(*before).guid, item);
+                } else {
+                    version.addBindValue(feedId);
+                    version.addBindValue(item.address);
+                    found = version.exec() && version.next();
+                    changed = !found || !superseded(item);
+                    version.finish();
+                }
+                if (changed)
+                    byAddress.insert(item.address, i);
+            }
+            if (!found) {
+                if (const auto before = byGuid.constFind(item.guid); before != byGuid.cend()) {
+                    const ParsedItem &sent = incoming.at(*before);
+                    changed = sent.title != item.title || sent.author != item.author || sent.summary != item.summary
+                              || sent.content != item.content || sent.url != item.url;
+                } else {
+                    exists.addBindValue(feedId);
+                    exists.addBindValue(item.guid);
+                    if (exists.exec() && exists.next()) {
+                        changed = textDiffers(item);
+                        address = exists.value(5).toString();
+                    }
+                    exists.finish();
+                }
+                byGuid.insert(item.guid, i);
+            }
+            if (changed)
+                prepared.insert(i, {address, searchBody(item.summary, item.content, address, item.url), {}});
+        }
     }
-    if (!begin())
+    // `address` is the row's, which decides whether its content is Markdown.
+    const auto outcomeOf = [](const KeywordFilter::Rules &rules, const ParsedItem &item, const QString &address,
+                              const QString &body) {
+        return filterOutcome(rules, item.title, item.author, item.summary, item.content, address, item.url, body);
+    };
+    bool evaluated = false;
+    const KeywordFilter::Rules *rules = beginFiltered(
+        [&](const KeywordFilter::Rules &rules) {
+            for (auto it = prepared.begin(); it != prepared.end(); ++it)
+                it->outcome = outcomeOf(rules, incoming.at(it.key()), it->address, it->body);
+        },
+        &evaluated);
+    if (!rules)
         return -1;
-    const KeywordFilter::Rules *rules = compiledFilterRules();
-    if (!rules) {
-        rollback();
-        return -1;
-    }
-    StoreQuery exists(m_db), upsert(m_db), replace(m_db), index(m_db), synced(m_db), rekey(m_db),
+    StoreQuery upsert(m_db), replace(m_db), index(m_db), synced(m_db), rekey(m_db),
         rekeyedRead(m_db), legacy(m_db), rekeyed(m_db), latin1Rekey(m_db), latin1Rekeyed(m_db),
         latin1DecodedRekey(m_db);
     synced.prepare(QStringLiteral("SELECT 1 FROM sync_read WHERE guid = ?"));
@@ -2593,9 +2711,6 @@ int Store::saveItems(qint64 feedId, const QList<ParsedItem> &items, int *markedR
                                               " AND id <= (SELECT last_item FROM latin1_rekey)"
                                               " AND id NOT IN (SELECT id FROM latin1_rekeyed)"
                                               " AND id NOT IN (SELECT id FROM windows1252_rekeyed)"));
-    exists.prepare(QStringLiteral("SELECT id, CAST(title AS BLOB), CAST(author AS BLOB), CAST(summary AS BLOB),"
-                                  " CAST(content AS BLOB), address, CAST(url AS BLOB), filter_flags FROM items"
-                                  " WHERE feed_id = ? AND guid = ?"));
     upsert.prepare(QStringLiteral(
         "INSERT INTO items (feed_id, guid, title, url, author, summary, content, published_at, created_at, address,"
         " revision, media_url, thumbnail_url, duration, is_read, read_at, filter_flags)"
@@ -2628,14 +2743,6 @@ int Store::saveItems(qint64 feedId, const QList<ParsedItem> &items, int *markedR
     }
     const qint64 now = QDateTime::currentSecsSinceEpoch();
     int added = 0, marked = 0;
-    const auto outcome = [rules](const ParsedItem &item, const QString &address, const QString &body) {
-        if (rules->isEmpty())
-            return KeywordFilter::Outcome{};
-        if (address.isEmpty())
-            return rules->evaluate(item.title, body, item.author);
-        return rules->evaluateLazily(
-            item.title, [&] { return filterBody(item.summary, item.content, address, item.url); }, item.author);
-    };
     // The keys an older readstr may have given each item
     // (windows1252LegacyKeys()), less those another item of this fetch has,
     // and the guid of the item that has each key, or an empty one when items
@@ -2704,11 +2811,12 @@ int Store::saveItems(qint64 feedId, const QList<ParsedItem> &items, int *markedR
     }
     for (qsizetype i = 0; i < incoming.size(); ++i) {
         const ParsedItem &item = incoming.at(i);
-        // `address` is the row's, which decides whether its content is Markdown.
-        const auto bodyOf = [&](const QString &address) {
-            return !address.isEmpty() && bodies.contains(i)
-                       ? bodies.take(i)
-                       : searchBody(item.summary, item.content, address, item.url);
+        const auto render = [&](const QString &address) -> std::pair<QString, KeywordFilter::Outcome> {
+            const auto made = prepared.find(i);
+            const bool ready = made != prepared.end() && made->address.isEmpty() == address.isEmpty();
+            const QString body =
+                ready ? std::move(made->body) : searchBody(item.summary, item.content, address, item.url);
+            return {body, ready && evaluated ? made->outcome : outcomeOf(*rules, item, address, body)};
         };
         if (!item.address.isEmpty()) {
             version.addBindValue(feedId);
@@ -2730,9 +2838,9 @@ int Store::saveItems(qint64 feedId, const QList<ParsedItem> &items, int *markedR
                 replace.addBindValue(timestamp(item.published));
                 // The new version keeps the old one's read flag, so a rule
                 // that marks read does not reach it.
-                const QString body = bodyOf(item.address);
+                const auto [body, filtered] = render(item.address);
                 replace.addBindValue(item.revision);
-                replace.addBindValue(outcome(item, item.address, body).flags());
+                replace.addBindValue(filtered.flags());
                 replace.addBindValue(rowId);
                 if (!replace.exec())
                     return failed(replace);
@@ -2853,25 +2961,12 @@ int Store::saveItems(qint64 feedId, const QList<ParsedItem> &items, int *markedR
             }
         }
         qint64 rowId = 0;
-        // A refresh sends most items again as they were; only new or changed
-        // text is indexed again, sparing the sanitizer. The URL counts too:
-        // the sanitizer resolves relative images against it, so a new one
-        // can bring an image's description into the index or take it out.
-        // The text is compared as stored, as bytes: text that is not valid
-        // UTF-8 reads as U+FFFD, the same as a real U+FFFD sent again, but
-        // the upsert writes the latter's bytes in its place, and a rules
-        // pass that read the old bytes would then skip the article
-        // (textUnchanged()). A NULL reads as no bytes, as an empty string.
         bool textChanged = true;
         QString address = item.address;
         int flags = 0;
         if (!isNew) {
             rowId = exists.value(0).toLongLong();
-            textChanged = exists.value(1).toByteArray() != item.title.toUtf8()
-                          || exists.value(2).toByteArray() != item.author.toUtf8()
-                          || exists.value(3).toByteArray() != item.summary.toUtf8()
-                          || exists.value(4).toByteArray() != item.content.toUtf8()
-                          || exists.value(6).toByteArray() != item.url.toUtf8();
+            textChanged = textDiffers(item);
             // The upsert keeps the address the row has, which says how its
             // content reads.
             address = exists.value(5).toString();
@@ -2881,8 +2976,8 @@ int Store::saveItems(qint64 feedId, const QList<ParsedItem> &items, int *markedR
         QString body;
         bool markRead = false;
         if (textChanged) {
-            body = bodyOf(address);
-            const KeywordFilter::Outcome filtered = outcome(item, address, body);
+            KeywordFilter::Outcome filtered;
+            std::tie(body, filtered) = render(address);
             flags = filtered.flags();
             markRead = isNew && filtered.markRead;
         }
