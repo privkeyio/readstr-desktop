@@ -1,28 +1,32 @@
-# v0.6.1
+# v0.6.2
 
-The tenth release of Readstr for Omarchy, a native desktop feed reader built
-with C++ and Qt Quick. It is a small release of fixes to the article list and to
-marking articles read: above all, the "After 10 seconds" choice no longer marks
-an article read when you changed that in another window or with a command
-meanwhile. `readstr version` reports 0.6.1.
+The eleventh release of Readstr for Omarchy, a native desktop feed reader built
+with C++ and Qt Quick. It is a small release: the window warns you before you
+unsubscribe from a feed too large to bring back with undo, search reads code in
+Nostr articles as the reader shows it, and a refresh keeps other windows and
+commands waiting for less time. `readstr version` reports 0.6.2.
 
 **Quit Readstr before you update, or restart it right after.** A window left
-running stays the version it was, without these fixes. 0.6.1 uses the same
+running stays the version it was, without these changes. 0.6.2 uses the same
 schema (26) as every release since 0.4.1, so those versions can still open the
-library afterwards. But it adds to the library a count of how often each
-article was marked read or unread, and a trigger that keeps it, which the first
-fix below needs:
+library afterwards. From 0.6.1, nothing in your library or settings changes when
+you update.
 
-- They are added once, the first time the 0.6.1 window, or a `readstr` command
-  that uses the library, opens it. `readstr count` only reads the library, and
-  does not add them. Your articles and their marks do not change.
+From 0.6.0 or earlier, 0.6.2 adds to the library what 0.6.1 added: a count of how
+often each article was marked read or unread, which "After 10 seconds" needs to
+leave alone an article you marked elsewhere meanwhile. The
+[0.6.1 release notes](https://github.com/privkeyio/readstr-desktop/releases/tag/v0.6.1)
+say more about it, and list what else changed in that release.
+
+- It is added once, the first time the 0.6.2 window, or a `readstr` command that
+  uses the library (other than `readstr count`), opens it. Your articles and
+  their marks do not change.
 - That first time, Readstr must be able to write to the library. If it cannot,
   because the disk is full or another program keeps the library locked for more
   than 5 seconds, the window says "Cannot open the library" and lists nothing,
   and a command fails. Start Readstr again once that is over.
-- Marks made by an older version are counted too, so 0.6.1 heeds them. But a
-  0.6.0 window does not look at the count: with "After 10 seconds" it still
-  marks the article read whatever you did elsewhere.
+- A 0.6.0 window left running does not look at the count: with "After 10
+  seconds" it still marks the article read whatever you did elsewhere.
 
 From 0.5.2 or earlier, the
 [0.6.0 release notes](https://github.com/privkeyio/readstr-desktop/releases/tag/v0.6.0)
@@ -60,7 +64,7 @@ Readstr keeps its address in its settings file; the
 [0.5.0 release notes](https://github.com/privkeyio/readstr-desktop/releases/tag/v0.5.0)
 say how to remove it, and list what else changed in that release.
 
-From 0.4.0 or earlier, the first time 0.6.1 opens a library it moves it to
+From 0.4.0 or earlier, the first time 0.6.2 opens a library it moves it to
 schema version 26, as every release since 0.4.1 has. What a window left running
 does then depends on its version:
 
@@ -88,32 +92,41 @@ library afterwards, saying it "was written by a newer readstr". If you may
 want to go back to one of them, close Readstr and copy
 `~/.local/share/readstr` before you upgrade.
 
-## Changes since v0.6.0
+## Changes since v0.6.1
 
-Marking articles read:
+Unsubscribing:
 
-- With "Mark as read" set to "After 10 seconds", an article that was marked read
-  or unread in another window, or by a `readstr` command, after you opened it is
-  left as it is when the 10 seconds are over. Before, one you had marked unread
-  there was marked read all the same, and published as read if you have Readstr
-  publish your read articles.
-- Marking everything in the view read (`Ctrl+Shift+A`) no longer ends that wait
-  for an open article that the list leaves out, for example because of a search.
-  Before, the article then stayed unread.
-- Marking everything in the view read now also marks the unread articles that
-  are still listed though they no longer belong there: those you marked unread
-  in a list of read articles, and those you unstarred in Starred or in a saved
-  view of starred articles. Before, it marked only the open one of them.
+- The window warns you before you unsubscribe from a feed that is too large to
+  bring back with undo: one of more than 20,000 articles, or that takes more than
+  32 MiB to keep. The question then starts with "This cannot be undone, as the
+  feed is too large.", Cancel has the keyboard, so `Return` cancels, and the
+  Unsubscribe button works only after half a second. Before, it was the usual
+  question, and only the status bar said, once the feed was gone, that it was too
+  large to undo.
+- If Readstr finds that out only after you confirmed the usual question, for
+  example because the feed has just grown, it keeps the feed and asks again with
+  the warning. Redoing an unsubscribe asks in the same way.
+- `readstr unsubscribe` is as it was: it does not ask, and has no undo, whatever
+  the size of the feed.
 
-The article list:
+Search:
 
-- With a category selected, the title above the articles is the category's name.
-  Before, it was "All articles", though the list was the category's.
-- When you open an article that was marked or starred in another window or by a
-  command, its row in the list shows that too. Before, only the reader did.
-- Choosing what to show, or going to Starred, while marks or stars are still
-  being saved lists the right articles. Before, the list could keep an article
-  that no longer belonged in it, or miss one that did.
+- In a Nostr long-form article, a character reference in code, such as
+  `&eacute;`, is searched as the reader shows it: as written. Before, search took
+  it for the character, so the article was found by "é" and not by "eacute". The
+  same goes for one after a backslash. Outside code it is still the character,
+  in the reader and in search. Filter rules already read such code as the
+  reader shows it. For articles already in your library, see Known issues.
+
+Refreshing:
+
+- Saving a feed's new articles locks the library for less time. Readstr now
+  works out the words to search and what your filter rules make of the articles
+  before it locks the library, not while it holds the lock. Before, a refresh
+  that brought many or long articles, above all with filter rules set, could
+  keep another window or a `readstr` command waiting to save a change, which
+  fails if it has to wait for more than 5 seconds. Undoing an unsubscribe locks
+  the library for less time too.
 
 ## What it does
 
@@ -160,7 +173,7 @@ The article list:
 - Ships a bar widget for the Omarchy shell that shows the unread count and
   opens Readstr when clicked.
 
-See [README.md](https://github.com/privkeyio/readstr-desktop/blob/v0.6.1/README.md)
+See [README.md](https://github.com/privkeyio/readstr-desktop/blob/v0.6.2/README.md)
 for the details and the limits of each feature.
 
 ## Requirements
@@ -195,9 +208,9 @@ Readstr is not in the Omarchy package repository yet, so
 the package from the release's source code with makepkg:
 
 ```sh
-curl -L -o readstr-desktop-0.6.1.tar.gz https://github.com/privkeyio/readstr-desktop/archive/refs/tags/v0.6.1.tar.gz
-tar -xzf readstr-desktop-0.6.1.tar.gz
-cd readstr-desktop-0.6.1/pkgbuild
+curl -L -o readstr-desktop-0.6.2.tar.gz https://github.com/privkeyio/readstr-desktop/archive/refs/tags/v0.6.2.tar.gz
+tar -xzf readstr-desktop-0.6.2.tar.gz
+cd readstr-desktop-0.6.2/pkgbuild
 makepkg -si
 ```
 
@@ -233,7 +246,7 @@ The bar widget:
 The library:
 
 - 0.3.0 and older do not check for a newer library once they are running, so
-  one left open keeps writing after 0.6.1 has upgraded it. Quit it, or restart
+  one left open keeps writing after 0.6.2 has upgraded it. Quit it, or restart
   it. Articles it saved in between keep the old search words and filter
   results.
 
@@ -329,6 +342,13 @@ Feeds and reading:
   `&hellip;`, `&euro;` and the like), such as `&rarr;` or `&alpha;`, show as
   written instead of as the character, and search finds them only as
   written.
+- A Nostr long-form article that 0.4.1 to 0.6.1 saved, or updated the library
+  for, keeps its old search words for character references in code or after a
+  backslash, such as `&eacute;`, until Readstr gets a newer version of it from
+  its author. Updating from 0.4.0 or earlier straight to 0.6.2 corrects them
+  all.
+- The words of a saved view still take such a reference for the character: a
+  view for "é" lists the article, and one for "eacute" does not.
 - Search cannot find emoji and symbols that Unicode 6.1 already had, such as
   `©` or 😀, because the index reads them as spaces between words. Newer
   ones, such as 🦀, are found.

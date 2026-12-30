@@ -12531,10 +12531,13 @@ private slots:
         int begins = 0, markedRead = 0;
         bool saved = true;
         Store::filteredBeginHook = [&] {
-            // A rule more each time, as the same rules again change nothing.
+            // Other rules each time, as the same ones again change nothing,
+            // flagging other articles than those before, so what was worked
+            // out by those is wrong at every attempt, the third one too.
             if (++begins <= changes)
                 saved = saved
-                        && other.setFilterRules({filterRule("last", Target::Content, Type::Contains, action),
+                        && other.setFilterRules({filterRule(begins % 2 ? "last" : "first", Target::Content,
+                                                            Type::Contains, action),
                                                  filterRule(QString("none%1").arg(begins), Target::Content)});
         };
         const auto unhook = qScopeGuard([] { Store::filteredBeginHook = nullptr; });
