@@ -46,7 +46,7 @@ linux {
     SOURCES += $$PWD/waylandcontext.cpp
 }
 
-VERSION = 0.6.2
+VERSION = 0.6.3
 DEFINES += READSTR_VERSION=\\\"$$VERSION\\\"
 
 INCLUDEPATH += $$PWD
