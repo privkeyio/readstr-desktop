@@ -3227,13 +3227,19 @@ bool byWords(const ArticleFilter &filter) { return !filter.includeWords.isEmpty(
 // since a view reads it for each article it passes. A Markdown article is
 // read as written, without its link addresses, so its emphasis marks can
 // still part a word the reader shows whole (`cry**pt**o`). Its references
-// are decoded in code too, which is fine here: telling them apart takes a
-// parse of each article passed.
-QString wordsBody(const Article &article) {
+// are decoded where searchBody() decodes them, so a view and the search agree
+// on them, which takes a parse of each article with a reference and what may
+// be code. A scan parses only so much (ReferenceParses): past that, those
+// articles are read whole with every reference decoded, in code too, so
+// `caf&eacute;` there holds "café", which the reader does not show.
+QString wordsBody(const Article &article, ReferenceParses *parses) {
     if (article.content.isEmpty())
         return {};
-    if (!article.address.isEmpty())
-        return matchingForm(FeedParser::decodeEntities(withoutLinkTargets(article.content)));
+    if (!article.address.isEmpty()) {
+        const auto mayParse = [&](qsizetype length) { return !parses || parses->take(article.id, length); };
+        return matchingForm(
+            FeedParser::decodeEntities(withoutLinkTargets(Markdown::withLiteralReferences(article.content, mayParse))));
+    }
     // An invisible character between two blanks leaves both, which would
     // part a phrase. They go before matchingForm(), which reads a spacing
     // accent as a blank that a view's words keep.
@@ -3242,7 +3248,16 @@ QString wordsBody(const Article &article) {
 }
 }
 
-bool Store::matchesWords(const ArticleFilter &filter, const Article &article) {
+bool ReferenceParses::take(qint64 articleId, qsizetype length) {
+    if (const auto known = parsed.constFind(articleId); known != parsed.constEnd())
+        return *known;
+    const bool fits = length <= left;
+    left = fits ? left - length : 0;
+    parsed.insert(articleId, fits);
+    return fits;
+}
+
+bool Store::matchesWords(const ArticleFilter &filter, const Article &article, ReferenceParses *parses) {
     if (!byWords(filter))
         return true;
     std::optional<QString> body;
@@ -3263,7 +3278,7 @@ bool Store::matchesWords(const ArticleFilter &filter, const Article &article) {
         if (inSummary && summary.contains(word, Qt::CaseInsensitive))
             return true;
         if (!body)
-            body = wordsBody(article);
+            body = wordsBody(article, parses);
         return body->contains(word, Qt::CaseInsensitive);
     };
     // The web app looks in the title, text, and author. Words to include
@@ -3281,7 +3296,7 @@ bool Store::matchesWords(const ArticleFilter &filter, const Article &article) {
 }
 
 QList<Article> Store::articlesByWords(const ArticleFilter &filter, const QString &match, bool *scanCapped,
-                                     QList<qint64> *scannedIds) {
+                                     QList<qint64> *scannedIds, ReferenceParses *parses) {
     // SQL cannot read text past its markup, so the words are looked for
     // here: the list is read in order until it has `limit` articles that
     // hold them, or maxScanned are read. Keeping each view's match per
@@ -3317,18 +3332,54 @@ QList<Article> Store::articlesByWords(const ArticleFilter &filter, const QString
         return filter.oldestFirst ? a.id < b.id : a.id > b.id;
     };
     QVariantList values;
+    StoreQuery query(m_db);
+    query.setForwardOnly(true);
+    // As in the other lists: past the limit and the read state, but still
+    // within feedId and a search, unless a rule hides it, and here only
+    // when it holds the words.
+    std::optional<Article> also;
+    Place alsoPlace;
+    if (filter.alsoId) {
+        if (!match.isEmpty())
+            values << match;
+        values << filter.alsoId;
+        query.prepare(columns + searchJoin + " WHERE i.id = ? AND " NOT_HIDDEN("i.")
+                      + scopeSql(filter, stored, values));
+        for (const QVariant &value : std::as_const(values))
+            query.addBindValue(value);
+        if (!query.exec()) {
+            fail(query.lastError().text());
+            return {};
+        }
+        if (query.next()) {
+            also = articleFrom(query);
+            alsoPlace = placeOf(query);
+        }
+        if (query.lastError().isValid()) {
+            fail(query.lastError().text());
+            return {};
+        }
+        query.finish();
+        values.clear();
+    }
     if (!match.isEmpty())
         values << match;
     QList<Article> result;
-    QList<Place> places;
+    // Where alsoId goes in the list, once its place is reached. It is looked
+    // at then, so opening an article changes neither how it is read for the
+    // words nor how those after it are (ReferenceParses).
+    std::optional<qsizetype> alsoAt;
+    bool alsoHolds = false;
+    const auto lookAtAlso = [&] {
+        alsoAt = result.size();
+        alsoHolds = matchesWords(filter, *also, parses);
+    };
     QString sql = withPlace("NULL") + searchJoin + " WHERE 1" + filterSql(rest, stored, values);
-    // Looked up on its own below, so it never counts against maxScanned.
+    // Looked up on its own above, so it never counts against maxScanned.
     if (filter.alsoId) {
         sql += " AND i.id <> ?";
         values << filter.alsoId;
     }
-    StoreQuery query(m_db);
-    query.setForwardOnly(true);
     query.prepare(sql + orderSql(filter, !match.isEmpty()));
     for (const QVariant &value : std::as_const(values))
         query.addBindValue(value);
@@ -3348,6 +3399,8 @@ QList<Article> Store::articlesByWords(const ArticleFilter &filter, const QString
                 *scannedIds = scanned;
             break;
         }
+        if (also && !alsoAt && before(alsoPlace, placeOf(query)))
+            lookAtAlso();
         scanned << query.value(0).toLongLong();
 #ifdef READSTR_TESTS
         if (wordsReadHook)
@@ -3362,63 +3415,46 @@ QList<Article> Store::articlesByWords(const ArticleFilter &filter, const QString
         if (body.next())
             article.content = body.value(0).toString();
         body.finish();
-        if (!matchesWords(filter, article))
+        if (!matchesWords(filter, article, parses))
             continue;
         if (!filter.withContent)
             article.content.clear();
         result << article;
-        places << placeOf(query);
     }
     if (query.lastError().isValid()) {
         fail(query.lastError().text());
         return {};
     }
-    query.finish();
-    if (!filter.alsoId)
+    if (!also)
         return result;
-    // As in the other lists: past the limit and the read state, but still
-    // within feedId and a search, unless a rule hides it, and here only
-    // when it holds the words.
-    values.clear();
-    if (!match.isEmpty())
-        values << match;
-    values << filter.alsoId;
-    sql = columns + searchJoin + " WHERE i.id = ? AND " NOT_HIDDEN("i.") + scopeSql(filter, stored, values);
-    query.prepare(sql);
-    for (const QVariant &value : std::as_const(values))
-        query.addBindValue(value);
-    if (!query.exec()) {
-        fail(query.lastError().text());
-        return {};
-    }
-    if (query.next()) {
-        Article article = articleFrom(query);
-        if (matchesWords(filter, article)) {
-            const Place place = placeOf(query);
-            qsizetype at = 0;
-            while (at < places.size() && !before(place, places.at(at)))
-                ++at;
-            if (!filter.withContent)
-                article.content.clear();
-            result.insert(at, article);
-        }
-    }
-    if (query.lastError().isValid()) {
-        fail(query.lastError().text());
-        return {};
+    if (!alsoAt)
+        lookAtAlso();
+    if (alsoHolds) {
+        if (!filter.withContent)
+            also->content.clear();
+        result.insert(*alsoAt, *also);
     }
     return result;
 }
 
-QList<Article> Store::articles(const ArticleFilter &filter, bool *scanCapped, QList<qint64> *scannedIds) {
+QList<Article> Store::articles(const ArticleFilter &filter, bool *scanCapped, QList<qint64> *scannedIds,
+                               ReferenceParses *parses) {
     m_error.clear();
     if (scanCapped)
         *scanCapped = false;
     if (scannedIds)
         scannedIds->clear();
+    ReferenceParses own;
+    if (!parses)
+        parses = &own;
+    *parses = {};
+#ifdef READSTR_TESTS
+    if (wordsParseLengthForTests > 0)
+        parses->left = wordsParseLengthForTests;
+#endif
     const QString match = matchExpression(filter.query);
     if (byWords(filter))
-        return articlesByWords(filter, match, scanCapped, scannedIds);
+        return articlesByWords(filter, match, scanCapped, scannedIds, parses);
     const QStringList stored = storedTags(m_db, filter);
     QVariantList values;
     const QString searchJoin = searchJoinSql(match);
@@ -3700,6 +3736,10 @@ int Store::markReadByWords(const ArticleFilter &filter, qint64 upToId, const QSt
                                     " FROM items AS i")
                      + scope + QStringLiteral(" AND i.id = ?"));
     };
+    ReferenceParses parses = filter.parses;
+    // A hash of the text each article held the words in, so the same text is
+    // not searched again, which may take a parse, under the write lock.
+    QHash<qint64, size_t> held;
     // Whether the article `id` is still under the view's rules, in
     // `matches` once it is read, and holds the words.
     const auto holds = [&](qint64 id, std::optional<qint64> *readAt) {
@@ -3714,6 +3754,7 @@ int Store::markReadByWords(const ArticleFilter &filter, qint64 upToId, const QSt
         if (!text.next())
             return std::optional<bool>{false};
         Article article;
+        article.id = id;
         article.title = text.value(1).toString();
         article.summary = text.value(2).toString();
         article.author = text.value(3).toString();
@@ -3723,7 +3764,14 @@ int Store::markReadByWords(const ArticleFilter &filter, qint64 upToId, const QSt
         if (readAt && !text.value(0).isNull())
             *readAt = text.value(0).toLongLong();
         text.finish();
-        return std::optional<bool>{matchesWords(filter, article)};
+        const size_t textHash = qHashMulti(0, article.title, article.summary, article.author, article.content,
+                                          article.address, article.url);
+        if (const auto known = held.constFind(id); known != held.constEnd() && *known == textHash)
+            return std::optional<bool>{true};
+        const bool match = matchesWords(filter, article, &parses);
+        if (match)
+            held.insert(id, textHash);
+        return std::optional<bool>{match};
     };
     QList<qint64> ids;
     const auto scan = [&] {

@@ -1131,6 +1131,9 @@ private:
     // The articles the list read for its view's words when maxViewScanned
     // stopped it, which marking the view read stays within.
     QList<qint64> m_viewScanned;
+    // Which articles the list parsed for its view's words, so marking the
+    // view read looks for them in the same text.
+    ReferenceParses m_viewParses;
 
     bool m_refreshing = false;
     int m_refreshDone = 0;

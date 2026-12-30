@@ -820,7 +820,7 @@ void Backend::loadArticles() {
         // Taken before the list, so marking the view read never reaches an
         // article that arrived after it was shown.
         m_viewLastId = m_store.counts().value_or(LibraryCounts{}).lastId;
-        list = m_store.articles(filter, &capped, &m_viewScanned);
+        list = m_store.articles(filter, &capped, &m_viewScanned, &m_viewParses);
         if (!m_store.lastError().isEmpty())
             setStatus(tr("Cannot read the library: %1").arg(m_store.lastError()), true);
     }
@@ -1944,6 +1944,7 @@ void Backend::markViewRead() {
             filter.readOnly || (filter.starredOnly && !article.starred))
             filter.alsoIds << article.id;
     filter.scannedIds = m_viewScanned;
+    filter.parses = m_viewParses;
     const qint64 upToId = m_viewLastId;
     const QString failure = tr("Cannot mark the view read: %1");
     // The articles marked, which an undo reverses whatever came since.
