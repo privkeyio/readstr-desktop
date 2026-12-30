@@ -795,6 +795,13 @@ public:
     // Only in the test build: called by articles() for each article it
     // reads to look for a filter's words in.
     static inline std::function<void()> wordsReadHook;
+    // Only in the test build: called each time an article is rendered for
+    // the index or the filter rules, on the thread that does.
+    static inline std::function<void()> renderHook;
+    // Only in the test build: called by saveItems() and restoreFeed() once
+    // the rules have read what they write, each time before they take the
+    // write lock, on their thread.
+    static inline std::function<void()> filteredBeginHook;
     // Only in the test build: when above 0, the bytes of stored text past
     // which updateLibrary() ends a batch, in place of its own limit.
     static inline qsizetype libraryUpdateBytesForTests = 0;
@@ -849,6 +856,17 @@ private:
     // nor loses anything by it.
     bool countReadChanges();
     bool begin();
+    // The rest of transaction(), once begin() took the write lock.
+    bool finishTransaction(const std::function<bool()> &work);
+    // Has `evaluate` work out what the filter rules make of what is to be
+    // written, too slow to do with the write lock held, and then begins the
+    // transaction that writes it, returning the rules in force in it, or
+    // null, with no transaction open, on failure. Rules another connection
+    // changed meanwhile are evaluated anew with the lock let go. If they
+    // keep changing, `evaluated` is false after a few tries, and what
+    // `evaluate` made is not theirs.
+    const KeywordFilter::Rules *beginFiltered(const std::function<void(const KeywordFilter::Rules &)> &evaluate,
+                                              bool *evaluated);
     bool commit();
     void rollback();
     bool fail(const QString &message);
