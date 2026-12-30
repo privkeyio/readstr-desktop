@@ -3,6 +3,7 @@
 #include <QAbstractTextDocumentLayout>
 #include <QString>
 #include <QTextDocument>
+#include <functional>
 
 #include "sanitizer.h"
 
@@ -40,8 +41,11 @@ QString plainText(const QString &markdown);
 // The part of `markdown` toRichText() shows (maxInputLength), with the "&" of
 // each reference the reader shows as written (in a code span or block, or
 // after a backslash) made "&amp;", so that FeedParser::decodeEntities()
-// leaves the text the reader shows there.
-QString withLiteralReferences(const QString &markdown);
+// leaves the text the reader shows there. Only Markdown that holds a "&" and
+// what could be code, an escape, or an autolink is parsed for it, and only
+// if `mayParse`, given how many characters that parses, allows it; if not,
+// `markdown` is returned whole, as it is.
+QString withLiteralReferences(const QString &markdown, const std::function<bool(qsizetype length)> &mayParse = {});
 // The first `length` characters of `markdown` or fewer, for a preview, cut
 // where words part and before a link the cut leaves without its end, whose
 // address would show as text.

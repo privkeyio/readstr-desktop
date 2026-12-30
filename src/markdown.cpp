@@ -34,6 +34,32 @@ QString shownPart(const QString &markdown) {
 
 bool isBlank(QChar character) { return character == ' ' || character == '\t'; }
 
+// Whether `markdown` has what a reference shown as written takes: a code
+// span's or fence's marks, the indentation of a code block, a backslash
+// before the reference, the "<scheme:" of an autolink, or the "://" of a bare
+// one with the reference right after it, where its host would be. True for
+// much that is none of them, but never false for one that is, so what it
+// turns down needs no parse. Indentation is four columns past any quote or
+// list marker, so four spaces in a row or a tab.
+bool mayShowReferencesAsWritten(QStringView markdown) {
+    if (markdown.contains('`') || markdown.contains('\t') || markdown.contains(QLatin1String("~~~"))
+        || markdown.contains(QLatin1String("    ")) || markdown.contains(QLatin1String("\\&"))
+        || markdown.contains(QLatin1String("://&")))
+        return true;
+    for (qsizetype at = markdown.indexOf('<'); at >= 0; at = markdown.indexOf('<', at)) {
+        const auto inScheme = [](QChar character) {
+            return character.unicode() < 0x80
+                   && (character.isLetterOrNumber() || character == '+' || character == '-' || character == '.');
+        };
+        do
+            ++at;
+        while (at < markdown.size() && inScheme(markdown.at(at)));
+        if (at < markdown.size() && markdown.at(at) == ':')
+            return true;
+    }
+    return false;
+}
+
 // How many characters a list marker ("-", "*", "+", "1.", "1)") at `at`
 // takes, with the space after it, or 0 when there is none.
 qsizetype listMarker(QStringView line, qsizetype at) {
@@ -244,8 +270,14 @@ QString toRichText(const QString &markdown, const Sanitizer::Images &images) {
     return cut && !html.endsWith(ellipsis) ? html + ellipsis : html;
 }
 
-QString withLiteralReferences(const QString &input) {
+QString withLiteralReferences(const QString &input, const std::function<bool(qsizetype)> &mayParse) {
     const QString markdown = shownPart(input);
+    if (!markdown.contains('&'))
+        return markdown;
+    // Past the caps the reader shows the Markdown's lines as they are.
+    const bool plain = !withinCaps(markdown);
+    if (!plain && !mayShowReferencesAsWritten(markdown))
+        return markdown;
     // Qt's own parser says which references it leaves as written: each is
     // numbered, as a reference to a private-use character of its own, and
     // those spelled out in the document, and not decoded there, are the
@@ -267,8 +299,8 @@ QString withLiteralReferences(const QString &input) {
     });
     if (!count)
         return markdown;
-    // Past the caps the reader shows the Markdown's lines as they are.
-    const bool plain = !withinCaps(markdown);
+    if (!plain && mayParse && !mayParse(marked.size()))
+        return input;
     QList<bool> literal(count, plain), decoded(count, false);
     if (!plain) {
         InertDocument document;

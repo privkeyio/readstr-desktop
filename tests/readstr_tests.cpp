@@ -21172,6 +21172,223 @@ private slots:
         QCOMPARE(titles(filter), QStringList{"Entities"});
     }
 
+    // A saved view's words and the search read a reference alike: decoded in
+    // prose, and as written where the reader shows it so.
+    void savedViewWordsReadReferencesAsTheSearchDoes()
+    {
+        QTemporaryDir dir;
+        Store store;
+        QVERIFY2(store.open(dir.path() + "/readstr.db"), qPrintable(store.lastError()));
+        const qint64 feed = store.addFeed("https://a.example.com/feed", "A");
+        struct Body {
+            QString name, content;
+            bool markdown, literal;
+        };
+        const QList<Body> bodies{
+            {"prose", "Le caf&eacute; ouvre", true, false},
+            {"prose by a span", "Le `bar` caf&eacute; ouvre", true, false},
+            {"span", "Le `caf&eacute;` ouvre", true, true},
+            {"backtick fence", "Le\n\n```html\ncaf&eacute;\n```\n\nouvre", true, true},
+            {"tilde fence", "Le\n\n~~~\ncaf&eacute;\n~~~\n\nouvre", true, true},
+            {"indented", "Le\n\n    caf&eacute;\n\nouvre", true, true},
+            {"tabbed", "Le\n\n\tcaf&eacute;\n\nouvre", true, true},
+            {"autolink", "Le <https://a.invalid/caf&eacute;> ouvre", true, true},
+            {"past the caps", QString("- x\n").repeated(Markdown::maxListItems + 1) + "\nLe caf&eacute; ouvre", true, true},
+            {"html", "<p>Le caf&eacute; ouvre</p>", false, false},
+            {"html code", "<p>Le</p><pre><code>caf&eacute;</code></pre><p>ouvre</p>", false, false},
+            {"html backticks", "<p>Le `caf&eacute;` ouvre</p>", false, false},
+            {"html escaped", "<p>Le <code>caf&amp;eacute;</code> ouvre</p>", false, true},
+            {"note", Sanitizer::linesToRichText("Le `caf&eacute;` ouvre"), false, true},
+        };
+        QList<ParsedItem> items;
+        QStringList decoded, literal;
+        for (const Body &body : bodies) {
+            ParsedItem item;
+            item.guid = item.title = body.name;
+            if (body.markdown) {
+                item.address = "30023:abc:" + body.name;
+                item.revision = 1;
+            }
+            item.summary = "Neutral";
+            item.content = body.content;
+            items << item;
+            (body.literal ? literal : decoded) << body.name;
+        }
+        QCOMPARE(store.saveItems(feed, items), bodies.size());
+        decoded.sort();
+        literal.sort();
+        const auto sorted = [](QStringList titles) {
+            titles.sort();
+            return titles;
+        };
+        for (const auto &[word, holding, others] :
+             {std::tuple{QString(u"caf\u00E9"), decoded, literal}, std::tuple{QString("caf&eacute;"), literal, decoded}}) {
+            QCOMPARE(sorted(searchTitles(store, word)), holding);
+            ArticleFilter filter;
+            filter.includeWords = {word};
+            QCOMPARE(sorted(titlesOf(store.articles(filter))), holding);
+            filter.includeWords = {};
+            filter.excludeWords = {word};
+            QCOMPARE(sorted(titlesOf(store.articles(filter))), others);
+        }
+
+        // A backslash keeps a reference as written too, for both, though a
+        // view reads the backslash as well.
+        ParsedItem escaped;
+        escaped.guid = escaped.title = "escaped";
+        escaped.address = "30023:abc:escaped";
+        escaped.revision = 1;
+        escaped.content = "Le bar\\&eacute; ferme";
+        QCOMPARE(store.saveItems(feed, {escaped}), 1);
+        for (const auto &[word, found] :
+             {std::pair{QString(u"bar\u00E9"), QStringList{}}, std::pair{QString(u"bar\\\u00E9"), QStringList{}},
+              std::pair{QString("&eacute; ferme"), QStringList{"escaped"}}}) {
+            QCOMPARE(searchTitles(store, word), found);
+            ArticleFilter filter;
+            filter.includeWords = {word};
+            QCOMPARE(titlesOf(store.articles(filter)), found);
+        }
+
+        // Neither reads past the reader's cut.
+        ParsedItem cut;
+        cut.guid = cut.title = "cut";
+        cut.address = "30023:abc:cut";
+        cut.revision = 1;
+        cut.content = "avant " + QString("a ").repeated(Markdown::maxInputLength / 2) + "ensuite";
+        QCOMPARE(store.saveItems(feed, {cut}), 1);
+        for (const auto &[word, found] : {std::pair{"avant", QStringList{"cut"}}, std::pair{"ensuite", QStringList{}}}) {
+            QCOMPARE(searchTitles(store, word), found);
+            ArticleFilter filter;
+            filter.includeWords = {word};
+            QCOMPARE(titlesOf(store.articles(filter)), found);
+        }
+    }
+
+    // A list parses only so much Markdown for its view's words. Past that
+    // every reference is decoded, in code too, and what goes by the list
+    // reads each article as it did.
+    void savedViewParsesOnlySoMuchForItsWords()
+    {
+        QTemporaryDir dir;
+        const EnvironmentGuard guard({"READSTR_HOME"});
+        qputenv("READSTR_HOME", dir.path().toUtf8());
+        Store store;
+        QVERIFY(store.open());
+        const qint64 feed = store.addFeed("https://a.example.com/feed", "A");
+        const QStringList names{"a", "b", "c", "d"};
+        const auto save = [&](const QString &name, const QString &content, int day, int revision = 1) {
+            ParsedItem item;
+            item.guid = item.title = name;
+            item.address = "30023:abc:" + name;
+            item.revision = revision;
+            item.content = content;
+            item.published = QDateTime(QDate(2026, 1, day), QTime(12, 0), QTimeZone::UTC);
+            return store.saveItems(feed, {item});
+        };
+        // Newest first: a long one that needs no parse, then "a" to "d".
+        for (int i = 0; i < names.size(); ++i)
+            QCOMPARE(save(names.at(i), "Le `caf&eacute;` ouvre", 20 - i), 1);
+        QCOMPARE(save("prose", "Le caf&eacute; ouvre " + QString("mot ").repeated(200), 25), 1);
+        const QString cafe = QString(u"caf\u00E9");
+        // What is parsed of each: its reference is 9 characters there.
+        const auto unhook = qScopeGuard([] { Store::wordsParseLengthForTests = 0; });
+        const auto limitTo = [](int articles) { Store::wordsParseLengthForTests = articles * 23; };
+        ArticleFilter with, without;
+        with.includeWords = without.excludeWords = {cafe};
+        QCOMPARE(titlesOf(store.articles(with)), QStringList{"prose"});
+        QCOMPARE(titlesOf(store.articles(without)), names);
+        limitTo(2);
+        // Each list starts afresh.
+        for (int i = 0; i < 2; ++i) {
+            QCOMPARE(titlesOf(store.articles(with)), (QStringList{"prose", "c", "d"}));
+            QCOMPARE(titlesOf(store.articles(without)), (QStringList{"a", "b"}));
+        }
+        // A record kept from one list does not carry into the next.
+        ReferenceParses parses;
+        ArticleFilter oldest = without;
+        oldest.oldestFirst = true;
+        QCOMPARE(titlesOf(store.articles(without, nullptr, nullptr, &parses)), (QStringList{"a", "b"}));
+        QCOMPARE(titlesOf(store.articles(oldest, nullptr, nullptr, &parses)), (QStringList{"d", "c"}));
+        // An open article the view leaves out still takes its turn.
+        QVERIFY(store.setRead(articleIdOf(store, "a"), true));
+        ArticleFilter unread = without;
+        unread.unreadOnly = true;
+        unread.alsoId = articleIdOf(store, "a");
+        QCOMPARE(titlesOf(store.articles(unread)), (QStringList{"a", "b"}));
+        QVERIFY(store.setRead(unread.alsoId, false));
+        // The search still reads all as the reader shows them.
+        QCOMPARE(searchTitles(store, cafe), QStringList{"prose"});
+        // Opening an article changes nothing in the list, wherever it is.
+        for (const QString &name : names) {
+            with.alsoId = without.alsoId = articleIdOf(store, qPrintable(name));
+            QCOMPARE(titlesOf(store.articles(with)), (QStringList{"prose", "c", "d"}));
+            QCOMPARE(titlesOf(store.articles(without)), (QStringList{"a", "b"}));
+        }
+        with.alsoId = without.alsoId = 0;
+
+        // Marking a view read marks what the list showed, though it reads
+        // only the unread ones, in another order.
+        const auto readTitles = [&] {
+            QStringList read;
+            for (const Article &article : store.articles({0, false, false, 0}))
+                if (article.read)
+                    read << article.title;
+            return read;
+        };
+        const auto allUnread = [&] {
+            for (const Article &article : store.articles({0, false, false, 0}))
+                QVERIFY(store.setRead(article.id, false));
+        };
+        for (const bool oldestFirst : {false, true})
+            for (ArticleFilter filter : {with, without}) {
+                allUnread();
+                filter.oldestFirst = oldestFirst;
+                QStringList listed = titlesOf(store.articles(filter, nullptr, nullptr, &filter.parses));
+                QCOMPARE(listed.size(), filter.includeWords.isEmpty() ? 2 : 3);
+                QVERIFY(store.setRead(articleIdOf(store, "a"), true));
+                QList<ReadChange> changes;
+                QVERIFY(store.markRead(filter, store.counts()->lastId, &changes) >= 0);
+                QStringList marked;
+                for (const ReadChange &change : std::as_const(changes))
+                    marked << store.article(change.id)->title;
+                listed.removeOne("a");
+                listed.sort();
+                marked.sort();
+                QCOMPARE(marked, listed);
+            }
+
+        // One whose text changes before it is marked is looked at again.
+        allUnread();
+        ArticleFilter filter = without;
+        QCOMPARE(titlesOf(store.articles(filter, nullptr, nullptr, &filter.parses)), (QStringList{"a", "b"}));
+        {
+            bool changed = false;
+            Store::filterWriteHook = [&] {
+                if (!std::exchange(changed, true))
+                    save("a", "Le " + cafe + " ferme", 20, 2);
+            };
+            const auto unwritten = qScopeGuard([] { Store::filterWriteHook = nullptr; });
+            QCOMPARE(store.markRead(filter, store.counts()->lastId), 1);
+        }
+        QCOMPARE(readTitles(), QStringList{"b"});
+        QCOMPARE(save("a", "Le `caf&eacute;` ouvre", 20, 3), 0);
+
+        // The window's too, and its undo.
+        allUnread();
+        seedViews({savedView("words", {{"keywords", QJsonObject{{"include", QJsonArray{cafe}}}}})});
+        Backend backend;
+        backend.settings()->setMarkAsRead("never");
+        backend.setArticleShow("all");
+        backend.selectSource(backend.sources()->rowOfView("words"));
+        QCOMPARE(titlesOf(backend.articles()), (QStringList{"prose", "c", "d"}));
+        backend.markViewRead();
+        QTRY_COMPARE(backend.status(), QString("Marked 3 articles read"));
+        QCOMPARE(readTitles(), (QStringList{"prose", "c", "d"}));
+        backend.undo();
+        QTRY_COMPARE(backend.status(), QString("Undid: marked 3 articles read"));
+        QCOMPARE(readTitles(), QStringList{});
+    }
+
     void sourceModelListsSavedViews()
     {
         SourceModel model;
@@ -34860,6 +35077,15 @@ private slots:
         QTest::newRow("span in an image description") << "![`&eacute;`](https://a.invalid/a.png)" << true;
         QTest::newRow("angled autolink") << "a <https://a.invalid/?a=1&amp;b=2> b" << true;
         QTest::newRow("bare autolink") << "a https://a.invalid/?a=1&amp;b=2 b" << false;
+        QTest::newRow("reference for a bare autolink's host") << "a http://&eacute; b" << true;
+        QTest::newRow("autolink of another scheme") << "a <x+y.z-1:&eacute;> b" << true;
+        QTest::newRow("tag") << "a <i title=\"&eacute;\"> b" << false;
+        QTest::newRow("struck") << "a ~~&eacute;~~ b" << false;
+        QTest::newRow("quoted block") << ">     &eacute;" << true;
+        QTest::newRow("list block after its marker") << "-     &eacute;" << true;
+        QTest::newRow("CR block") << "a\r\r    &eacute;" << true;
+        QTest::newRow("spaced prose") << "a    &eacute;" << false;
+        QTest::newRow("three spaces") << "a\n\n   &eacute;" << false;
         // Text that spells out the mark withLiteralReferences() gives the
         // first reference changes nothing.
         QTest::newRow("mark in prose") << "&eacute; &#xF0000 x" << false;
@@ -34884,6 +35110,34 @@ private slots:
         QCOMPARE(FeedParser::decodeEntities(Markdown::withLiteralReferences(markdown)).contains(written), literal);
     }
 
+    // withLiteralReferences() parses only what could show a reference as
+    // written, so whatever the pieces of Markdown make, none the reader shows
+    // so is missed.
+    void markdownMissesNoReferenceTheReaderShowsAsWritten()
+    {
+        const QStringList pieces{" ", "  ", "   ", "    ", "\t", "\n", "\n\n", "\r", "`", "``", "```", "~", "~~~",
+                                 "\\", "<", ">", "> ", "- ", "1. ", "# ", "|", "\n|a|\n|-|\n", "[", "](", ")", "![",
+                                 "[a]: ", "<a:", "<a", "https://a.invalid/", "http://", "www.", "?", "a@b.invalid", "**",
+                                 "<pre>", "<!--", "\f", QString(QChar(0x00A0)), "a", "---", "\""};
+        const QString reference = "&eacute;";
+        QRandomGenerator random(1);
+        int written = 0;
+        for (int i = 0; i < 20000; ++i) {
+            QString markdown;
+            const int count = random.bounded(1, 9), at = random.bounded(count);
+            for (int piece = 0; piece < count; ++piece) {
+                markdown += pieces.at(random.bounded(int(pieces.size())));
+                if (piece == at)
+                    markdown += reference;
+            }
+            if (!Markdown::plainText(markdown).contains(reference))
+                continue;
+            ++written;
+            QVERIFY2(Markdown::withLiteralReferences(markdown) != markdown, qPrintable(markdown));
+        }
+        QVERIFY(written > 1000);
+    }
+
     void markdownTellsEachLiteralReferenceFromTheOthers()
     {
         QCOMPARE(Markdown::withLiteralReferences("`&amp;` &lt; `&amp;lt;` &unknown; &#xF0001; `&#xF0000;`"),
@@ -34894,7 +35148,10 @@ private slots:
     {
         const QString shown = "`&lt;`" + QString(Markdown::maxInputLength - 7, 'a');
         const QString astral = QString::fromUcs4(U"\U0001F600");
-        QCOMPARE(Markdown::withLiteralReferences(shown + astral + "`&lt;`"), QString(shown).replace("&", "&amp;"));
+        const QString whole = shown + astral + "`&lt;`";
+        QCOMPARE(Markdown::withLiteralReferences(whole), QString(shown).replace("&", "&amp;"));
+        // Not where it may not parse.
+        QCOMPARE(Markdown::withLiteralReferences(whole, [](qsizetype) { return false; }), whole);
     }
 
     void markdownFindsLiteralReferencesFastInHostileInput_data()

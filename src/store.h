@@ -235,6 +235,19 @@ struct SavedView {
     QStringList exclude;
 };
 
+// Which Markdown articles a scan for a view's words parsed to tell the
+// references the reader shows as written from the others. A scan parses at
+// most maxLength characters: from the first article past that on, the rest
+// have every reference decoded, unparsed. One already asked for keeps its
+// answer, so markRead(), given what the list ended with, reads each article
+// the list read as the list did.
+struct ReferenceParses {
+    static constexpr qsizetype maxLength = 4 * 1024 * 1024;
+    qsizetype left = maxLength;
+    QHash<qint64, bool> parsed;
+    bool take(qint64 articleId, qsizetype length);
+};
+
 struct ArticleFilter {
     qint64 feedId = 0;
     bool unreadOnly = false;
@@ -289,6 +302,8 @@ struct ArticleFilter {
     // Marked by markRead() too, as alsoId is: the unread articles a list
     // still shows though they no longer belong in it.
     QList<qint64> alsoIds = {};
+    // With words, what markRead() goes on from: articles()' `parses`.
+    ReferenceParses parses = {};
 };
 
 // The categories and tags of some feeds, and the categories of some names
@@ -515,12 +530,14 @@ public:
     // feeds()' counts, and markRead() do; article() still finds them.
     // `scanCapped` says whether the filter's maxScanned stopped the list
     // before it had its limit and before the articles ran out, and
-    // `scannedIds` then gets every article it read for the words.
+    // `scannedIds` then gets every article it read for the words. `parses`
+    // gets which it parsed for them, each list starting afresh.
     QList<Article> articles(const ArticleFilter &filter, bool *scanCapped = nullptr,
-                            QList<qint64> *scannedIds = nullptr);
+                            QList<qint64> *scannedIds = nullptr, ReferenceParses *parses = nullptr);
     // Whether `article`, its content included, holds one of the filter's
-    // includeWords, when it has any, and none of its excludeWords.
-    static bool matchesWords(const ArticleFilter &filter, const Article &article);
+    // includeWords, when it has any, and none of its excludeWords. Without
+    // `parses`, it is parsed whenever its references need it.
+    static bool matchesWords(const ArticleFilter &filter, const Article &article, ReferenceParses *parses = nullptr);
     std::optional<Article> article(qint64 id);
     // The start of article `id`'s text, for a couple of lines in the list:
     // plain text, from the first previewSource characters of what the
@@ -805,6 +822,9 @@ public:
     // Only in the test build: when above 0, the bytes of stored text past
     // which updateLibrary() ends a batch, in place of its own limit.
     static inline qsizetype libraryUpdateBytesForTests = 0;
+    // Only in the test build: when above 0, what articles() lets a list
+    // parse for a filter's words, in place of ReferenceParses::maxLength.
+    static inline qsizetype wordsParseLengthForTests = 0;
 #endif
 
     // Runs `work` in one transaction that commits when it returns true and
@@ -937,7 +957,7 @@ private:
     // when called, with the search or, when its second argument is false,
     // without it.
     QList<Article> articlesByWords(const ArticleFilter &filter, const QString &match, bool *scanCapped,
-                                   QList<qint64> *scannedIds);
+                                   QList<qint64> *scannedIds, ReferenceParses *parses);
     int markReadByWords(const ArticleFilter &filter, qint64 upToId, const QString &search,
                         const std::function<QString(QVariantList &, bool)> &where, qint64 now,
                         QList<ReadChange> *changes, qsizetype maxChanges, bool *overflow);
