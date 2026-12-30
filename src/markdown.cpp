@@ -34,6 +34,9 @@ QString shownPart(const QString &markdown) {
 
 bool isBlank(QChar character) { return character == ' ' || character == '\t'; }
 
+// The most characters md4c reads as a link's label.
+constexpr qsizetype maxLabelLength = 999;
+
 // Whether `markdown` has what a reference shown as written takes: a code
 // span's or fence's marks, the indentation of a code block, a backslash
 // before the reference, the "<scheme:" of an autolink, or the "://" of a bare
@@ -282,10 +285,12 @@ QString withLiteralReferences(const QString &input, const std::function<bool(qsi
     // numbered, as a reference to a private-use character of its own, and
     // those spelled out in the document, and not decoded there, are the
     // literal ones. The text can spell a mark out itself, but not decode
-    // one: its own characters of that plane are replaced in the copy parsed,
-    // and its references to them are numbered too. The shortest reference is
-    // 4 characters, so one plane is enough. A mark can be longer than its
-    // reference, so a link label near md4c's limit may read otherwise here.
+    // one: its own characters of that plane are moved to the next one,
+    // private use as well, in the copy parsed, each still one character of a
+    // label, and its references to them are numbered too. The shortest
+    // reference is 4 characters, so one plane is enough. A mark is never
+    // shorter than its reference, 10 characters at most, so no label too long
+    // for md4c is short enough in the copy.
     constexpr uint firstMark = 0xF0000;
     static_assert(maxInputLength / 4 <= 0x10000, "each reference has a five-digit mark");
     uint count = 0;
@@ -293,38 +298,96 @@ QString withLiteralReferences(const QString &input, const std::function<bool(qsi
     for (qsizetype i = 0; i + 1 < unmarked.size(); ++i)
         if (unmarked.at(i).unicode() >= 0xDB80 && unmarked.at(i).unicode() <= 0xDBBF
             && unmarked.at(i + 1).isLowSurrogate())
-            unmarked[i] = unmarked[i + 1] = QChar(0xE000);
-    const QString marked = FeedParser::replaceReferences(unmarked, [&count](const QString &) {
-        return QStringLiteral("&#x%1;").arg(firstMark + count++, 0, 16);
-    });
+            unmarked[i] = QChar(unmarked.at(i).unicode() + 0x40);
+    // The references replaced by a stand-in of as many characters, the mark's
+    // own among them, rather than by a reference to the mark. A stand-in
+    // starts with "&" too, as md4c counts a backslash and the punctuation
+    // after it as one character.
+    QList<bool> sameLength;
+    const auto markedCopy = [&] {
+        count = 0;
+        return FeedParser::replaceReferences(unmarked, [&](const QString &reference) {
+            const char32_t mark = firstMark + count++;
+            if (sameLength.value(mark - firstMark))
+                return '&' + QString::fromUcs4(&mark, 1) + QString(reference.size() - 2, 'a');
+            return QStringLiteral("&#x%1;").arg(uint(mark), reference.size() > 9 ? 6 : 5, 16, QLatin1Char('0'));
+        });
+    };
+    QString marked = markedCopy();
     if (!count)
         return markdown;
-    if (!plain && mayParse && !mayParse(marked.size()))
-        return input;
-    QList<bool> literal(count, plain), decoded(count, false);
+    const auto findMarks = [&count](QStringView text, QList<bool> &found) {
+        const QLatin1String opener("&#x");
+        for (qsizetype at = text.indexOf(opener); at >= 0; at = text.indexOf(opener, at + 1)) {
+            const QStringView digits = text.mid(at + 3, 6);
+            bool ok = false;
+            const uint mark = digits.left(digits.startsWith('0') ? 6 : 5).toUInt(&ok, 16);
+            if (ok && mark >= firstMark && mark - firstMark < count)
+                found[mark - firstMark] = true;
+        }
+    };
+    // A mark can be longer than its reference, though, and a definition,
+    // "[label]: address", whose label it takes past md4c's limit would show
+    // as text in the copy. So the references in any label that long, as far
+    // as this scan can tell, first keep their length. Nothing shows those in
+    // a definition; those that do show are in none, and get their marks for
+    // a second parse.
+    bool resized = false;
     if (!plain) {
+        sameLength.resize(count);
+        qsizetype open = -1;
+        for (qsizetype i = 0; i < marked.size(); ++i) {
+            const QChar character = marked.at(i);
+            if (character == '\\') {
+                ++i;
+            } else if (character == '[') {
+                open = i;
+            } else if (character == ']') {
+                if (open >= 0 && i - open - 1 > maxLabelLength && i + 1 < marked.size() && marked.at(i + 1) == ':')
+                    findMarks(QStringView(marked).mid(open, i - open), sameLength);
+                open = -1;
+            }
+        }
+        resized = sameLength.contains(true);
+        if (mayParse && !mayParse(marked.size() * (resized ? 2 : 1)))
+            return input;
+    }
+    QList<bool> literal(count, plain), decoded(count, false);
+    const auto parse = [&] {
         InertDocument document;
         document.setMarkdown(normalizedLineEndings(marked), features);
-        const auto find = [&literal, &decoded, count](const QString &shown) {
+        const auto find = [&](const QString &shown) {
             for (qsizetype i = 0; i + 1 < shown.size(); ++i)
                 if (shown.at(i).isHighSurrogate() && shown.at(i + 1).isLowSurrogate()) {
                     const uint mark = QChar::surrogateToUcs4(shown.at(i), shown.at(i + 1));
                     if (mark >= firstMark && mark - firstMark < count)
                         decoded[mark - firstMark] = true;
                 }
-            const QLatin1String opener("&#x");
-            for (qsizetype at = shown.indexOf(opener); at >= 0; at = shown.indexOf(opener, at + 1)) {
-                bool ok = false;
-                const uint mark = QStringView(shown).mid(at + 3, 5).toUInt(&ok, 16);
-                if (ok && mark >= firstMark && mark - firstMark < count)
-                    literal[mark - firstMark] = true;
-            }
+            findMarks(shown, literal);
         };
         find(document.toPlainText());
         // An image's description is no part of the document's text.
         for (const QTextFormat &format : document.allFormats())
             if (format.isImageFormat())
                 find(format.stringProperty(QTextFormat::ImageAltText));
+    };
+    if (resized)
+        marked = markedCopy();
+    if (!plain)
+        parse();
+    if (resized) {
+        bool shows = false;
+        for (uint i = 0; i < count; ++i)
+            if (sameLength.at(i) && decoded.at(i)) {
+                sameLength[i] = false;
+                shows = true;
+            }
+        if (shows) {
+            literal.fill(false);
+            decoded.fill(false);
+            marked = markedCopy();
+            parse();
+        }
     }
     uint index = 0;
     return FeedParser::replaceReferences(markdown, [&](const QString &reference) {
