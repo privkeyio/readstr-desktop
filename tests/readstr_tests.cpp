@@ -21249,6 +21249,26 @@ private slots:
             QCOMPARE(titlesOf(store.articles(filter)), found);
         }
 
+        // A long label the reader hides opens no span in the prose after it,
+        // for either.
+        ParsedItem labelled;
+        labelled.guid = labelled.title = "labelled";
+        labelled.address = "30023:abc:labelled";
+        labelled.revision = 1;
+        labelled.content = "[`" + QString("&lt;").repeated(111) + "]: /u\ncr&#121;pto `";
+        QVERIFY(Markdown::plainText(labelled.content).contains("crypto"));
+        QCOMPARE(store.saveItems(feed, {labelled}), 1);
+        for (const auto &[word, found] :
+             {std::pair{"crypto", QStringList{"labelled"}}, std::pair{"cr&#121;pto", QStringList{}}}) {
+            QCOMPARE(searchTitles(store, word), found);
+            ArticleFilter filter;
+            filter.includeWords = {word};
+            QCOMPARE(titlesOf(store.articles(filter)), found);
+            filter.includeWords = {};
+            filter.excludeWords = {word};
+            QCOMPARE(titlesOf(store.articles(filter)).contains("labelled"), found.isEmpty());
+        }
+
         // Neither reads past the reader's cut.
         ParsedItem cut;
         cut.guid = cut.title = "cut";
@@ -35138,6 +35158,85 @@ private slots:
         QVERIFY(written > 1000);
     }
 
+    // A definition's label has 999 characters at most, and what is parsed to
+    // tell the literal references must stay on the side of that limit the
+    // article is on, whatever the label is made of: a backtick in a label
+    // the reader does not show opens no span in the prose after it.
+    void markdownReadsLongLabelsAsTheReaderDoes()
+    {
+        const auto agrees = [](const QString &markdown, bool *decoded = nullptr) {
+            const QString shown = Markdown::plainText(markdown);
+            const QString read = FeedParser::decodeEntities(Markdown::withLiteralReferences(markdown));
+            if (decoded)
+                *decoded = shown.contains("crypto");
+            return shown.contains("crypto") != shown.contains("cr&#121;pto")
+                   && read.contains("crypto") == shown.contains("crypto")
+                   && read.contains("cr&#121;pto") == shown.contains("cr&#121;pto");
+        };
+        const QString prose = "]: /u\ncr&#121;pto `";
+        // The mark of the first reference, written out.
+        const QString mark = QString::fromUcs4(U"\U000F0000");
+        for (const auto &[label, defines] : {std::pair{"`" + QString("&lt;").repeated(110), true},
+                                             std::pair{"`" + QString("&lt;").repeated(111), true},
+                                             std::pair{"`" + QString("&lt;").repeated(249), true},
+                                             std::pair{"`" + QString("&lt;").repeated(250), false},
+                                             std::pair{"`&lt;" + QString(994, 'a'), true},
+                                             std::pair{"`&lt;" + QString(995, 'a'), false},
+                                             std::pair{"`&lt;" + QString(994, QChar(0x00E9)), true},
+                                             std::pair{"`" + mark.repeated(600), true},
+                                             std::pair{"`" + mark.repeated(998), true},
+                                             std::pair{"`" + mark.repeated(999), false},
+                                             std::pair{"`&lt;" + mark.repeated(994), true},
+                                             std::pair{"`&lt;" + mark.repeated(995), false},
+                                             // An escape is one character.
+                                             std::pair{"`" + QString("\\&lt;").repeated(249), true},
+                                             std::pair{"`&lt;" + QString("\\]").repeated(994), true},
+                                             // A reference longer than its mark.
+                                             std::pair{"`" + QString("&#0000060;").repeated(99), true},
+                                             std::pair{"`" + QString("&#0000060;").repeated(105), false}}) {
+            bool decoded = false;
+            QVERIFY2(agrees("[" + label + prose, &decoded), qPrintable(label));
+            QCOMPARE(decoded, defines);
+        }
+        // One the reader shows, as it follows a word, and one it does not.
+        const QString span = "[`" + QString("&lt;").repeated(200) + "`]: /u\n";
+        const QString literal = QString(span).replace("&", "&amp;");
+        QCOMPARE(Markdown::withLiteralReferences("a " + span), "a " + literal);
+        QCOMPARE(Markdown::withLiteralReferences(span + "\na " + span + "&lt;"), span + "\na " + literal + "&lt;");
+        // Both parses are asked for at once.
+        QList<qsizetype> asked;
+        const auto ask = [&asked](qsizetype length) {
+            asked << length;
+            return true;
+        };
+        Markdown::withLiteralReferences("a " + span, ask);
+        QCOMPARE(asked, QList<qsizetype>{2 * (2 + span.size() + 5 * 200)});
+
+        // No line starts with backticks, as a fence hides the words after them.
+        const QStringList pieces{"&lt;", "&lt;", "&#1;", "&eacute;", "&#0000060;", "\\&gt;", "\\\\", "\\*", "a", "`",
+                                 " ", "b\nb", "b\n&lt;", "b\n\\*", QString(QChar(0x00E9)), QString::fromUcs4(U"\U0001F600"), mark};
+        QRandomGenerator random(1);
+        int shown = 0;
+        constexpr int rounds = 1500;
+        for (int i = 0; i < rounds; ++i) {
+            QString label = random.bounded(3) ? "`" : "";
+            const int length = random.bounded(700, 1100);
+            while (label.size() < length) {
+                QString unit;
+                for (int count = random.bounded(1, 4); count > 0; --count)
+                    unit += pieces.at(random.bounded(int(pieces.size())));
+                label += unit.repeated(random.bounded(1, 200)).left(length);
+            }
+            const QString markdown = QStringList{"", "", "a ", "> "}.at(random.bounded(4)) + "[" + label
+                                     + QStringList{"]: /u\n", "]:\n/u\n", "]: ", "] "}.at(random.bounded(4))
+                                     + "cr&#121;pto " + (random.bounded(2) ? "[" + label + "]" : QString()) + "`";
+            bool decoded = false;
+            QVERIFY2(agrees(markdown, &decoded), qPrintable(markdown));
+            shown += decoded;
+        }
+        QVERIFY(shown > rounds / 5 && shown < rounds * 4 / 5);
+    }
+
     void markdownTellsEachLiteralReferenceFromTheOthers()
     {
         QCOMPARE(Markdown::withLiteralReferences("`&amp;` &lt; `&amp;lt;` &unknown; &#xF0001; `&#xF0000;`"),
@@ -35173,6 +35272,8 @@ private slots:
         QTest::newRow("nested quotes on every line") << (QString(1000, '>') + "`&lt;`\n").repeated(n / 1007);
         QTest::newRow("image description") << "![" + QString("&lt;").repeated((n - 5) / 4) + "](a)";
         QTest::newRow("image description of code") << "![" + QString("`&lt;`").repeated((n - 5) / 6) + "](a)";
+        const QString label = "a [`" + QString("&lt;").repeated(200) + "`]: /u\n\n";
+        QTest::newRow("long labels that show") << label.repeated(n / label.size());
     }
 
     void markdownFindsLiteralReferencesFastInHostileInput()
@@ -35180,9 +35281,15 @@ private slots:
         QFETCH(QString, markdown);
         QElapsedTimer timer;
         timer.start();
-        QVERIFY(!Markdown::withLiteralReferences(markdown).isEmpty());
+        const QString read = Markdown::withLiteralReferences(markdown);
         const qint64 taken = timer.elapsed();
+        QVERIFY(!read.isEmpty());
         QVERIFY2(taken < 2000, qPrintable(QString("%1 ms").arg(taken)));
+        // Only a second parse finds these literal.
+        if (QByteArray(QTest::currentDataTag()) == "long labels that show") {
+            QVERIFY(Markdown::withinCaps(markdown));
+            QCOMPARE(read, QString(markdown).replace("&", "&amp;"));
+        }
     }
 
     void markdownReadsEveryLineEnding()
