@@ -37,6 +37,11 @@ QString toRichText(const QString &markdown, const Sanitizer::Images &images = {}
 // The words of `markdown` as toRichText() shows them, without its markup,
 // link addresses, or the sanitizer's breaks in long words.
 QString plainText(const QString &markdown);
+// The part of `markdown` toRichText() shows (maxInputLength), with the "&" of
+// each reference the reader shows as written (in a code span or block, or
+// after a backslash) made "&amp;", so that FeedParser::decodeEntities()
+// leaves the text the reader shows there.
+QString withLiteralReferences(const QString &markdown);
 // The first `length` characters of `markdown` or fewer, for a preview, cut
 // where words part and before a link the cut leaves without its end, whose
 // address would show as text.

@@ -5201,6 +5201,53 @@ private slots:
         QCOMPARE(rawExec(path, "INSERT INTO items_fts(items_fts, rank) VALUES('integrity-check', 0)"), QString());
     }
 
+    // The reader shows a reference in Markdown's code as written, so only
+    // the articles whose prose holds it are found by the letter it names.
+    void searchReadsReferencesInMarkdownCodeAsWritten()
+    {
+        QTemporaryDir dir;
+        Store store;
+        QVERIFY2(store.open(dir.path() + "/readstr.db"), qPrintable(store.lastError()));
+        const qint64 feed = store.addFeed("https://a.example.com/feed", "A");
+        const QList<std::pair<QString, QString>> bodies{
+            {"prose", "Le caf&eacute; ouvre"},
+            {"span", "Le `caf&eacute;` ouvre"},
+            {"fence", "Le\n\n```html\ncaf&eacute;\n```\n\nouvre"},
+            {"indented", "Le\n\n    caf&eacute;\n\nouvre"},
+        };
+        QList<ParsedItem> items;
+        for (const auto &[guid, content] : bodies) {
+            ParsedItem item;
+            item.guid = guid;
+            item.address = "30023:abc:" + guid;
+            item.revision = 1;
+            item.title = guid;
+            item.summary = "Neutral";
+            item.content = content;
+            items << item;
+        }
+        QCOMPARE(store.saveItems(feed, items), 4);
+        QCOMPARE(searchTitles(store, QString(u"caf\u00E9")), QStringList{"prose"});
+        QStringList literal = searchTitles(store, "caf&eacute;");
+        literal.sort();
+        QCOMPARE(literal, (QStringList{"fence", "indented", "span"}));
+        QCOMPARE(searchTitles(store, "ouvre").size(), 4);
+
+        // One batch holding two revisions of an article indexes the newer.
+        ParsedItem older = items.first();
+        older.guid = "older";
+        older.address = "30023:abc:twice";
+        older.title = "twice";
+        older.content = "ancien";
+        ParsedItem newer = older;
+        newer.guid = "newer";
+        newer.revision = 2;
+        newer.content = "nouveau";
+        store.saveItems(feed, {older, newer});
+        QCOMPARE(searchTitles(store, "nouveau"), QStringList{"twice"});
+        QVERIFY(searchTitles(store, "ancien").isEmpty());
+    }
+
     // A last word of one letter or digit is a whole word: as a prefix it
     // would merge most of the index on every first keystroke.
     void searchMatchesOneLetterAsAWord()
@@ -34561,6 +34608,112 @@ private slots:
         QVERIFY(!html.contains("<img"));
         if (markdown.size() > Markdown::maxInputLength)
             QVERIFY(html.endsWith(QString("<p>") + QChar(0x2026) + "</p>"));
+    }
+
+    void markdownKeepsTheReferencesTheReaderShowsAsWritten_data()
+    {
+        QTest::addColumn<QString>("markdown");
+        QTest::addColumn<bool>("literal");
+        QTest::newRow("prose") << "a &eacute; b" << false;
+        QTest::newRow("span") << "a `&eacute;` b" << true;
+        QTest::newRow("decimal") << "a `&#233;` b" << true;
+        QTest::newRow("hex") << "a `&#xE9;` b" << true;
+        QTest::newRow("windows-1252") << "a `&#146;` b" << true;
+        QTest::newRow("double backticks") << "a ``x ` &eacute;`` b" << true;
+        QTest::newRow("span over lines") << "a `x\n&eacute;` b" << true;
+        QTest::newRow("unclosed backtick") << "a `&eacute; b" << false;
+        QTest::newRow("unequal backticks") << "a ``&eacute;` b" << false;
+        QTest::newRow("span cut by a paragraph") << "a `x\n\n&eacute;` b" << false;
+        QTest::newRow("escaped backticks") << "a \\`&eacute;\\` b" << false;
+        QTest::newRow("escaped reference") << "a \\&eacute; b" << true;
+        QTest::newRow("escaped backslash") << "a \\\\&eacute; b" << false;
+        QTest::newRow("tilde fence") << "~~~\n&eacute;\n~~~" << true;
+        QTest::newRow("unclosed fence") << "```\n&eacute;" << true;
+        QTest::newRow("after a fence") << "```\nx\n```\n&eacute;" << false;
+        QTest::newRow("CR fence") << "```\r&eacute;\r```\r" << true;
+        QTest::newRow("indented block") << "a\n\n    &eacute;" << true;
+        QTest::newRow("tabbed block") << "a\n\n\t&eacute;" << true;
+        QTest::newRow("indented paragraph line") << "a\n    &eacute;" << false;
+        QTest::newRow("list span") << "- `&eacute;`" << true;
+        QTest::newRow("list paragraph") << "- a\n\n  &eacute;" << false;
+        QTest::newRow("list block") << "- a\n\n      &eacute;" << true;
+        QTest::newRow("quoted fence") << "> ```\n> &eacute;\n> ```" << true;
+        QTest::newRow("quoted prose") << "> &eacute;" << false;
+        QTest::newRow("link span") << "[`&eacute;`](https://a.invalid/)" << true;
+        QTest::newRow("link text") << "[&eacute;](https://a.invalid/)" << false;
+        QTest::newRow("emphasized span") << "**`&eacute;`**" << true;
+        QTest::newRow("heading span") << "# `&eacute;`" << true;
+        QTest::newRow("table span") << "|a|\n|-|\n|`&eacute;`|" << true;
+        QTest::newRow("image description") << "![&eacute;](https://a.invalid/a.png)" << false;
+        QTest::newRow("span in an image description") << "![`&eacute;`](https://a.invalid/a.png)" << true;
+        QTest::newRow("angled autolink") << "a <https://a.invalid/?a=1&amp;b=2> b" << true;
+        QTest::newRow("bare autolink") << "a https://a.invalid/?a=1&amp;b=2 b" << false;
+        // Text that spells out the mark withLiteralReferences() gives the
+        // first reference changes nothing.
+        QTest::newRow("mark in prose") << "&eacute; &#xF0000 x" << false;
+        QTest::newRow("escaped mark") << "&eacute; and &\\#xf0000;" << false;
+        QTest::newRow("emphasized mark") << "&eacute; and &#x**f0000**;" << false;
+        QTest::newRow("mark in code") << "&eacute; and `&#xf0000`" << false;
+        QTest::newRow("mark in an image description") << "&eacute; ![&#xf0000](https://a.invalid/a.png)" << false;
+        QTest::newRow("mark's own character") << QString("`&eacute;` ") + QString::fromUcs4(U"\U000F0000") << true;
+        QTest::newRow("past the caps") << QString("- x\n").repeated(Markdown::maxListItems + 1) + "\n&eacute;" << true;
+    }
+
+    // The search's text agrees with the reader's on every one.
+    void markdownKeepsTheReferencesTheReaderShowsAsWritten()
+    {
+        QFETCH(QString, markdown);
+        QFETCH(bool, literal);
+        static const QRegularExpression reference("&([^;]+;)");
+        const QString written = reference.match(markdown).captured();
+        QCOMPARE(Markdown::plainText(markdown).contains(written), literal);
+        QCOMPARE(Markdown::withLiteralReferences(markdown),
+                 literal ? QString(markdown).replace(reference, "&amp;\\1") : markdown);
+        QCOMPARE(FeedParser::decodeEntities(Markdown::withLiteralReferences(markdown)).contains(written), literal);
+    }
+
+    void markdownTellsEachLiteralReferenceFromTheOthers()
+    {
+        QCOMPARE(Markdown::withLiteralReferences("`&amp;` &lt; `&amp;lt;` &unknown; &#xF0001; `&#xF0000;`"),
+                 QString("`&amp;amp;` &lt; `&amp;amp;lt;` &unknown; &#xF0001; `&amp;#xF0000;`"));
+    }
+
+    void markdownCutsWhereTheReaderDoesForLiteralReferences()
+    {
+        const QString shown = "`&lt;`" + QString(Markdown::maxInputLength - 7, 'a');
+        const QString astral = QString::fromUcs4(U"\U0001F600");
+        QCOMPARE(Markdown::withLiteralReferences(shown + astral + "`&lt;`"), QString(shown).replace("&", "&amp;"));
+    }
+
+    void markdownFindsLiteralReferencesFastInHostileInput_data()
+    {
+        QTest::addColumn<QString>("markdown");
+        const int n = Markdown::maxInputLength;
+        QTest::newRow("prose") << QString("&lt;").repeated(n / 4);
+        QTest::newRow("spans") << QString("`&lt;`").repeated(n / 6);
+        QTest::newRow("escapes") << QString("\\&lt;").repeated(n / 5);
+        QTest::newRow("indented blocks") << QString("\t&lt;\n\n\n").repeated(n / 8);
+        QTest::newRow("unclosed backticks") << QString("&lt;`").repeated(n / 5);
+        QTest::newRow("link openers") << QString("[&lt;](").repeated(n / 7);
+        QTest::newRow("images") << QString("![`&lt;`](a)").repeated(n / 12);
+        QString runs;
+        for (int i = 1; runs.size() < n; ++i)
+            runs += "&lt;" + QString(i, '`');
+        QTest::newRow("backtick runs") << runs.left(n);
+        QTest::newRow("nested quotes") << QString(n - 5, '>') + "&lt;";
+        QTest::newRow("nested quotes on every line") << (QString(1000, '>') + "`&lt;`\n").repeated(n / 1007);
+        QTest::newRow("image description") << "![" + QString("&lt;").repeated((n - 5) / 4) + "](a)";
+        QTest::newRow("image description of code") << "![" + QString("`&lt;`").repeated((n - 5) / 6) + "](a)";
+    }
+
+    void markdownFindsLiteralReferencesFastInHostileInput()
+    {
+        QFETCH(QString, markdown);
+        QElapsedTimer timer;
+        timer.start();
+        QVERIFY(!Markdown::withLiteralReferences(markdown).isEmpty());
+        const qint64 taken = timer.elapsed();
+        QVERIFY2(taken < 2000, qPrintable(QString("%1 ms").arg(taken)));
     }
 
     void markdownReadsEveryLineEnding()

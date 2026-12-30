@@ -830,17 +830,15 @@ QString withoutLinkTargets(const QString &markdown) {
 // addresses: the reader renders it without HTML, showing any tag, comment,
 // or autolink as the text it is, so stripping tags would drop words the
 // reader shows (all of an article after an unclosed <style>, an <https://…>
-// autolink, the text of `a<b && c>d`). Its entities are decoded, as the
-// reader shows them, and its Markdown punctuation the tokenizer skips. Both
-// are cut where the reader cuts them.
+// autolink, the text of `a<b && c>d`). Its entities are decoded where
+// the reader decodes them, so not in code, and its Markdown punctuation the
+// tokenizer skips. Both are cut where the reader cuts them.
 QString searchBody(const QString &summary, const QString &content, const QString &address, const QString &url) {
     QString text;
     if (!content.isEmpty()) {
         if (!address.isEmpty()) {
-            QString markdown = content.left(Markdown::maxInputLength);
-            if (content.size() > Markdown::maxInputLength && markdown.back().isHighSurrogate())
-                markdown.chop(1);
-            text = FeedParser::cleanText(FeedParser::decodeEntities(withoutLinkTargets(markdown)));
+            text = FeedParser::cleanText(
+                FeedParser::decodeEntities(withoutLinkTargets(Markdown::withLiteralReferences(content))));
         } else {
             Sanitizer::Options options;
             options.imageLabels = false;
@@ -2146,6 +2144,11 @@ bool Store::restoreFeed(const FeedSnapshot &snapshot, bool *lasting) {
         marks.fill(QStringLiteral("?"), columns.size());
         return QStringLiteral("INSERT INTO %1 (%2) VALUES (%3)").arg(table, names.join(", "), marks.join(", "));
     };
+    // Made before the write lock is taken, as in saveItems().
+    QStringList bodies;
+    for (const QVariantList &item : snapshot.items)
+        bodies << searchBody(item.at(summary).toString(), item.at(content).toString(), item.at(address).toString(),
+                             item.at(url).toString());
     return transaction([&] {
         StoreQuery query(m_db);
         query.prepare(QStringLiteral("SELECT 1 FROM feeds WHERE url_key = ?"));
@@ -2254,7 +2257,7 @@ bool Store::restoreFeed(const FeedSnapshot &snapshot, bool *lasting) {
             const QString itemTitle = item.at(title).toString(), itemAuthor = item.at(author).toString(),
                           itemSummary = item.at(summary).toString(), itemContent = item.at(content).toString(),
                           itemAddress = item.at(address).toString(), itemUrl = item.at(url).toString();
-            const QString body = searchBody(itemSummary, itemContent, itemAddress, itemUrl);
+            const QString body = bodies.takeFirst();
             // The rules may have changed since the item was deleted, and
             // the flags kept are those the rules applied last have to give.
             KeywordFilter::Outcome outcome;
@@ -2519,6 +2522,39 @@ bool Store::recordFetch(qint64 id, const QString &etag, const QString &lastModif
 int Store::saveItems(qint64 feedId, const QList<ParsedItem> &items, int *markedRead) {
     if (markedRead)
         *markedRead = 0;
+    // As SQLite keeps it, so the rules read the text the library has, here
+    // and in every later pass over it.
+    QList<ParsedItem> incoming = items;
+    for (ParsedItem &item : incoming)
+        for (QString *field : {&item.title, &item.keyTitle, &item.url, &item.author, &item.summary, &item.content})
+            *field = KeywordFilter::wellFormed(*field);
+    StoreQuery version(m_db);
+    version.prepare(QStringLiteral(
+        "SELECT id, revision, guid FROM items WHERE feed_id = ? AND address = ? ORDER BY revision DESC LIMIT 1"));
+    // An older or the same version, perhaps from a slower relay. Of two from
+    // the same second the lower id wins, as NIP-01 says, so every reader
+    // settles on the same one.
+    const auto superseded = [&version](const ParsedItem &item) {
+        const qint64 revision = version.value(1).toLongLong();
+        return revision > item.revision || (revision == item.revision && version.value(2).toString() <= item.guid);
+    };
+    // Markdown is parsed for the index (searchBody()), too slow to do with
+    // the write lock held, so the articles that look new are read before it
+    // is taken; a filter rule that needs the body still renders it under the
+    // lock. The library may change until then: what is stored is decided
+    // under the lock, and a body missing here is made there.
+    QHash<qsizetype, QString> bodies;
+    for (qsizetype i = 0; i < incoming.size(); ++i) {
+        const ParsedItem &item = incoming.at(i);
+        if (item.address.isEmpty())
+            continue;
+        version.addBindValue(feedId);
+        version.addBindValue(item.address);
+        const bool known = version.exec() && version.next() && superseded(item);
+        version.finish();
+        if (!known)
+            bodies.insert(i, searchBody(item.summary, item.content, item.address, item.url));
+    }
     if (!begin())
         return -1;
     const KeywordFilter::Rules *rules = compiledFilterRules();
@@ -2526,7 +2562,7 @@ int Store::saveItems(qint64 feedId, const QList<ParsedItem> &items, int *markedR
         rollback();
         return -1;
     }
-    StoreQuery exists(m_db), upsert(m_db), version(m_db), replace(m_db), index(m_db), synced(m_db), rekey(m_db),
+    StoreQuery exists(m_db), upsert(m_db), replace(m_db), index(m_db), synced(m_db), rekey(m_db),
         rekeyedRead(m_db), legacy(m_db), rekeyed(m_db), latin1Rekey(m_db), latin1Rekeyed(m_db),
         latin1DecodedRekey(m_db);
     synced.prepare(QStringLiteral("SELECT 1 FROM sync_read WHERE guid = ?"));
@@ -2569,8 +2605,6 @@ int Store::saveItems(qint64 feedId, const QList<ParsedItem> &items, int *markedR
         " published_at = COALESCE(excluded.published_at, items.published_at), media_url = excluded.media_url,"
         " thumbnail_url = excluded.thumbnail_url, duration = excluded.duration,"
         " filter_flags = excluded.filter_flags"));
-    version.prepare(QStringLiteral(
-        "SELECT id, revision, guid FROM items WHERE feed_id = ? AND address = ? ORDER BY revision DESC LIMIT 1"));
     // A newer version takes the older one's row, so the article keeps its
     // place and its read and starred flags.
     replace.prepare(QStringLiteral(
@@ -2602,12 +2636,6 @@ int Store::saveItems(qint64 feedId, const QList<ParsedItem> &items, int *markedR
         return rules->evaluateLazily(
             item.title, [&] { return filterBody(item.summary, item.content, address, item.url); }, item.author);
     };
-    // As SQLite keeps it, so the rules read the text the library has, here
-    // and in every later pass over it.
-    QList<ParsedItem> incoming = items;
-    for (ParsedItem &item : incoming)
-        for (QString *field : {&item.title, &item.keyTitle, &item.url, &item.author, &item.summary, &item.content})
-            *field = KeywordFilter::wellFormed(*field);
     // The keys an older readstr may have given each item
     // (windows1252LegacyKeys()), less those another item of this fetch has,
     // and the guid of the item that has each key, or an empty one when items
@@ -2676,6 +2704,12 @@ int Store::saveItems(qint64 feedId, const QList<ParsedItem> &items, int *markedR
     }
     for (qsizetype i = 0; i < incoming.size(); ++i) {
         const ParsedItem &item = incoming.at(i);
+        // `address` is the row's, which decides whether its content is Markdown.
+        const auto bodyOf = [&](const QString &address) {
+            return !address.isEmpty() && bodies.contains(i)
+                       ? bodies.take(i)
+                       : searchBody(item.summary, item.content, address, item.url);
+        };
         if (!item.address.isEmpty()) {
             version.addBindValue(feedId);
             version.addBindValue(item.address);
@@ -2683,13 +2717,9 @@ int Store::saveItems(qint64 feedId, const QList<ParsedItem> &items, int *markedR
                 return failed(version);
             if (version.next()) {
                 const qint64 rowId = version.value(0).toLongLong();
-                const qint64 revision = version.value(1).toLongLong();
-                const QString guid = version.value(2).toString();
+                const bool known = superseded(item);
                 version.finish();
-                // An older or the same version, perhaps from a slower relay.
-                // Of two from the same second the lower id wins, as NIP-01
-                // says, so every reader settles on the same one.
-                if (revision > item.revision || (revision == item.revision && guid <= item.guid))
+                if (known)
                     continue;
                 replace.addBindValue(item.guid);
                 replace.addBindValue(item.title);
@@ -2700,7 +2730,7 @@ int Store::saveItems(qint64 feedId, const QList<ParsedItem> &items, int *markedR
                 replace.addBindValue(timestamp(item.published));
                 // The new version keeps the old one's read flag, so a rule
                 // that marks read does not reach it.
-                const QString body = searchBody(item.summary, item.content, item.address, item.url);
+                const QString body = bodyOf(item.address);
                 replace.addBindValue(item.revision);
                 replace.addBindValue(outcome(item, item.address, body).flags());
                 replace.addBindValue(rowId);
@@ -2851,7 +2881,7 @@ int Store::saveItems(qint64 feedId, const QList<ParsedItem> &items, int *markedR
         QString body;
         bool markRead = false;
         if (textChanged) {
-            body = searchBody(item.summary, item.content, address, item.url);
+            body = bodyOf(address);
             const KeywordFilter::Outcome filtered = outcome(item, address, body);
             flags = filtered.flags();
             markRead = isNew && filtered.markRead;
@@ -3101,7 +3131,9 @@ bool byWords(const ArticleFilter &filter) { return !filter.includeWords.isEmpty(
 // matchingForm() after it, takes time that grows linearly with the text,
 // since a view reads it for each article it passes. A Markdown article is
 // read as written, without its link addresses, so its emphasis marks can
-// still part a word the reader shows whole (`cry**pt**o`).
+// still part a word the reader shows whole (`cry**pt**o`). Its references
+// are decoded in code too, which is fine here: telling them apart takes a
+// parse of each article passed.
 QString wordsBody(const Article &article) {
     if (article.content.isEmpty())
         return {};

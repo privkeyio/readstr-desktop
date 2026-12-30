@@ -5,6 +5,7 @@
 #include <QList>
 #include <QString>
 #include <QUrl>
+#include <functional>
 #include <optional>
 
 class QXmlStreamReader;
@@ -85,6 +86,9 @@ QString plainText(const QString &html, InlineTags inlineTags = InlineTags::Separ
 // anything else is left as written. A numeric reference from &#128; to &#159;
 // reads as HTML reads it (windows1252Reference()).
 QString decodeEntities(const QString &text);
+// Replaces each reference decodeEntities() would decode, in order, with what
+// `replacement` gives for it as written, "&" to ";".
+QString replaceReferences(const QString &text, const std::function<QString(const QString &reference)> &replacement);
 // Decodes only the named entities decodeEntities() learned along with the
 // rest of HTML 4's Latin-1 names (&eacute;, &Uuml;, &shy;, and the like),
 // leaving every other reference as written. Text stored before then holds
