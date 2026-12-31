@@ -35495,6 +35495,56 @@ private slots:
         QVERIFY(shown > rounds / 5 && shown < rounds * 4 / 5);
     }
 
+    // What is parsed to tell the literal references must keep each label
+    // matching the definitions it matches in the article: a link in a link's
+    // text leaves the outer one, its address included, as text.
+    void markdownMatchesLabelsWithReferencesAsTheReaderDoes()
+    {
+        const QString nested = "[`&#x4e00;`<]: /v\n\n`&#x4e00;`a [[`&#x4e00;`<] b](`&#x4e00;`/%60&#x4e00;%60)";
+        QVERIFY(Markdown::plainText(nested).endsWith(QString("(`&#x4e00;/%60%1%60)").remove('`').arg(QChar(0x4E00))));
+        QCOMPARE(Markdown::withLiteralReferences(nested),
+                 QString("[`&#x4e00;`<]: /v\n\n`&amp;#x4e00;`a [[`&amp;#x4e00;`<] b](`&amp;#x4e00;`/%60&#x4e00;%60)"));
+        // Labels match whatever their case, and not on another reference.
+        QCOMPARE(Markdown::withLiteralReferences("[&#X4E00;]: /v\n\n[[&#x4e00;] b](`&lt;`)"),
+                 QString("[&#X4E00;]: /v\n\n[[&#x4e00;] b](`&amp;lt;`)"));
+        QCOMPARE(Markdown::withLiteralReferences("[&gt;]: /v\n\n[[&lt;] b](`&lt;`)"),
+                 QString("[&gt;]: /v\n\n[[&lt;] b](`&lt;`)"));
+        // Each use of a label is told from the others, an escape included.
+        QCOMPARE(Markdown::withLiteralReferences("[&lt;]: /v\n\n[&lt;] `[&lt;]` \\&lt; &lt;"),
+                 QString("[&lt;]: /v\n\n[&lt;] `[&amp;lt;]` \\&amp;lt; &lt;"));
+        const QString uses = "[&lt;]: /v\n\n" + QString("[&lt;] `&lt;` ").repeated(300);
+        QCOMPARE(Markdown::withLiteralReferences(uses), QString(uses).replace("`&lt;`", "`&amp;lt;`"));
+        // A mark spelled out in the text makes none literal: not one decoded
+        // in an image's description, nor, unterminated, one in an address.
+        for (const QString &markdown : {QString("`x` ![&lt;](u) &#xf0000\n\n[&lt;]: /v"),
+                                        QString("`x` ![&lt;](u) &\\#xf0000;\n\n[&lt;]: /v"),
+                                        QString("`x` [a](/u?&lt;) &#xF0000!"),
+                                        "`x` [a](/u?&lt;) &#xF8000!&" + QString(15, 'a') + ";"})
+            QCOMPARE(Markdown::withLiteralReferences(markdown), markdown);
+
+        const QStringList pieces{"&lt;", "&#X3C;", "[&#x3c;]", "&gt;", "`&lt;`", "\\&lt;", "[&lt;]", "[`&lt;`]",
+                                 "[a &lt;]", "[a][&lt;]", "[[&lt;] b](", "[[`&lt;`] b](", "[", "]", "](", ")", "`",
+                                 "**", "\n", "\n\n", "\n\n[&lt;]: /v\n\n", "\n\n[`&lt;`]: /v\n\n",
+                                 "\n\n[A\n&lt;]: /v\n\n", "\n\n[&#x3C;]: /v\n\n", " ", "a", "https://a.invalid/?",
+                                 "<a:", ">"};
+        QRandomGenerator random(1);
+        int shown = 0;
+        for (int i = 0; i < 20000; ++i) {
+            QString markdown;
+            for (int count = random.bounded(3, 14); count > 0; --count)
+                markdown += pieces.at(random.bounded(int(pieces.size())));
+            const QString text = Markdown::plainText(markdown);
+            const QString read = Markdown::withLiteralReferences(markdown);
+            for (const char *name : {"lt;", "#X3C;", "#x3c;", "gt;"}) {
+                const auto written = text.count(QLatin1Char('&') + QLatin1String(name));
+                QVERIFY2(read.count(QLatin1String("&amp;") + QLatin1String(name)) == written,
+                         qPrintable(markdown + "\n=> " + read + "\nshown: " + text));
+                shown += written > 0;
+            }
+        }
+        QVERIFY(shown > 1000);
+    }
+
     void markdownTellsEachLiteralReferenceFromTheOthers()
     {
         QCOMPARE(Markdown::withLiteralReferences("`&amp;` &lt; `&amp;lt;` &unknown; &#xF0001; `&#xF0000;`"),
@@ -35531,6 +35581,12 @@ private slots:
         QTest::newRow("image description") << "![" + QString("&lt;").repeated((n - 5) / 4) + "](a)";
         QTest::newRow("image description of code") << "![" + QString("`&lt;`").repeated((n - 5) / 6) + "](a)";
         const QString label = "a [`" + QString("&lt;").repeated(200) + "`]: /u\n\n";
+        QTest::newRow("defined label") << "[&lt;]: /v\n\n" + QString("[&lt;] `&lt;` ").repeated(n / 14 - 1);
+        QTest::newRow("definitions") << QString("[`&lt;`]: /v\n\n").repeated(n / 14);
+        const QString dense = "[&lt;]: /v\n\n`a` ";
+        QTest::newRow("dense defined references") << dense + QString("&lt;").repeated((n - 20) / 4);
+        QTest::newRow("dense defined references and a long label that shows")
+            << dense + QString("&lt;").repeated((n - 20 - label.size()) / 4) + "\n\n" + label;
         QTest::newRow("long labels that show") << label.repeated(n / label.size());
     }
 
@@ -35547,6 +35603,11 @@ private slots:
         if (QByteArray(QTest::currentDataTag()) == "long labels that show") {
             QVERIFY(Markdown::withinCaps(markdown));
             QCOMPARE(read, QString(markdown).replace("&", "&amp;"));
+        }
+        if (QByteArray(QTest::currentDataTag()) == "dense defined references and a long label that shows") {
+            QVERIFY(Markdown::withinCaps(markdown));
+            const qsizetype label = markdown.lastIndexOf("a [`");
+            QCOMPARE(read, markdown.left(label) + markdown.mid(label).replace("&", "&amp;"));
         }
     }
 
