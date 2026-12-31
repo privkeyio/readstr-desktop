@@ -1,24 +1,30 @@
-# v0.6.2
+# v0.6.3
 
-The eleventh release of Readstr for Omarchy, a native desktop feed reader built
-with C++ and Qt Quick. It is a small release: the window warns you before you
-unsubscribe from a feed too large to bring back with undo, search reads code in
-Nostr articles as the reader shows it, and a refresh keeps other windows and
-commands waiting for less time. `readstr version` reports 0.6.2.
+The twelfth release of Readstr for Omarchy, a native desktop feed reader built
+with C++ and Qt Quick. It is a small release of fixes for Nostr long-form
+articles: the keywords and mute words of a saved view read code as the reader
+shows it, as search has since 0.6.2, and a very long link label no longer makes
+search miss words after it. `readstr version` reports 0.6.3.
 
 **Quit Readstr before you update, or restart it right after.** A window left
-running stays the version it was, without these changes. 0.6.2 uses the same
+running stays the version it was, without these fixes. 0.6.3 uses the same
 schema (26) as every release since 0.4.1, so those versions can still open the
-library afterwards. From 0.6.1, nothing in your library or settings changes when
-you update.
+library afterwards. From 0.6.1 or 0.6.2, nothing in your library or settings
+changes when you update, but a saved view with keywords or mute words may list
+other articles than before (see below).
 
-From 0.6.0 or earlier, 0.6.2 adds to the library what 0.6.1 added: a count of how
+From 0.6.1 or earlier, the
+[0.6.2 release notes](https://github.com/privkeyio/readstr-desktop/releases/tag/v0.6.2)
+list what else changed in that release, such as the warning before you
+unsubscribe from a feed too large to bring back with undo.
+
+From 0.6.0 or earlier, 0.6.3 adds to the library what 0.6.1 added: a count of how
 often each article was marked read or unread, which "After 10 seconds" needs to
 leave alone an article you marked elsewhere meanwhile. The
 [0.6.1 release notes](https://github.com/privkeyio/readstr-desktop/releases/tag/v0.6.1)
 say more about it, and list what else changed in that release.
 
-- It is added once, the first time the 0.6.2 window, or a `readstr` command that
+- It is added once, the first time the 0.6.3 window, or a `readstr` command that
   uses the library (other than `readstr count`), opens it. Your articles and
   their marks do not change.
 - That first time, Readstr must be able to write to the library. If it cannot,
@@ -64,7 +70,7 @@ Readstr keeps its address in its settings file; the
 [0.5.0 release notes](https://github.com/privkeyio/readstr-desktop/releases/tag/v0.5.0)
 say how to remove it, and list what else changed in that release.
 
-From 0.4.0 or earlier, the first time 0.6.2 opens a library it moves it to
+From 0.4.0 or earlier, the first time 0.6.3 opens a library it moves it to
 schema version 26, as every release since 0.4.1 has. What a window left running
 does then depends on its version:
 
@@ -92,41 +98,33 @@ library afterwards, saying it "was written by a newer readstr". If you may
 want to go back to one of them, close Readstr and copy
 `~/.local/share/readstr` before you upgrade.
 
-## Changes since v0.6.1
+## Changes since v0.6.2
 
-Unsubscribing:
+Saved views:
 
-- The window warns you before you unsubscribe from a feed that is too large to
-  bring back with undo: one of more than 20,000 articles, or that takes more than
-  32 MiB to keep. The question then starts with "This cannot be undone, as the
-  feed is too large.", Cancel has the keyboard, so `Return` cancels, and the
-  Unsubscribe button works only after half a second. Before, it was the usual
-  question, and only the status bar said, once the feed was gone, that it was too
-  large to undo.
-- If Readstr finds that out only after you confirmed the usual question, for
-  example because the feed has just grown, it keeps the feed and asks again with
-  the warning. Redoing an unsubscribe asks in the same way.
-- `readstr unsubscribe` is as it was: it does not ask, and has no undo, whatever
-  the size of the feed.
+- In a Nostr long-form article, the keywords and mute words of a saved view now
+  read a character reference in code, such as `&eacute;`, as the reader shows it:
+  as written. Before, they took it for the character, so a view for "é" listed the
+  article and one for "eacute" did not, and a mute word "é" hid it. The same goes
+  for one after a backslash, or in an address between `<` and `>`. Elsewhere in
+  the text it is still the character. The views do so at once, for the articles
+  already in your library too.
+- Telling such references apart takes time, so each time a view is listed,
+  Readstr does it for about 4 million characters of the articles that need it, in
+  the view's order. It reads the rest as 0.6.2 did. See Known issues.
+- They no longer look past the first 131,072 characters of a Nostr long-form
+  article, where the reader and search stop too, except in the articles past
+  those 4 million characters. Before, a view could list an article for a word
+  the reader does not show.
 
 Search:
 
-- In a Nostr long-form article, a character reference in code, such as
-  `&eacute;`, is searched as the reader shows it: as written. Before, search took
-  it for the character, so the article was found by "é" and not by "eacute". The
-  same goes for one after a backslash. Outside code it is still the character,
-  in the reader and in search. Filter rules already read such code as the
-  reader shows it. For articles already in your library, see Known issues.
-
-Refreshing:
-
-- Saving a feed's new articles locks the library for less time. Readstr now
-  works out the words to search and what your filter rules make of the articles
-  before it locks the library, not while it holds the lock. Before, a refresh
-  that brought many or long articles, above all with filter rules set, could
-  keep another window or a `readstr` command waiting to save a change, which
-  fails if it has to wait for more than 5 seconds. Undoing an unsubscribe locks
-  the library for less time too.
+- A very long link label in a Nostr long-form article, in a definition such as
+  `[label]: https://example.com`, no longer makes search read the text after it
+  otherwise than the reader. In 0.6.2, a label of hundreds of characters with many
+  character references or private-use characters in it, and a backtick, could make
+  search take the text after it for code, and so miss a word with a character
+  reference in it. For articles already in your library, see Known issues.
 
 ## What it does
 
@@ -173,7 +171,7 @@ Refreshing:
 - Ships a bar widget for the Omarchy shell that shows the unread count and
   opens Readstr when clicked.
 
-See [README.md](https://github.com/privkeyio/readstr-desktop/blob/v0.6.2/README.md)
+See [README.md](https://github.com/privkeyio/readstr-desktop/blob/v0.6.3/README.md)
 for the details and the limits of each feature.
 
 ## Requirements
@@ -208,9 +206,9 @@ Readstr is not in the Omarchy package repository yet, so
 the package from the release's source code with makepkg:
 
 ```sh
-curl -L -o readstr-desktop-0.6.2.tar.gz https://github.com/privkeyio/readstr-desktop/archive/refs/tags/v0.6.2.tar.gz
-tar -xzf readstr-desktop-0.6.2.tar.gz
-cd readstr-desktop-0.6.2/pkgbuild
+curl -L -o readstr-desktop-0.6.3.tar.gz https://github.com/privkeyio/readstr-desktop/archive/refs/tags/v0.6.3.tar.gz
+tar -xzf readstr-desktop-0.6.3.tar.gz
+cd readstr-desktop-0.6.3/pkgbuild
 makepkg -si
 ```
 
@@ -246,7 +244,7 @@ The bar widget:
 The library:
 
 - 0.3.0 and older do not check for a newer library once they are running, so
-  one left open keeps writing after 0.6.2 has upgraded it. Quit it, or restart
+  one left open keeps writing after 0.6.3 has upgraded it. Quit it, or restart
   it. Articles it saved in between keep the old search words and filter
   results.
 
@@ -341,14 +339,23 @@ Feeds and reading:
 - Named entities outside Latin-1 and a few common ones (`&mdash;`,
   `&hellip;`, `&euro;` and the like), such as `&rarr;` or `&alpha;`, show as
   written instead of as the character, and search finds them only as
-  written.
+  written. In a Nostr long-form article the reader shows the character, but
+  search and saved views still find it only as written.
 - A Nostr long-form article that 0.4.1 to 0.6.1 saved, or updated the library
   for, keeps its old search words for character references in code or after a
   backslash, such as `&eacute;`, until Readstr gets a newer version of it from
-  its author. Updating from 0.4.0 or earlier straight to 0.6.2 corrects them
-  all.
-- The words of a saved view still take such a reference for the character: a
-  view for "é" lists the article, and one for "eacute" does not.
+  its author. So does one with a very long link label that 0.6.2 saved, or updated
+  the library for, for the references after the label. Updating from 0.4.0 or
+  earlier straight to 0.6.3 corrects them all.
+- Past about 4 million characters of Nostr long-form articles with character
+  references and what may be code, a saved view with keywords or mute words
+  still takes the references in code for the characters in the rest of its
+  articles: a view for "é" lists one with `&eacute;` in code, and one for
+  "eacute" does not. Search reads them all as the reader does.
+- In a Nostr long-form article, a reference-style link inside another link, such
+  as `[one [two][label] three](https://example.com)`, can make search and saved
+  views read a character reference otherwise than the reader shows it, when the
+  label holds a character reference too.
 - Search cannot find emoji and symbols that Unicode 6.1 already had, such as
   `©` or 😀, because the index reads them as spaces between words. Newer
   ones, such as 🦀, are found.
