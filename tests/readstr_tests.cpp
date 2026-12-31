@@ -5335,10 +5335,11 @@ private slots:
         }
         // One of a script written without them is a prefix: Han (in the BMP
         // and past it), Hiragana, Katakana, Bopomofo, Yi, Tangut, Thai, Lao,
-        // Khmer, Myanmar, Tai Le, Javanese, Khitan small script, Tai Yo, and
-        // the Japanese "〆", of no one script.
+        // Khmer, Myanmar, Tai Le, Javanese, Khitan small script, Tai Yo,
+        // Egyptian hieroglyphs, cuneiform, and the Japanese "〆", of no one
+        // script.
         for (const uint point : {0x65E5u, 0x20000u, 0x3042u, 0x30A2u, 0x3105u, 0xA000u, 0x17000u, 0x0E01u, 0x0E81u,
-                                 0x1780u, 0x1000u, 0x1950u, 0xA984u, 0x18B00u, 0x1E6C0u, 0x3006u}) {
+                                 0x1780u, 0x1000u, 0x1950u, 0xA984u, 0x18B00u, 0x1E6C0u, 0x13000u, 0x12000u, 0x3006u}) {
             const QString letter = QStringView(QChar::fromUcs4(char32_t(point))).toString();
             QCOMPARE(Store::matchExpression(letter), "\"" + letter + "\"*");
             QCOMPARE(Store::matchExpression("rust " + letter), "\"rust\" \"" + letter + "\"*");

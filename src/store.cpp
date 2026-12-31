@@ -968,6 +968,8 @@ bool isOfUnspacedScript(uint point) {
     case QChar::Script_Batak:
     case QChar::Script_Buginese:
     case QChar::Script_Makasar:
+    case QChar::Script_EgyptianHieroglyphs:
+    case QChar::Script_Cuneiform:
         return true;
     default:
         return point == 0x3006 || point == 0x303C;
