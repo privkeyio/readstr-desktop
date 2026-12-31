@@ -1,5 +1,6 @@
 #include "markdown.h"
 
+#include <QHash>
 #include <QList>
 #include <QTextBlock>
 #include <QTextCursor>
@@ -61,6 +62,24 @@ bool mayShowReferencesAsWritten(QStringView markdown) {
             return true;
     }
     return false;
+}
+
+// Calls `label` with what is between the brackets of each "[label]:" in
+// `markdown`: every definition's label, and some that are none.
+template <typename Label> void eachDefinitionLabel(QStringView markdown, const Label &label) {
+    qsizetype open = -1;
+    for (qsizetype i = 0; i < markdown.size(); ++i) {
+        const QChar character = markdown.at(i);
+        if (character == '\\') {
+            ++i;
+        } else if (character == '[') {
+            open = i;
+        } else if (character == ']') {
+            if (open >= 0 && i + 1 < markdown.size() && markdown.at(i + 1) == ':')
+                label(markdown.mid(open + 1, i - open - 1));
+            open = -1;
+        }
+    }
 }
 
 // How many characters a list marker ("-", "*", "+", "1.", "1)") at `at`
@@ -288,17 +307,45 @@ QString withLiteralReferences(const QString &input, const std::function<bool(qsi
     // one: its own characters of that plane are moved to the next one,
     // private use as well, in the copy parsed, each still one character of a
     // label, and its references to them are numbered too. The shortest
-    // reference is 4 characters, so one plane is enough. A mark is never
+    // reference is 4 characters, so half the plane is enough. A mark is never
     // shorter than its reference, 10 characters at most, so no label too long
     // for md4c is short enough in the copy.
-    constexpr uint firstMark = 0xF0000;
-    static_assert(maxInputLength / 4 <= 0x10000, "each reference has a five-digit mark");
+    constexpr uint firstMark = 0xF0000, firstSharedMark = 0xF8000, lastMark = 0xFFFFF;
+    static_assert(maxInputLength / 4 <= firstSharedMark - firstMark, "each reference has a five-digit mark");
     uint count = 0;
     QString unmarked = markdown;
     for (qsizetype i = 0; i + 1 < unmarked.size(); ++i)
         if (unmarked.at(i).unicode() >= 0xDB80 && unmarked.at(i).unicode() <= 0xDBBF
             && unmarked.at(i + 1).isLowSurrogate())
             unmarked[i] = QChar(unmarked.at(i).unicode() + 0x40);
+    // A label must still match its definition in the copy. So references that
+    // a definition's label holds have marks of the other half, the same one
+    // wherever the same reference is, and after it their number, as the case
+    // of the letters of an entity there is none of: labels match in any case,
+    // and Qt shows it as written wherever it is. A label these would take
+    // past md4c's limit gives its references none, and no link in the copy
+    // matches it. Nor may one near or past that limit, counted here in
+    // QChars, or one that matches only by a spelling decodeEntity() does not
+    // know, as [&LT;] does [&lt;].
+    constexpr int numberBits = 15;
+    static_assert(maxInputLength / 4 <= 1 << numberBits, "each reference has a number in letters");
+    constexpr qsizetype sharedLength = 9 + numberBits + 2;
+    QHash<QString, uint> shared;
+    if (!plain)
+        eachDefinitionLabel(unmarked, [&](QStringView label) {
+            QStringList references;
+            qsizetype length = label.size();
+            FeedParser::replaceReferences(label.toString(), [&](const QString &reference) {
+                references << reference.toLower();
+                length += sharedLength - reference.size();
+                return reference;
+            });
+            if (length > maxLabelLength)
+                return;
+            for (const QString &reference : std::as_const(references))
+                if (!shared.contains(reference))
+                    shared.insert(reference, firstSharedMark + uint(shared.size()));
+        });
     // The references replaced by a stand-in of as many characters, the mark's
     // own among them, rather than by a reference to the mark. A stand-in
     // starts with "&" too, as md4c counts a backslash and the punctuation
@@ -310,20 +357,50 @@ QString withLiteralReferences(const QString &input, const std::function<bool(qsi
             const char32_t mark = firstMark + count++;
             if (sameLength.value(mark - firstMark))
                 return '&' + QString::fromUcs4(&mark, 1) + QString(reference.size() - 2, 'a');
+            if (const uint same = shared.isEmpty() ? 0 : shared.value(reference.toLower())) {
+                QString number(numberBits, 'a');
+                for (int bit = 0; bit < numberBits; ++bit)
+                    if ((mark - firstMark) >> bit & 1)
+                        number[bit] = 'A';
+                return QStringLiteral("&#x%1;&%2;").arg(same, 5, 16).arg(number);
+            }
             return QStringLiteral("&#x%1;").arg(uint(mark), reference.size() > 9 ? 6 : 5, 16, QLatin1Char('0'));
         });
     };
     QString marked = markedCopy();
     if (!count)
         return markdown;
-    const auto findMarks = [&count](QStringView text, QList<bool> &found) {
+    // Notes the reference `mark` is for, given the text after the mark.
+    const auto note = [&count](uint mark, QStringView after, QList<bool> &found) {
+        if (mark < firstMark || mark > lastMark)
+            return;
+        uint number = mark - firstMark;
+        if (mark >= firstSharedMark) {
+            // Qt puts one between the two in an image's description.
+            if (after.startsWith(QChar::ObjectReplacementCharacter))
+                after = after.mid(1);
+            if (after.size() < numberBits + 2 || after.at(0) != '&' || after.at(numberBits + 1) != ';')
+                return;
+            number = 0;
+            for (int bit = 0; bit < numberBits; ++bit) {
+                const QChar letter = after.at(bit + 1);
+                if (letter != 'a' && letter != 'A')
+                    return;
+                number |= uint(letter == 'A') << bit;
+            }
+        }
+        if (number < count)
+            found[number] = true;
+    };
+    const auto findMarks = [&note](QStringView text, QList<bool> &found) {
         const QLatin1String opener("&#x");
         for (qsizetype at = text.indexOf(opener); at >= 0; at = text.indexOf(opener, at + 1)) {
-            const QStringView digits = text.mid(at + 3, 6);
+            const qsizetype digits = text.mid(at + 3).startsWith('0') ? 6 : 5;
             bool ok = false;
-            const uint mark = digits.left(digits.startsWith('0') ? 6 : 5).toUInt(&ok, 16);
-            if (ok && mark >= firstMark && mark - firstMark < count)
-                found[mark - firstMark] = true;
+            const uint mark = text.mid(at + 3, digits).toUInt(&ok, 16);
+            const QStringView after = text.mid(at + 3 + digits);
+            if (ok && after.startsWith(';'))
+                note(mark, after.mid(1), found);
         }
     };
     // A mark can be longer than its reference, though, and a definition,
@@ -335,19 +412,10 @@ QString withLiteralReferences(const QString &input, const std::function<bool(qsi
     bool resized = false;
     if (!plain) {
         sameLength.resize(count);
-        qsizetype open = -1;
-        for (qsizetype i = 0; i < marked.size(); ++i) {
-            const QChar character = marked.at(i);
-            if (character == '\\') {
-                ++i;
-            } else if (character == '[') {
-                open = i;
-            } else if (character == ']') {
-                if (open >= 0 && i - open - 1 > maxLabelLength && i + 1 < marked.size() && marked.at(i + 1) == ':')
-                    findMarks(QStringView(marked).mid(open, i - open), sameLength);
-                open = -1;
-            }
-        }
+        eachDefinitionLabel(marked, [&](QStringView label) {
+            if (label.size() > maxLabelLength)
+                findMarks(label, sameLength);
+        });
         resized = sameLength.contains(true);
         if (mayParse && !mayParse(marked.size() * (resized ? 2 : 1)))
             return input;
@@ -358,11 +426,8 @@ QString withLiteralReferences(const QString &input, const std::function<bool(qsi
         document.setMarkdown(normalizedLineEndings(marked), features);
         const auto find = [&](const QString &shown) {
             for (qsizetype i = 0; i + 1 < shown.size(); ++i)
-                if (shown.at(i).isHighSurrogate() && shown.at(i + 1).isLowSurrogate()) {
-                    const uint mark = QChar::surrogateToUcs4(shown.at(i), shown.at(i + 1));
-                    if (mark >= firstMark && mark - firstMark < count)
-                        decoded[mark - firstMark] = true;
-                }
+                if (shown.at(i).isHighSurrogate() && shown.at(i + 1).isLowSurrogate())
+                    note(QChar::surrogateToUcs4(shown.at(i), shown.at(i + 1)), QStringView(shown).mid(i + 2), decoded);
             findMarks(shown, literal);
         };
         find(document.toPlainText());
