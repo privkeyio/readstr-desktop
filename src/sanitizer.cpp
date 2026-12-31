@@ -165,24 +165,47 @@ bool isRegionalIndicator(char32_t point) {
     return point >= 0x1F1E6 && point <= 0x1F1FF;
 }
 
-// The Hangul letters that start a syllable, and the vowels and finals that
-// only go on with one.
+// The Hangul letters that start a syllable, the vowels and finals that go on
+// with one, and the syllables that are one character.
 bool isHangulLead(char32_t point) {
     return (point >= 0x1100 && point <= 0x115F) || (point >= 0xA960 && point <= 0xA97C);
 }
 
-bool isHangulVowelOrFinal(char32_t point) {
-    return (point >= 0x1160 && point <= 0x11FF) || (point >= 0xD7B0 && point <= 0xD7FB);
+// Kirat Rai's vowels join by the same rules as Hangul's.
+bool isHangulVowel(char32_t point) {
+    return (point >= 0x1160 && point <= 0x11A7) || (point >= 0xD7B0 && point <= 0xD7C6)
+           || point == 0x16D63 || (point >= 0x16D67 && point <= 0x16D6A);
+}
+
+bool isHangulFinal(char32_t point) {
+    return (point >= 0x11A8 && point <= 0x11FF) || (point >= 0xD7CB && point <= 0xD7FB);
+}
+
+bool isHangulSyllable(char32_t point) {
+    return point >= 0xAC00 && point <= 0xD7A3;
+}
+
+// Whether `point` goes on with the Hangul syllable `last` is in, by the rules
+// of UAX #29 (GB6 to GB8): a lead takes another, a vowel, or a syllable; a
+// vowel, or a syllable with no final, takes a vowel or a final; and a final,
+// or a syllable with one, takes a final.
+bool joinsHangul(char32_t last, char32_t point) {
+    if (isHangulLead(last))
+        return isHangulLead(point) || isHangulVowel(point) || isHangulSyllable(point);
+    // Each lead and vowel pair has 28 syllables, the first with no final.
+    if (isHangulVowel(last) || (isHangulSyllable(last) && (last - 0xAC00) % 28 == 0))
+        return isHangulVowel(point) || isHangulFinal(point);
+    return (isHangulFinal(last) || isHangulSyllable(last)) && isHangulFinal(point);
 }
 
 // Whether `point` is drawn with the character before it, which `run` holds: a
 // combining mark (Thai, Lao, Khmer, and Burmese vowels and tones among them),
 // a joiner or what follows a zero-width one, a variation selector, an emoji's
 // skin tone or tag, the second half of a flag, a letter stacked under or
-// joined to the one before by a virama (or a Khmer coeng), or the rest of a
-// Hangul syllable. QTextBoundaryFinder does not do: Qt 6.12 splits a flag or
-// a joined emoji right after a Thai, Khmer, Burmese, or Devanagari letter,
-// and a Javanese or Balinese stack anywhere.
+// joined to the one before by a virama (or a Khmer coeng), or the rest of the
+// Hangul syllable before it. QTextBoundaryFinder does not do: Qt 6.12
+// splits a flag or a joined emoji right after a Thai, Khmer, Burmese, or
+// Devanagari letter, and a Javanese or Balinese stack anywhere.
 bool joinsPrevious(char32_t point, const Run &run) {
     // Nothing to join: the text starts here, or goes on past an image.
     if (run.last == 0)
@@ -195,8 +218,7 @@ bool joinsPrevious(char32_t point, const Run &run) {
            // are letters to Unicode.
            || point == 0x0E33 || point == 0x0EB3 || point == 0xFF9E || point == 0xFF9F
            || (QChar::combiningClass(run.last) == viramaClass && QChar::isLetter(point))
-           || isHangulVowelOrFinal(point)
-           || (isHangulLead(run.last) && (isHangulLead(point) || (point >= 0xAC00 && point <= 0xD7A3)));
+           || joinsHangul(run.last, point);
 }
 
 // `text` with a zero-width space wherever a run gets too long. The reader

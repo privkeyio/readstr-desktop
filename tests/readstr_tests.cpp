@@ -26654,6 +26654,11 @@ private slots:
         add("Burmese kinzi", U"\u1004\u103A\u1039\u1000");
         add("Hangul jamo", U"\u1112\u1161\u11AB");
         add("Hangul syllable and final", U"\uD558\u11AB");
+        add("Hangul lead and vowel", U"\u1112\u1161");
+        add("Hangul syllable and vowel", U"\uD558\u1161");
+        add("Hangul closed syllable and final", U"\uD55C\u11AB");
+        add("Hangul extended jamo", U"\uA960\uD7B0\uD7CB");
+        add("Kirat Rai vowels", U"x\U00016D63\U00016D67", 1);
         // Those kept whole before the ones above were.
         add("Burmese aa", U"\u1000\u102C");
         add("Tai Tham aa", U"\u1A20\u1A63");
@@ -26709,6 +26714,44 @@ private slots:
             }
             QCOMPARE(breaks(Sanitizer::toRichText(halves, base)), whole);
             QCOMPARE(breaks(Sanitizer::toRichText(single, base)), whole);
+        }
+    }
+
+    // A Hangul vowel or final goes on only with what it can share a syllable
+    // with, so after anything else a run breaks before it.
+    void longRunsBreakBetweenHangulSyllables()
+    {
+        const QUrl base("https://blog.example.com/");
+        const QString zwsp(QChar(0x200B));
+        for (const char16_t point : {u'\u1161', u'\u11AB'}) {
+            const QString letters(80, 'x'), marked = QChar(point) + QString(80, QChar(0x0301));
+            QCOMPARE(Sanitizer::toRichText(letters + marked, base), letters + zwsp + marked);
+        }
+        const struct {
+            char16_t first, second;
+            bool joined;
+        } pairs[] = {
+            // Vowels, after a lead, a vowel, and an open syllable.
+            {u'\u1100', u'\u1160', true}, {u'\u115F', u'\u11A7', true}, {u'\uA97C', u'\uD7C6', true},
+            {u'\u1161', u'\u1161', true}, {u'\uD7B0', u'\u11A7', true}, {u'\uAC00', u'\u1161', true},
+            {u'\uD788', u'\uD7B0', true}, {u'\uAC01', u'\u1161', false}, {u'\uD7A3', u'\uD7B0', false},
+            {u'\u11A8', u'\u1161', false}, {u'x', u'\uD7B0', false},
+            // Finals, after a vowel, a final, and any syllable.
+            {u'\u1160', u'\u11A8', true}, {u'\u11A7', u'\u11FF', true}, {u'\uD7C6', u'\uD7CB', true},
+            {u'\u11A8', u'\u11A8', true}, {u'\uD7FB', u'\uD7FB', true}, {u'\uAC00', u'\u11A8', true},
+            {u'\uAC01', u'\u11A8', true}, {u'\uD7A3', u'\uD7FB', true}, {u'\u1100', u'\u11A8', false},
+            {u'x', u'\uD7CB', false},
+            // Leads and syllables, after a lead only.
+            {u'\u1100', u'\uA960', true}, {u'\u1100', u'\uAC01', true}, {u'\u1161', u'\u1100', false},
+            {u'\uAC00', u'\uAC00', false},
+        };
+        for (const auto &pair : pairs) {
+            // The pair stands on both sides of the 80th character.
+            const QString before = QString(79, 'x') + QChar(pair.first), second(QChar(pair.second));
+            const QString expected = pair.joined ? before + second + zwsp + "y" : before + zwsp + second + "y";
+            const QString out = Sanitizer::toRichText(before + second + "y", base);
+            QVERIFY2(out == expected,
+                     qPrintable(QString("U+%1 U+%2").arg(uint(pair.first), 4, 16).arg(uint(pair.second), 4, 16)));
         }
     }
 
