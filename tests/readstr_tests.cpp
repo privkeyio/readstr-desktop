@@ -5278,6 +5278,31 @@ private slots:
         QCOMPARE(store.saveItems(feed, {cjk}), 1);
         QCOMPARE(Store::matchExpression(QString::fromUtf8("日")), QString::fromUtf8("\"日\"*"));
         QCOMPARE(searchTitles(store, QString::fromUtf8("日")), QStringList{QString::fromUtf8("日本語の記事")});
+        // A letter of a script written with spaces is a word, as "c" is.
+        const auto titled = [](const QString &title) {
+            ParsedItem item;
+            item.guid = title;
+            item.title = title;
+            return item;
+        };
+        QCOMPARE(store.saveItems(feed, {titled("كتاب جديد"), titled("حرف ك"), titled("한국 뉴스"), titled("한 사람"),
+                                        titled("กขค"), titled("\U00020000\U00020001")}),
+                 6);
+        QCOMPARE(searchTitles(store, "ك"), QStringList{"حرف ك"});
+        QCOMPARE(searchTitles(store, "كت"), QStringList{"كتاب جديد"});
+        QCOMPARE(searchTitles(store, "한"), QStringList{"한 사람"});
+        QCOMPARE(searchTitles(store, "한국"), QStringList{"한국 뉴스"});
+        QCOMPARE(searchTitles(store, "ก"), QStringList{"กขค"});
+        QCOMPARE(searchTitles(store, "\U00020000"), QStringList{"\U00020000\U00020001"});
+        // The tokenizer parts a word at a vowel sign or point, so the letter
+        // after one is still a prefix, while a lone one is matched whole.
+        const QString pointedBook = QString("ك") + QChar(0x0650) + "تاب";
+        QCOMPARE(store.saveItems(feed, {titled("भारत"), titled("भवन"), titled("भ अक्षर"), titled(pointedBook)}), 4);
+        QCOMPARE(searchTitles(store, "भार"), QStringList{"भारत"});
+        QCOMPARE(searchTitles(store, QString("ك") + QChar(0x0650) + "ت"), QStringList{pointedBook});
+        QStringList lone = searchTitles(store, "भ");
+        lone.sort();
+        QCOMPARE(lone, (QStringList{"भ अक्षर", "भारत"}));
     }
 
     // A term keeps what the index's tokenizer reads as part of a word and
@@ -5297,7 +5322,40 @@ private slots:
         // U+A7C0 is a Latin capital, so alone it is a one-letter word.
         QCOMPARE(Store::matchExpression(QString(QChar(0xA7C0))), "\"" + QString(QChar(0xA7C0)) + "\"");
         QCOMPARE(Store::matchExpression("\U00030000"), QString("\"\U00030000\"*"));
-        QCOMPARE(Store::matchExpression(QString(QChar(0x0870))), "\"" + QString(QChar(0x0870)) + "\"*");
+        // So is a lone letter of any script but the unspaced ones: Arabic
+        // (U+0870 too, which 6.1 did not have), Hebrew, Devanagari, Hangul (a
+        // syllable and a jamo), Ethiopic, Tibetan, and a Vedic sign of no one
+        // script.
+        for (const uint point :
+             {0x0870u, 0x0643u, 0x05D0u, 0x0905u, 0xD55Cu, 0x1100u, 0x12A0u, 0x0F40u, 0x1CE9u}) {
+            const QString letter = QStringView(QChar::fromUcs4(char32_t(point))).toString();
+            QCOMPARE(Store::matchExpression(letter), "\"" + letter + "\"");
+            QCOMPARE(Store::matchExpression("rust " + letter), "\"rust\" \"" + letter + "\"");
+            QCOMPARE(Store::matchExpression(letter + letter), "\"" + letter + letter + "\"*");
+        }
+        // One of a script written without them is a prefix: Han (in the BMP
+        // and past it), Hiragana, Katakana, Bopomofo, Yi, Tangut, Thai, Lao,
+        // Khmer, Myanmar, Tai Le, Javanese, Khitan small script, Tai Yo,
+        // Egyptian hieroglyphs, cuneiform, and the Japanese "〆", of no one
+        // script.
+        for (const uint point : {0x65E5u, 0x20000u, 0x3042u, 0x30A2u, 0x3105u, 0xA000u, 0x17000u, 0x0E01u, 0x0E81u,
+                                 0x1780u, 0x1000u, 0x1950u, 0xA984u, 0x18B00u, 0x1E6C0u, 0x13000u, 0x12000u, 0x3006u}) {
+            const QString letter = QStringView(QChar::fromUcs4(char32_t(point))).toString();
+            QCOMPARE(Store::matchExpression(letter), "\"" + letter + "\"*");
+            QCOMPARE(Store::matchExpression("rust " + letter), "\"rust\" \"" + letter + "\"*");
+        }
+        // One of a script written with spaces is a prefix too where a mark
+        // parts it from the rest of its word (Devanagari, Bengali, Tamil,
+        // pointed Arabic and Hebrew), but not where a space or
+        // hyphen does, or the mark comes after it.
+        const QString pointedArabic = QString(QChar(0x0643)) + QChar(0x0650) + QChar(0x062A);
+        const QString pointedHebrew = QString(QChar(0x05E9)) + QChar(0x05B8) + QChar(0x05DC);
+        for (const QString &parted : {QString("भार"), QString("বাং") + "ল", QString("கித"), pointedArabic,
+                                      pointedHebrew})
+            QCOMPARE(Store::matchExpression(parted), "\"" + parted + "\"*");
+        for (const QString &whole : {QString("भा"), QString("भा-र"), pointedArabic.left(2), pointedHebrew.left(2)})
+            QCOMPARE(Store::matchExpression(whole), "\"" + whole + "\"");
+        QCOMPARE(Store::matchExpression("भा र"), QString("\"भा\" \"र\""));
         for (const QString &later : {QString("\U00030000"), QString(QChar(0xA7C0)), QString(QChar(0x0870))}) {
             QCOMPARE(Store::matchExpression("ab" + later), "\"ab" + later + "\"*");
             QCOMPARE(Store::matchExpression(later + "ab rust"), "\"" + later + "ab\" \"rust\"*");

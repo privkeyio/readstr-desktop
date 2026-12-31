@@ -119,7 +119,9 @@ found, and so does a view with keywords or mute words that stopped searching at
 `Ctrl+F` searches the articles of the selected source: their titles, authors,
 summaries, and text (as the reader shows it, so markup and link addresses
 it hides never match). Every word must be there, the last one may be the
-start of a word unless it ends in a single letter or digit, and case and accents
+start of a word unless it ends in a single letter or digit (a letter still counts
+as a start in scripts written without spaces, such as Chinese or Thai, and after
+a vowel mark, as in Hindi), and case and accents
 do not matter (`creme` finds `crème`). The best
 matches come first, and the newest (or oldest, as sorted) first among equal ones. `Enter` hands the
 keyboard back to the list, so `J`, `K`, and the other keys work on the
