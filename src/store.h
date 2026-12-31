@@ -852,8 +852,10 @@ public:
     // as an emoji newer than Unicode 6.1), quoted as a string, so none can
     // be an operator (AND, OR, NOT, NEAR), a column filter, a parenthesis,
     // or a ^ or *, and the last matched as a prefix, as it may still be
-    // being typed, unless its last word is a single letter or digit (of a
-    // script that separates words with spaces).
+    // being typed, unless its last word is a single letter or digit. A
+    // letter of a script without case that is written without spaces, or
+    // that a vowel sign or other mark parts from the rest of its word, is
+    // still a prefix.
     // An unpaired surrogate becomes U+FFFD. Empty when no term is left. Input
     // past maxQueryLength characters, counted in the form the query is
     // matched in (KeywordFilter::matchingForm()), without the invisible

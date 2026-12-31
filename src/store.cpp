@@ -937,6 +937,43 @@ bool isWordMark(uint point) {
            point == 0x032E || point == 0x0330 || point == 0x0331;
 }
 
+// Whether a letter is of a script written without spaces between words, a
+// run of which the tokenizer keeps as one word up to a vowel sign or other
+// mark that parts it. Hangul is written with spaces, and the tokenizer parts
+// Tibetan at the mark between its syllables, so neither is one. Two signs of
+// Japanese writing, as in "〆切", have no script of their own.
+bool isOfUnspacedScript(uint point) {
+    switch (QChar::script(point)) {
+    case QChar::Script_Han:
+    case QChar::Script_Hiragana:
+    case QChar::Script_Katakana:
+    case QChar::Script_Bopomofo:
+    case QChar::Script_Yi:
+    case QChar::Script_Tangut:
+    case QChar::Script_Nushu:
+    case QChar::Script_KhitanSmallScript:
+    case QChar::Script_TaiYo:
+    case QChar::Script_Thai:
+    case QChar::Script_Lao:
+    case QChar::Script_Khmer:
+    case QChar::Script_Myanmar:
+    case QChar::Script_TaiLe:
+    case QChar::Script_NewTaiLue:
+    case QChar::Script_TaiTham:
+    case QChar::Script_TaiViet:
+    case QChar::Script_Ahom:
+    case QChar::Script_Javanese:
+    case QChar::Script_Balinese:
+    case QChar::Script_Kawi:
+    case QChar::Script_Batak:
+    case QChar::Script_Buginese:
+    case QChar::Script_Makasar:
+        return true;
+    default:
+        return point == 0x3006 || point == 0x303C;
+    }
+}
+
 // The rules `source` (filter_rules' entries, in order) holds, as
 // Store::filterRules() describes.
 QList<KeywordFilter::Rule> parseFilterRules(const QStringList &source, QStringList *dropped) {
@@ -1893,33 +1930,41 @@ QString Store::matchExpression(const QString &query) {
         // word characters, through the marks the tokenizer keeps inside a
         // word but not past any other mark, which parts it. A lone letter of
         // a script written without spaces (Chinese, Japanese, Thai) still
-        // matches as a prefix, as the tokenizer keeps a whole run of such
-        // text as one word and a single one would find nothing.
+        // matches as a prefix, as the tokenizer keeps a run of such text as
+        // one word, up to a vowel sign or other mark that parts it, and a
+        // single one would find little. One of a script written with spaces
+        // (Arabic, Hebrew, Devanagari, Korean) is matched whole, as a Latin
+        // one is, unless a mark parts it from the rest of its word: the "र"
+        // of "भार" is still a prefix, so that it finds "भारत".
         auto end = points.rbegin();
         while (!isWordCharacter(*end))
             ++end;
         qsizetype lastWord = 0;
         uint lastLetter = 0;
-        for (auto it = end; it != points.rend() && (isWordCharacter(*it) || isWordMark(*it)); ++it)
+        auto it = end;
+        for (; it != points.rend() && (isWordCharacter(*it) || isWordMark(*it)); ++it)
             if (isWordCharacter(*it)) {
                 ++lastWord;
                 lastLetter = *it;
             }
-        const bool lastIsLetterOrDigit =
-            (QChar::isLetter(lastLetter) && QChar::category(lastLetter) != QChar::Letter_Other) ||
-            QChar::isNumber(lastLetter);
-        lastIsOneLetter = lastWord == 1 && lastIsLetterOrDigit;
+        const bool markParted = it != points.rend() && QChar::isMark(*it);
+        const bool prefixWhenAlone = QChar::category(lastLetter) == QChar::Letter_Other &&
+                                     (markParted || isOfUnspacedScript(lastLetter));
+        lastIsOneLetter = lastWord == 1 && (QChar::isLetter(lastLetter) || QChar::isNumber(lastLetter)) &&
+                          !prefixWhenAlone;
         if (terms.size() == maxQueryTerms)
             break;
     }
     if (terms.isEmpty())
         return {};
-    // A last word of a single letter or digit is matched whole: as a prefix it
-    // would merge every word it starts, which no prefix index covers, on
-    // each keystroke. A single emoji, symbol, mark, private-use or unassigned
-    // character is still a prefix, so that one finds the words it starts
-    // ("🦀rust", "🦀🦀"): few words start with any one of them, so its prefix
-    // scans little.
+    // A last word of a single letter or digit is matched whole, but for a
+    // letter of a script without case that is written without spaces, or
+    // that a mark parts from the rest of its word: as a prefix it would merge
+    // every word it starts, which no prefix index covers, on each keystroke.
+    // A single emoji, symbol, mark, private-use or unassigned character is
+    // still a prefix, so that one finds the words it starts ("🦀rust",
+    // "🦀🦀"): few words start with any one of them, so its prefix scans
+    // little.
     if (!lastIsOneLetter)
         terms.last() += QLatin1Char('*');
     return terms.join(QLatin1Char(' '));
