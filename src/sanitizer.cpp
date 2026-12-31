@@ -147,32 +147,57 @@ QString withPreformattedBreaks(QString text) {
     return text;
 }
 
-// Whether text[at] belongs to the character before it: a combining mark
-// (Thai, Lao, Khmer, and Burmese vowels and tones among them), a zero-width
-// joiner, a variation selector, or the second half of a surrogate pair.
-bool joinsPrevious(const QString &text, qsizetype at) {
-    const QChar character = text.at(at);
-    const char16_t code = character.unicode();
-    if (character.isLowSurrogate() || code == 0x200D || (code >= 0xFE00 && code <= 0xFE0F))
-        return true;
-    if (character.isHighSurrogate() && at + 1 < text.size() && text.at(at + 1).isLowSurrogate()) {
-        const char32_t point = QChar::surrogateToUcs4(character, text.at(at + 1));
-        // Supplementary variation selectors, and the emoji skin tone
-        // modifiers, which also join the emoji before them.
-        return (point >= 0xE0100 && point <= 0xE01EF) || (point >= 0x1F3FB && point <= 0x1F3FF)
-               || QChar::isMark(point);
-    }
-    return character.isMark();
-}
-
 // Where a run without a line break opportunity stands, which goes on from
 // one piece of text to the next: its length, the character before the next
-// piece, and the blanks in a row inside a pre.
+// piece, whether that is the first half of a flag, and the blanks in a row
+// inside a pre.
 struct Run {
     int length = 0;
-    QChar last;
+    char32_t last = 0;
+    bool halfFlag = false;
     int blanks = 0;
 };
+
+// Unicode's canonical combining class of the viramas.
+constexpr unsigned char viramaClass = 9;
+
+bool isRegionalIndicator(char32_t point) {
+    return point >= 0x1F1E6 && point <= 0x1F1FF;
+}
+
+// The Hangul letters that start a syllable, and the vowels and finals that
+// only go on with one.
+bool isHangulLead(char32_t point) {
+    return (point >= 0x1100 && point <= 0x115F) || (point >= 0xA960 && point <= 0xA97C);
+}
+
+bool isHangulVowelOrFinal(char32_t point) {
+    return (point >= 0x1160 && point <= 0x11FF) || (point >= 0xD7B0 && point <= 0xD7FB);
+}
+
+// Whether `point` is drawn with the character before it, which `run` holds: a
+// combining mark (Thai, Lao, Khmer, and Burmese vowels and tones among them),
+// a joiner or what follows a zero-width one, a variation selector, an emoji's
+// skin tone or tag, the second half of a flag, a letter stacked under or
+// joined to the one before by a virama (or a Khmer coeng), or the rest of a
+// Hangul syllable. QTextBoundaryFinder does not do: Qt 6.12 splits a flag or
+// a joined emoji right after a Thai, Khmer, Burmese, or Devanagari letter,
+// and a Javanese or Balinese stack anywhere.
+bool joinsPrevious(char32_t point, const Run &run) {
+    // Nothing to join: the text starts here, or goes on past an image.
+    if (run.last == 0)
+        return false;
+    return QChar::isMark(point) || point == 0x200C || point == 0x200D || run.last == 0x200D
+           || (point >= 0xFE00 && point <= 0xFE0F) || (point >= 0xE0100 && point <= 0xE01EF)
+           || (point >= 0x1F3FB && point <= 0x1F3FF) || (point >= 0xE0020 && point <= 0xE007F)
+           || (run.halfFlag && isRegionalIndicator(point))
+           // Thai and Lao AM, and the halfwidth katakana sound marks, which
+           // are letters to Unicode.
+           || point == 0x0E33 || point == 0x0EB3 || point == 0xFF9E || point == 0xFF9F
+           || (QChar::combiningClass(run.last) == viramaClass && QChar::isLetter(point))
+           || isHangulVowelOrFinal(point)
+           || (isHangulLead(run.last) && (isHangulLead(point) || (point >= 0xAC00 && point <= 0xD7A3)));
+}
 
 // `text` with a zero-width space wherever a run gets too long. The reader
 // wraps a pre's text, blanks and all, and Qt's line layout never finishes
@@ -192,19 +217,24 @@ QString withLongRunsBroken(const QString &text, Run &run, bool preformatted) {
         // Once the run is long enough the space goes before the next
         // character that starts a cluster of its own, never inside one
         // unless the run is far too long, and never inside a surrogate pair.
-        const QChar previous = k > 0 ? text.at(k - 1) : run.last;
-        const bool startsCluster = !joinsPrevious(text, k) && previous != QChar(0x200D);
-        if (!breaksLines(character)
-            && ((run.length >= maxRunLength && startsCluster)
-                || (run.length >= maxClusterRunLength && !character.isLowSurrogate()))) {
+        const bool inPair = character.isLowSurrogate();
+        const char32_t point = character.isHighSurrogate() && k + 1 < text.size() && text.at(k + 1).isLowSurrogate()
+                                   ? QChar::surrogateToUcs4(character, text.at(k + 1))
+                                   : character.unicode();
+        if (!breaksLines(character) && !inPair
+            && (run.length >= maxClusterRunLength || (run.length >= maxRunLength && !joinsPrevious(point, run)))) {
             broken += QChar(0x200B);
             run.length = 0;
+            // Half a flag before the space pairs with nothing after it.
+            run.halfFlag = false;
         }
         broken += character;
         run.length = breaksLines(character) ? 0 : run.length + 1;
+        if (!inPair) {
+            run.halfFlag = !run.halfFlag && isRegionalIndicator(point);
+            run.last = point;
+        }
     }
-    if (!text.isEmpty())
-        run.last = text.back();
     return broken;
 }
 
@@ -550,8 +580,14 @@ private:
         m_imageGap = false;
         m_boundary = true;
         m_qtText = m_qtLine = false;
-        m_run.length = 0;
-        m_run.blanks = 0;
+        m_run = {};
+    }
+
+    // An image or a label stands between the text before it and after it, so
+    // no cluster goes on past it, though a run without a break may.
+    void partClusters() {
+        m_run.last = 0;
+        m_run.halfFlag = false;
     }
 
     // Qt starts no block for a list, a table, or a row: what stands in one
@@ -1363,6 +1399,7 @@ private:
             } else {
                 m_boundary = false;
                 m_qtText = m_qtLine = true;
+                partClusters();
                 // The filter rules and the search read a described image as
                 // its description between spaces (see labelledLink()), and a
                 // Markdown article's read its label, described or not, so
@@ -1433,6 +1470,7 @@ private:
                      + label.toHtmlEscaped() + QLatin1String("</a>") + padding;
         m_boundary = false;
         m_qtText = m_qtLine = true;
+        partClusters();
     }
 
     QUrl m_base;

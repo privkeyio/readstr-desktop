@@ -26632,6 +26632,162 @@ private slots:
         QVERIFY2(ms < 5000, qPrintable(QString("%1 ms").arg(ms)));
     }
 
+    // A break inside one of these changes how it is drawn: a flag shows as
+    // two letters, a conjunct as two consonants.
+    void longRunsBreakBetweenClusters_data()
+    {
+        QTest::addColumn<QString>("cluster");
+        // How many letters stand before the cluster, each one of its own.
+        QTest::addColumn<int>("letters");
+        const auto add = [](const char *name, std::u32string_view points, int letters = 0) {
+            QTest::newRow(name) << QString::fromUcs4(points.data(), qsizetype(points.size())) << letters;
+        };
+        add("flag", U"\U0001F1EC\U0001F1E7");
+        add("tag sequence", U"\U0001F3F4\U000E0067\U000E0062\U000E0065\U000E006E\U000E0067\U000E007F");
+        add("Thai sara am", U"\u0E01\u0E33");
+        add("Lao am", U"\u0E81\u0EB3");
+        add("Devanagari conjunct", U"\u0915\u094D\u0937");
+        add("Bengali conjunct", U"\u0995\u09CD\u09B7");
+        add("Tamil conjunct", U"\u0B95\u0BCD\u0BB7");
+        add("Khmer coeng", U"\u179F\u17D2\u178F\u17D2\u179A\u17B8");
+        add("Burmese stack", U"\u1000\u1039\u1000");
+        add("Burmese kinzi", U"\u1004\u103A\u1039\u1000");
+        add("Hangul jamo", U"\u1112\u1161\u11AB");
+        add("Hangul syllable and final", U"\uD558\u11AB");
+        // Those kept whole before the ones above were.
+        add("Burmese aa", U"\u1000\u102C");
+        add("Tai Tham aa", U"\u1A20\u1A63");
+        add("Sinhala conjunct", U"\u0D9A\u0DCA\u200D\u0DBB");
+        add("joined letters", U"\u0628\u200D\u0628");
+        add("joined emoji", U"\U0001F469\u200D\U0001F467\uFE0F");
+        add("skin tone", U"\U0001F44B\U0001F3FD");
+        add("variation selector", U"\u845B\U000E0100");
+        add("keycap", U"1\uFE0F\u20E3");
+        // Clusters QTextBoundaryFinder splits.
+        add("flag after Thai", U"\u0E01\U0001F1EC\U0001F1E7", 1);
+        add("joined emoji after Khmer", U"\u1780\U0001F469\u200D\U0001F467", 1);
+        add("Javanese stack", U"\uA98F\uA9C0\uA98F");
+    }
+
+    void longRunsBreakBetweenClusters()
+    {
+        QFETCH(QString, cluster);
+        QFETCH(int, letters);
+        const QUrl base("https://blog.example.com/");
+        const QChar zwsp(0x200B);
+        const QString clusters = cluster.repeated(120);
+        // The offsets of the breaks in the text shown.
+        const auto breaks = [&](QString out) {
+            static const QRegularExpression tag("<[^>]*>");
+            QList<qsizetype> found;
+            qsizetype at = 0;
+            for (const QChar character : out.remove(tag)) {
+                if (character == zwsp)
+                    found << at;
+                else
+                    ++at;
+            }
+            return found;
+        };
+        // Every place the 80th character can fall in the cluster.
+        for (qsizetype shift = 0; shift < cluster.size(); ++shift) {
+            const QString text = QString(shift, 'x') + clusters;
+            const QList<qsizetype> whole = breaks(Sanitizer::toRichText(text, base));
+            QVERIFY(whole.size() >= clusters.size() / (80 + cluster.size()));
+            for (const qsizetype at : whole)
+                QVERIFY2((at - shift) % cluster.size() <= letters, qPrintable(QString("%1 after %2").arg(at).arg(shift)));
+            QCOMPARE(breaks(Sanitizer::plainToRichText(text)), whole);
+            // Tags inside the clusters change nothing, one cut in two or
+            // every character in a tag of its own.
+            QString halves = QString(shift, 'x'), single = halves;
+            const qsizetype half = cluster.at(cluster.size() / 2).isLowSurrogate() ? cluster.size() / 2 + 1
+                                                                                  : cluster.size() / 2;
+            for (int k = 0; k < 120; ++k) {
+                halves += cluster.first(half) + "<b>" + cluster.sliced(half) + "</b>";
+                for (const uint point : cluster.toUcs4())
+                    single += "<i>" + QString::fromUcs4(reinterpret_cast<const char32_t *>(&point), 1) + "</i>";
+            }
+            QCOMPARE(breaks(Sanitizer::toRichText(halves, base)), whole);
+            QCOMPARE(breaks(Sanitizer::toRichText(single, base)), whole);
+        }
+    }
+
+    // Half a flag does not pair with one in another block, or past an image.
+    void longRunsPairFlagsAsShown()
+    {
+        const QUrl base("https://blog.example.com/");
+        const QString half = QString::fromUcs4(U"\U0001F1EC"), flag = half + QString::fromUcs4(U"\U0001F1E7");
+        const QString image = "https://a.example/i.png";
+        const QHash<QString, Sanitizer::LocalImage> local{{image, {QUrl("file:///nowhere/i.png"), 10}}};
+        Sanitizer::Options shown;
+        shown.images.local = &local;
+        for (const QString &between : {QString("</p><p>"), QString("<br>"), "<img src=" + image + ">",
+                                       "<img src=" + image + " alt=z>"}) {
+            for (const Sanitizer::Options &options : {Sanitizer::Options(), shown}) {
+                const QString out =
+                    Sanitizer::toRichText("<p>" + half + between + flag.repeated(100) + "</p>", base, options);
+                const QStringList parts = out.split(QChar(0x200B));
+                QVERIFY(parts.size() > 3);
+                for (const QString &part : parts.sliced(1))
+                    QVERIFY2(part.startsWith(flag), qPrintable(out));
+            }
+        }
+        // Nor past a break an endless cluster forces between the two halves.
+        const QStringList parts =
+            Sanitizer::toRichText("a" + QString(157, QChar(0x200D)) + half.repeated(100), base).split(QChar(0x200B));
+        QCOMPARE(parts.size(), 4);
+        QCOMPARE(parts.at(0).size(), 160);
+        QCOMPARE(parts.at(1), half.repeated(40));
+        QCOMPARE(parts.at(2), half.repeated(40));
+        QCOMPARE(parts.at(3), half.repeated(19));
+    }
+
+    // What joins the character before it joins nothing past an image, so it
+    // puts off no break there.
+    void longRunsBreakPastImages()
+    {
+        const QUrl base("https://blog.example.com/");
+        static const QRegularExpression tag("<[^>]*>");
+        for (const char32_t point : {U'\u0301', U'\u0E33', U'\u0EB3', U'\u1161', U'\u11AB', U'\U000E0067'}) {
+            const QString piece = QString::fromUcs4(&point, 1);
+            QString out = Sanitizer::toRichText("a" + (piece + "<img src=/a>").repeated(500), base);
+            const QStringList parts = out.remove(tag).split(QChar(0x200B));
+            QVERIFY(parts.size() > 1);
+            // 80 characters of text, each with "[image]" after it.
+            for (const QString &part : parts)
+                QVERIFY2(part.size() <= 640, qPrintable(QString("U+%1: %2").arg(uint(point), 4, 16).arg(part.size())));
+            for (const QString &part : parts.sliced(1))
+                QVERIFY(part.startsWith(piece));
+        }
+    }
+
+    // Endless clusters, and plain letters, with a tag after every character.
+    void longRunsInManyPiecesStayFast()
+    {
+        const QUrl base("https://blog.example.com/");
+        for (const char32_t point : {U'x', U'\u0301', U'\u200D', U'\u1112', U'\U0001F1EC', U'\U000E0067'}) {
+            const QString piece = QString::fromUcs4(&point, 1) + "<x>";
+            const QString input = "a" + piece.repeated((Sanitizer::maxInputLength - 1) / piece.size());
+            QElapsedTimer timer;
+            timer.start();
+            const QString out = Sanitizer::toRichText(input, base);
+            QVERIFY2(timer.elapsed() < 2000, qPrintable(QString("%1 ms").arg(timer.elapsed())));
+            for (const QString &part : out.split(QChar(0x200B)))
+                QVERIFY(!part.isEmpty() && part.size() <= 161 && !part.front().isLowSurrogate() && !part.back().isHighSurrogate());
+        }
+        // Qt lays out endless clusters in one piece as fast.
+        for (const QString &cluster : {QString(u"\u1112"), QString(u"\u0915\u094D")}) {
+            const QString input = cluster.repeated(Sanitizer::maxInputLength / cluster.size());
+            QElapsedTimer timer;
+            timer.start();
+            QTextDocument document;
+            document.setTextWidth(800);
+            document.setHtml(Sanitizer::toRichText(input, base));
+            document.documentLayout()->documentSize();
+            QVERIFY2(timer.elapsed() < 2000, qPrintable(QString("%1 ms").arg(timer.elapsed())));
+        }
+    }
+
     // Qt's line layout crawls on long runs without a break opportunity.
     void sanitizerBreaksLongRuns()
     {
@@ -27567,6 +27723,7 @@ private slots:
                                 "a" + QString(1000, QChar(0x0301)),
                                 "a" + wideMark.repeated(500),
                                 QString::fromUcs4(U"\U0001F600").repeated(300),
+                                "x" + QString::fromUcs4(U"\U0001F1EC\U0001F1E7").repeated(100),
                                 QString(200, '<') + "&\"" + QString(200, '>'),
                                 QString(79, 'y') + " " + QString(79, 'y'),
                                 QString(80, 'x')};
